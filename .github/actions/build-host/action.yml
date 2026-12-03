@@ -46,9 +46,10 @@ runs:
     - name: Install dependencies
       shell: bash
       # zstd: the out/ directory travels between jobs as a .tar.zst.
+      # libfuse2t64 + fuse: Chromium's ciopfs mounts the Windows SDK case-insensitively.
       run: |
         sudo apt-get update
-        sudo apt-get install -y zstd
+        sudo apt-get install -y zstd fuse libfuse2t64 || sudo apt-get install -y zstd fuse libfuse2
         python3 -m pip install -q -r ci/requirements.txt
         sudo mkdir -p /mnt/camouwolf && sudo chown "$USER" /mnt/camouwolf
 

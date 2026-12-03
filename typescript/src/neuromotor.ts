@@ -221,7 +221,9 @@ export interface ScrollStep {
 }
 
 const LEFT_HAND = new Set("qwertasdfgzxcvb12345`~!@#$%".split(""));
-const RIGHT_HAND = new Set("yuiophjklnm67890-=[]\\;',./^&*()_+{}|:\"<>?".split(""));
+const RIGHT_HAND = new Set(
+	"yuiophjklnm67890-=[]\\;',./^&*()_+{}|:\"<>?".split(""),
+);
 const ADJACENT_KEYS: Readonly<Record<string, string>> = {
 	a: "sqw",
 	b: "vgn",

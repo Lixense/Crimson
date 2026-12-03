@@ -44,8 +44,9 @@ permissions: {}
 env:
   PYTHON_VERSION: "3.12"
   CAMOUWOLF_BUILD_DIR: ${{ github.workspace }}/.camouwolf-build
-  # A hosted runner has a fraction of the disk build.sh asks a workstation for.
-  CAMOUWOLF_START_FREE_GB: "45"
+  # A hosted runner has a fraction of the disk build.sh asks a workstation for,
+  # and a Windows cross-compile unpacks the VS SDK before the build stage runs.
+  CAMOUWOLF_START_FREE_GB: "25"
   CAMOUWOLF_MIN_FREE_GB: "4"
 
 jobs:

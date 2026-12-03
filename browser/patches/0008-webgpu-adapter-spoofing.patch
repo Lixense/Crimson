@@ -9,7 +9,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/thi
  #include "third_party/blink/renderer/modules/webgpu/gpu_memory_heap_info.h"
  #include "third_party/blink/renderer/modules/webgpu/gpu_subgroup_matrix_config.h"
  
-@@ -34,7 +35,39 @@
+@@ -34,7 +35,42 @@
        type_(type),
        d3d_shader_model_(d3d_shader_model),
        vk_driver_version_(vk_driver_version),
@@ -31,6 +31,9 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/thi
 +  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
 +  if (const auto v = kcfg.GetString("webGpu:vendor")) {
 +    vendor_ = String::FromUtf8(*v);
++    // Hide software-fallback bit and host GPU description when claiming hardware.
++    is_fallback_adapter_ = false;
++    description_ = String();
 +  }
 +  if (const auto v = kcfg.GetString("webGpu:architecture")) {
 +    architecture_ = String::FromUtf8(*v);

@@ -1,4 +1,4 @@
-# Camouwolf — GN build args shared by every target. browser/scripts/gn-args.sh
+# Crimson — GN build args shared by every target. browser/scripts/gn-args.sh
 # appends the target's OS and CPU fragments from browser/args/.
 #
 # Every flag here is either "make this an official Chrome-shaped binary" or
@@ -15,6 +15,7 @@ is_debug = false
 dcheck_always_on = false
 symbol_level = 0
 blink_symbol_level = 0
+v8_symbol_level = 0
 
 # ------------------------------------------------------------- media / codecs
 # Stock Chromium ships without proprietary codecs, so

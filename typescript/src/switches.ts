@@ -149,8 +149,11 @@ export const BASE_SWITCHES: readonly string[] = [
 	"--disable-background-networking",
 	"--disable-component-update",
 	"--disable-domain-reliability",
+	"--disable-sync",
 	"--metrics-recording-only",
 	"--disable-breakpad",
+	"--disable-crash-reporter",
+	"--disable-dev-shm-usage",
 	"--disable-blink-features=AutomationControlled",
 ];
 

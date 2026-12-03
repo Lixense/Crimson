@@ -131,9 +131,6 @@ export function generateTrajectory(
 	const mu2 = Math.log(Math.max(0.02, durationS * (0.14 + 0.05 * u())));
 	const sigma2 = 0.26 + 0.08 * u();
 
-	const tremorFreq = 8 + 4 * u();
-	const tremorPhase = 2 * Math.PI * u();
-
 	const timestamps: number[] = [];
 	const dts: number[] = [];
 	let tMs = 0;
@@ -181,10 +178,17 @@ export function generateTrajectory(
 
 	const v1Max = Math.max(...v1Vals, 1e-9);
 	const steps: TrajectoryStep[] = [];
+	let ouLat = 0;
+	let ouLong = 0;
+	let prevIx = Math.round(x0);
+	let prevIy = Math.round(y0);
+	let pendingDt = 0;
+	const endIx = Math.round(x1);
+	const endIy = Math.round(y1);
 	for (let i = 0; i < timestamps.length; i++) {
-		const dt = dts[i];
+		pendingDt += dts[i];
 		if (i === timestamps.length - 1) {
-			steps.push({ x: x1, y: y1, dtMs: Number(dt.toFixed(2)) });
+			steps.push({ x: endIx, y: endIy, dtMs: Number(pendingDt.toFixed(2)) });
 			break;
 		}
 		const along = (dist + overshootPx) * s1[i] - overshootPx * s2[i];
@@ -192,17 +196,25 @@ export function generateTrajectory(
 		const lateralArc = arcAmp * Math.sin(Math.PI * pNorm ** 0.85);
 		const speedRatio = v1Vals[i] / v1Max;
 		const tremorEnv = (1 - 0.65 * speedRatio) * Math.sin(Math.PI * pNorm);
-		const tremor =
-			tremorAmp *
-			tremorEnv *
-			Math.sin(2 * Math.PI * tremorFreq * timestamps[i] + tremorPhase);
-		const x = x0 + ux * along + px * (lateralArc + tremor);
-		const y = y0 + uy * along + py * (lateralArc + tremor);
+		ouLat = 0.72 * ouLat + gauss(u, 0, 0.45);
+		ouLong = 0.72 * ouLong + gauss(u, 0, 0.25);
+		const tremorLat = tremorAmp * tremorEnv * ouLat;
+		const tremorLong = tremorAmp * tremorEnv * ouLong;
+		const x = x0 + ux * (along + tremorLong) + px * (lateralArc + tremorLat);
+		const y = y0 + uy * (along + tremorLong) + py * (lateralArc + tremorLat);
+		const ix = Math.round(x);
+		const iy = Math.round(y);
+		if (ix === prevIx && iy === prevIy) {
+			continue;
+		}
+		prevIx = ix;
+		prevIy = iy;
 		steps.push({
-			x: Number(x.toFixed(2)),
-			y: Number(y.toFixed(2)),
-			dtMs: Number(dt.toFixed(2)),
+			x: ix,
+			y: iy,
+			dtMs: Number(pendingDt.toFixed(2)),
 		});
+		pendingDt = 0;
 	}
 	return steps;
 }

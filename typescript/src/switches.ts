@@ -90,6 +90,14 @@ export const PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = [
  */
 export const LAUNCHER_DISABLED_FEATURES: readonly string[] = [
 	"HttpsFirstBalancedModeAutoEnable",
+	"SpareRendererForSitePerProcess",
+	"BackForwardCache",
+	"OptimizationHints",
+	"OptimizationGuideModelDownloading",
+	"OptimizationTargetPrediction",
+	"AutofillServerCommunication",
+	"InterestFeedContentSuggestions",
+	"CertificateTransparencyComponentUpdater",
 ];
 
 /**

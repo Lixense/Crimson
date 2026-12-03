@@ -144,10 +144,6 @@ def generate_trajectory(
     mu2 = math.log(max(0.02, duration_s * (0.14 + 0.05 * u())))
     sigma2 = 0.26 + 0.08 * u()
 
-    # Physiological 8-12 Hz micro-tremor frequency and phase.
-    tremor_freq = 8.0 + 4.0 * u()
-    tremor_phase = 2.0 * math.pi * u()
-
     # Build variable ~125 Hz (7-11 ms) polling timestamps.
     timestamps: List[float] = []
     dts: List[float] = []
@@ -190,9 +186,19 @@ def generate_trajectory(
     v1_max = max(v1_vals) if v1_vals else 1.0
     steps: List[TrajectoryStep] = []
     n = len(timestamps)
+    # Ornstein-Uhlenbeck / AR(1) colored noise avoids the single-frequency FFT
+    # spike of a pure sine wave that behavioral captchas flag as forged.
+    ou_lat = 0.0
+    ou_long = 0.0
+    prev_ix = round(x0)
+    prev_iy = round(y0)
+    pending_dt = 0.0
+    end_ix = round(x1)
+    end_iy = round(y1)
     for i, (t, dt) in enumerate(zip(timestamps, dts)):
+        pending_dt += dt
         if i == n - 1:
-            steps.append(TrajectoryStep(x=x1, y=y1, dt_ms=round(dt, 2)))
+            steps.append(TrajectoryStep(x=float(end_ix), y=float(end_iy), dt_ms=round(pending_dt, 2)))
             break
 
         along = (dist + overshoot_px) * s1[i] - overshoot_px * s2[i]
@@ -200,14 +206,23 @@ def generate_trajectory(
         p_norm = s1[i]
         lateral_arc = arc_amp * math.sin(math.pi * (p_norm ** 0.85))
 
-        # 8-12 Hz hand tremor, attenuated during peak ballistic velocity.
+        # Band-limited stochastic micro-wander attenuated during peak velocity.
         speed_ratio = v1_vals[i] / v1_max if v1_max > 0 else 0.0
         tremor_env = (1.0 - 0.65 * speed_ratio) * math.sin(math.pi * p_norm)
-        tremor = tremor_amp * tremor_env * math.sin(2.0 * math.pi * tremor_freq * t + tremor_phase)
+        ou_lat = 0.72 * ou_lat + _gauss(u, 0.0, 0.45)
+        ou_long = 0.72 * ou_long + _gauss(u, 0.0, 0.25)
+        tremor_lat = tremor_amp * tremor_env * ou_lat
+        tremor_long = tremor_amp * tremor_env * ou_long
 
-        x = x0 + ux * along + px * (lateral_arc + tremor)
-        y = y0 + uy * along + py * (lateral_arc + tremor)
-        steps.append(TrajectoryStep(x=round(x, 2), y=round(y, 2), dt_ms=round(dt, 2)))
+        x = x0 + ux * (along + tremor_long) + px * (lateral_arc + tremor_lat)
+        y = y0 + uy * (along + tremor_long) + py * (lateral_arc + tremor_lat)
+        ix, iy = round(x), round(y)
+        # Coalesce unchanged integer pixels to match OS HID mouse event dispatch.
+        if ix == prev_ix and iy == prev_iy:
+            continue
+        prev_ix, prev_iy = ix, iy
+        steps.append(TrajectoryStep(x=float(ix), y=float(iy), dt_ms=round(pending_dt, 2)))
+        pending_dt = 0.0
 
     return steps
 

@@ -16,6 +16,7 @@ dcheck_always_on = false
 symbol_level = 0
 blink_symbol_level = 0
 v8_symbol_level = 0
+exclude_unwind_tables = true
 
 # ------------------------------------------------------------- media / codecs
 # Stock Chromium ships without proprietary codecs, so

@@ -101,33 +101,38 @@ def neuromotor(
 
     def _move(page: Any, x: float, y: float, *, default: Any, rng: Any, play: Any) -> Any:
         key = id(page)
-        start = last_pos.get(key, (0.0, 0.0))
+        if key not in last_pos:
+            # Start from a realistic interior viewport point rather than (0, 0).
+            last_pos[key] = (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng())))
+        start = last_pos[key]
         steps = generate_trajectory(
             start,
-            (float(x), float(y)),
+            (float(round(x)), float(round(y))),
             target_width=target_width,
             rng=rng,
             overshoot_prob=overshoot_prob,
             tremor_amp=tremor_amp,
         )
-        last_pos[key] = (float(x), float(y))
+        last_pos[key] = (float(round(x)), float(round(y)))
         return play([('move', s.x, s.y, s.dt_ms) for s in steps])
 
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
-        return sample_target_point(box, rng=rng)
+        px, py = sample_target_point(box, rng=rng)
+        return (float(round(px)), float(round(py)))
 
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
         key = id(page)
-        cx, cy = last_pos.get(key, (0.0, 0.0))
+        cx, cy = last_pos.get(key, (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng()))))
         settle_ms, hold_ms = sample_click_timings(rng=rng)
         dx, dy = sample_click_drift(rng=rng)
         steps: list[Any] = [('sleep', round(settle_ms, 2))]
         for _ in range(max(1, int(click_count))):
             steps.append(('down', button, 0))
-            if dx != 0.0 or dy != 0.0:
-                nx, ny = round(cx + dx, 2), round(cy + dy, 2)
-                steps.append(('move', nx, ny, round(hold_ms * 0.5, 2)))
-                steps.append(('up', button, round(hold_ms * 0.5, 2)))
+            nx, ny = float(round(cx + dx)), float(round(cy + dy))
+            if nx != cx or ny != cy:
+                split = 0.25 + 0.50 * rng()
+                steps.append(('move', nx, ny, round(hold_ms * split, 2)))
+                steps.append(('up', button, round(hold_ms * (1.0 - split), 2)))
                 cx, cy = nx, ny
             else:
                 steps.append(('up', button, round(hold_ms, 2)))

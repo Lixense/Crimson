@@ -86,11 +86,16 @@ def neuromotor(
     target_width: float = 40.0,
 ) -> Engine:
     """ML-resistant neuromotor mouse engine (Sigma-Lognormal + Fitts's Law +
-    8-12 Hz physiological tremor + Gaussian target landing).
+    8-12 Hz physiological tremor + Gaussian target landing + click settle/hold/drift).
 
     Use on the mouse channel: `Camouwolf(humanize={"mouse": neuromotor()})`.
     """
-    from .neuromotor import generate_trajectory, sample_target_point
+    from .neuromotor import (
+        generate_trajectory,
+        sample_click_drift,
+        sample_click_timings,
+        sample_target_point,
+    )
 
     last_pos: Dict[int, Tuple[float, float]] = {}
 
@@ -111,7 +116,71 @@ def neuromotor(
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
         return sample_target_point(box, rng=rng)
 
-    return myuri(move=_move, point=_point)
+    def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
+        key = id(page)
+        cx, cy = last_pos.get(key, (0.0, 0.0))
+        settle_ms, hold_ms = sample_click_timings(rng=rng)
+        dx, dy = sample_click_drift(rng=rng)
+        steps: list[Any] = [('sleep', round(settle_ms, 2))]
+        for _ in range(max(1, int(click_count))):
+            steps.append(('down', button, 0))
+            if dx != 0.0 or dy != 0.0:
+                nx, ny = round(cx + dx, 2), round(cy + dy, 2)
+                steps.append(('move', nx, ny, round(hold_ms * 0.5, 2)))
+                steps.append(('up', button, round(hold_ms * 0.5, 2)))
+                cx, cy = nx, ny
+            else:
+                steps.append(('up', button, round(hold_ms, 2)))
+        last_pos[key] = (cx, cy)
+        return play(steps)
+
+    return myuri(move=_move, point=_point, press=_press)
+
+
+def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015) -> Engine:
+    """Digraph-aware human typing engine with hand-alternation timing and rare typos."""
+    from .neuromotor import generate_typing_plan
+
+    def _type(page: Any, text: str, *, default: Any, rng: Any, play: Any) -> Any:
+        plan = generate_typing_plan(text, wpm=wpm, typo_prob=typo_prob, rng=rng)
+        steps: list[Any] = []
+        for st in plan:
+            steps.append(('sleep', st.flight_ms))
+            steps.append(('key_down', st.char, 0))
+            steps.append(('key_up', st.char, st.hold_ms))
+        return play(steps)
+
+    return myuri(type=_type)
+
+
+def neuromotor_scroll() -> Engine:
+    """Momentum-based wheel scrolling engine with burst acceleration and reading pauses."""
+    from .neuromotor import generate_scroll_steps
+
+    def _wheel(page: Any, dx: float, dy: float, *, default: Any, rng: Any, play: Any) -> Any:
+        ticks = generate_scroll_steps(float(dx), float(dy), rng=rng)
+        return play([('wheel', t.dx, t.dy, t.dt_ms) for t in ticks])
+
+    return myuri(wheel=_wheel)
+
+
+def neuromotor_all(
+    *,
+    wpm: float = 68.0,
+    typo_prob: float = 0.015,
+    overshoot_prob: float = 0.24,
+    tremor_amp: float = 0.65,
+    seed: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Full-channel ML-resistant humanization dict for `Camouwolf(humanize=neuromotor_all())`."""
+    cfg: Dict[str, Any] = {
+        'mouse': neuromotor(overshoot_prob=overshoot_prob, tremor_amp=tremor_amp),
+        'keyboard': neuromotor_keyboard(wpm=wpm, typo_prob=typo_prob),
+        'scroll': neuromotor_scroll(),
+    }
+    if seed is not None:
+        cfg['seed'] = seed
+    return cfg
 
 
 _IN_BROWSER = (

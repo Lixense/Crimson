@@ -206,3 +206,204 @@ export function generateTrajectory(
 	}
 	return steps;
 }
+
+export interface TypingStep {
+	char: string;
+	flightMs: number;
+	holdMs: number;
+	isBackspace: boolean;
+}
+
+export interface ScrollStep {
+	dx: number;
+	dy: number;
+	dtMs: number;
+}
+
+const LEFT_HAND = new Set("qwertasdfgzxcvb12345`~!@#$%".split(""));
+const RIGHT_HAND = new Set("yuiophjklnm67890-=[]\\;',./^&*()_+{}|:\"<>?".split(""));
+const ADJACENT_KEYS: Readonly<Record<string, string>> = {
+	a: "sqw",
+	b: "vgn",
+	c: "xdfv",
+	d: "serfcx",
+	e: "wrsd",
+	f: "drtgvc",
+	g: "ftyhbv",
+	h: "gyujnb",
+	i: "ujko",
+	j: "huikmn",
+	k: "jiolm",
+	l: "kop",
+	m: "njk",
+	n: "bhjm",
+	o: "iklp",
+	p: "ol",
+	q: "wa",
+	r: "etdf",
+	s: "awedxz",
+	t: "ryfg",
+	u: "yhji",
+	v: "cfgb",
+	w: "qeas",
+	x: "zsdc",
+	y: "tugh",
+	z: "asx",
+};
+
+export function sampleClickDrift(rng: () => number = Math.random): {
+	dx: number;
+	dy: number;
+} {
+	const angle = 2 * Math.PI * rng();
+	const mag = Math.min(1.5, Math.abs(gauss(rng, 0, 0.55)));
+	return {
+		dx: Number((Math.cos(angle) * mag).toFixed(2)),
+		dy: Number((Math.sin(angle) * mag).toFixed(2)),
+	};
+}
+
+export function generateIdleDrift(
+	pos: readonly [number, number],
+	durationMs = 450,
+	amplitude = 2.5,
+	rng: () => number = Math.random,
+): TrajectoryStep[] {
+	const [x, y] = pos;
+	const steps: TrajectoryStep[] = [];
+	let elapsed = 0;
+	const freq = 1.4 + 1.8 * rng();
+	const phaseX = 2 * Math.PI * rng();
+	const phaseY = 2 * Math.PI * rng();
+	while (elapsed < durationMs) {
+		const dt = Math.max(25, Math.min(95, 52 + gauss(rng, 0, 14)));
+		elapsed += dt;
+		const t = elapsed / 1000;
+		const ox =
+			amplitude * 0.5 * Math.sin(2 * Math.PI * freq * t + phaseX) +
+			gauss(rng, 0, 0.25);
+		const oy =
+			amplitude * 0.5 * Math.cos(2 * Math.PI * freq * 0.8 * t + phaseY) +
+			gauss(rng, 0, 0.25);
+		steps.push({
+			x: Number((x + ox).toFixed(2)),
+			y: Number((y + oy).toFixed(2)),
+			dtMs: Number(dt.toFixed(2)),
+		});
+	}
+	return steps;
+}
+
+export function generateTypingPlan(
+	text: string,
+	wpm = 68,
+	typoProb = 0.015,
+	rng: () => number = Math.random,
+): TypingStep[] {
+	const baseFlight = 60000 / Math.max(20, wpm * 5);
+	const plan: TypingStep[] = [];
+	let prev = "";
+
+	for (const ch of text) {
+		const low = ch.toLowerCase();
+		let mult = 1;
+		if (prev) {
+			const pLow = prev.toLowerCase();
+			const sameLeft = LEFT_HAND.has(pLow) && LEFT_HAND.has(low);
+			const sameRight = RIGHT_HAND.has(pLow) && RIGHT_HAND.has(low);
+			const altHand =
+				(LEFT_HAND.has(pLow) && RIGHT_HAND.has(low)) ||
+				(RIGHT_HAND.has(pLow) && LEFT_HAND.has(low));
+			if (altHand) mult *= 0.82;
+			else if (sameLeft || sameRight) mult *= 1.16;
+			if (prev === " ") mult *= 1.22;
+		}
+		if (ch !== low || '!@#$%^&*()_+{}|:"<>?~'.includes(ch)) {
+			mult *= 1.24;
+		}
+
+		let flight = Math.max(
+			28,
+			Math.min(520, Math.exp(gauss(rng, Math.log(baseFlight * mult), 0.26))),
+		);
+		const hold = Math.max(
+			35,
+			Math.min(165, Math.exp(gauss(rng, Math.log(78), 0.22))),
+		);
+
+		const neighbors = ADJACENT_KEYS[low];
+		if (neighbors && rng() < typoProb) {
+			let wrong = neighbors[Math.floor(rng() * neighbors.length)];
+			if (ch !== low) wrong = wrong.toUpperCase();
+			plan.push({
+				char: wrong,
+				flightMs: Number(flight.toFixed(2)),
+				holdMs: Number(hold.toFixed(2)),
+				isBackspace: false,
+			});
+			const noticeMs = Math.max(90, Math.min(320, 165 + gauss(rng, 0, 42)));
+			const bsHold = Math.max(40, Math.min(140, 74 + gauss(rng, 0, 16)));
+			plan.push({
+				char: "Backspace",
+				flightMs: Number(noticeMs.toFixed(2)),
+				holdMs: Number(bsHold.toFixed(2)),
+				isBackspace: true,
+			});
+			flight = Math.max(45, Math.min(260, 105 + gauss(rng, 0, 24)));
+		}
+
+		plan.push({
+			char: ch,
+			flightMs: Number(flight.toFixed(2)),
+			holdMs: Number(hold.toFixed(2)),
+			isBackspace: false,
+		});
+		prev = ch;
+	}
+	return plan;
+}
+
+export function generateScrollSteps(
+	dx: number,
+	dy: number,
+	rng: () => number = Math.random,
+): ScrollStep[] {
+	const total = Math.hypot(dx, dy);
+	if (total < 1) {
+		return [{ dx: Number(dx.toFixed(2)), dy: Number(dy.toFixed(2)), dtMs: 16 }];
+	}
+	const nTicks = Math.max(
+		3,
+		Math.min(28, Math.round(total / (55 + 30 * rng())) + 2),
+	);
+	const weights = Array.from(
+		{ length: nTicks },
+		(_, i) => Math.sin((Math.PI * (i + 0.5)) / nTicks) ** 1.3 + 0.15,
+	);
+	const wSum = weights.reduce((a, b) => a + b, 0);
+	const burstLen = Math.max(3, Math.floor(3 + 4 * rng()));
+	const steps: ScrollStep[] = [];
+	let accX = 0;
+	let accY = 0;
+
+	for (let i = 0; i < nTicks; i++) {
+		let sx: number;
+		let sy: number;
+		if (i === nTicks - 1) {
+			sx = Number((dx - accX).toFixed(2));
+			sy = Number((dy - accY).toFixed(2));
+		} else {
+			const frac = weights[i] / wSum;
+			sx = Number((dx * frac).toFixed(2));
+			sy = Number((dy * frac).toFixed(2));
+			accX += sx;
+			accY += sy;
+		}
+		const dt =
+			i > 0 && i % burstLen === 0
+				? Math.max(120, Math.min(420, 210 + gauss(rng, 0, 55)))
+				: Math.max(14, Math.min(68, 28 + gauss(rng, 0, 9)));
+		steps.push({ dx: sx, dy: sy, dtMs: Number(dt.toFixed(2)) });
+	}
+	return steps;
+}

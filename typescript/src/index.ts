@@ -23,6 +23,9 @@ export {
 	myuri,
 	type NeuromotorOptions,
 	neuromotor,
+	neuromotorAll,
+	neuromotorKeyboard,
+	neuromotorScroll,
 	raw,
 } from "./humanize.js";
 export {

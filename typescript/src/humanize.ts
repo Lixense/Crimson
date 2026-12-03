@@ -167,7 +167,78 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			const pt = sampleTargetPoint(box, rng);
 			return [pt.x, pt.y] as any;
 		},
+		press: async (page, button, clickCount, { rng, play }) => {
+			const { sampleClickDrift, sampleClickTimings } = await import(
+				"./neuromotor.js"
+			);
+			let [cx, cy] =
+				(page && typeof page === "object" ? lastPos.get(page) : undefined) ??
+				([0, 0] as const);
+			const { settleMs, holdMs } = sampleClickTimings(rng);
+			const { dx, dy } = sampleClickDrift(rng);
+			const steps: any[] = [["sleep", Number(settleMs.toFixed(2))]];
+			for (let i = 0; i < Math.max(1, clickCount); i++) {
+				steps.push(["down", button, 0]);
+				if (dx !== 0 || dy !== 0) {
+					const nx = Number((cx + dx).toFixed(2));
+					const ny = Number((cy + dy).toFixed(2));
+					steps.push(["move", nx, ny, Number((holdMs * 0.5).toFixed(2))]);
+					steps.push(["up", button, Number((holdMs * 0.5).toFixed(2))]);
+					cx = nx;
+					cy = ny;
+				} else {
+					steps.push(["up", button, Number(holdMs.toFixed(2))]);
+				}
+			}
+			if (page && typeof page === "object") lastPos.set(page, [cx, cy]);
+			return play(steps);
+		},
 	});
+}
+
+export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
+	return myuri({
+		type: async (_page, text, { rng, play }) => {
+			const { generateTypingPlan } = await import("./neuromotor.js");
+			const plan = generateTypingPlan(text, wpm, typoProb, rng);
+			const steps: any[] = [];
+			for (const st of plan) {
+				steps.push(["sleep", st.flightMs]);
+				steps.push(["key_down", st.char, 0]);
+				steps.push(["key_up", st.char, st.holdMs]);
+			}
+			return play(steps);
+		},
+	});
+}
+
+export function neuromotorScroll(): Engine {
+	return myuri({
+		wheel: async (_page, dx, dy, { rng, play }) => {
+			const { generateScrollSteps } = await import("./neuromotor.js");
+			const ticks = generateScrollSteps(dx, dy, rng);
+			return play(ticks.map((t) => ["wheel", t.dx, t.dy, t.dtMs] as any));
+		},
+	});
+}
+
+export function neuromotorAll(options?: {
+	wpm?: number;
+	typoProb?: number;
+	overshootProb?: number;
+	tremorAmp?: number;
+	seed?: number;
+}): Record<string, unknown> {
+	const cfg: Record<string, unknown> = {
+		mouse: neuromotor({
+			overshootProb: options?.overshootProb,
+			tremorAmp: options?.tremorAmp,
+		}),
+		keyboard: neuromotorKeyboard(options?.wpm, options?.typoProb),
+		scroll: neuromotorScroll(),
+	};
+	if (options?.seed !== undefined) cfg.seed = options.seed;
+	return cfg;
 }
 
 const IN_BROWSER =

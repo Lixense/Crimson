@@ -210,3 +210,160 @@ def generate_trajectory(
         steps.append(TrajectoryStep(x=round(x, 2), y=round(y, 2), dt_ms=round(dt, 2)))
 
     return steps
+
+
+@dataclass(frozen=True)
+class TypingStep:
+    """One keystroke event in a neuromotor typing plan."""
+
+    char: str
+    flight_ms: float
+    hold_ms: float
+    is_backspace: bool = False
+
+
+@dataclass(frozen=True)
+class ScrollStep:
+    """One wheel tick in a momentum scroll sequence."""
+
+    dx: float
+    dy: float
+    dt_ms: float
+
+
+_LEFT_HAND = frozenset('qwertasdfgzxcvb12345`~!@#$%')
+_RIGHT_HAND = frozenset('yuiophjklnm67890-=[]\\;\',./^&*()_+{}|:"<>?')
+_ADJACENT_KEYS: Mapping[str, str] = {
+    'a': 'sqw', 'b': 'vgn', 'c': 'xdfv', 'd': 'serfcx', 'e': 'wrsd',
+    'f': 'drtgvc', 'g': 'ftyhbv', 'h': 'gyujnb', 'i': 'ujko', 'j': 'huikmn',
+    'k': 'jiolm', 'l': 'kop', 'm': 'njk', 'n': 'bhjm', 'o': 'iklp',
+    'p': 'ol', 'q': 'wa', 'r': 'etdf', 's': 'awedxz', 't': 'ryfg',
+    'u': 'yhji', 'v': 'cfgb', 'w': 'qeas', 'x': 'zsdc', 'y': 'tugh', 'z': 'asx',
+}
+
+
+def sample_click_drift(rng: Optional[Any] = None) -> Tuple[float, float]:
+    """Tiny 0-1.5 px involuntary micro-drift between mousedown and mouseup."""
+    u = _as_rng(rng)
+    angle = 2.0 * math.pi * u()
+    mag = abs(_gauss(u, 0.0, 0.55))
+    mag = min(1.5, mag)
+    return (round(math.cos(angle) * mag, 2), round(math.sin(angle) * mag, 2))
+
+
+def generate_idle_drift(
+    pos: Point,
+    duration_ms: float = 450.0,
+    *,
+    amplitude: float = 2.5,
+    rng: Optional[Any] = None,
+) -> List[TrajectoryStep]:
+    """Subtle organic wrist/hand micro-drift during inter-action pauses."""
+    u = _as_rng(rng)
+    x, y = float(pos[0]), float(pos[1])
+    steps: List[TrajectoryStep] = []
+    elapsed = 0.0
+    freq = 1.4 + 1.8 * u()
+    phase_x = 2.0 * math.pi * u()
+    phase_y = 2.0 * math.pi * u()
+    while elapsed < duration_ms:
+        dt = max(25.0, min(95.0, 52.0 + _gauss(u, 0.0, 14.0)))
+        elapsed += dt
+        t = elapsed / 1000.0
+        ox = amplitude * 0.5 * math.sin(2.0 * math.pi * freq * t + phase_x) + _gauss(u, 0.0, 0.25)
+        oy = amplitude * 0.5 * math.cos(2.0 * math.pi * freq * 0.8 * t + phase_y) + _gauss(u, 0.0, 0.25)
+        steps.append(TrajectoryStep(x=round(x + ox, 2), y=round(y + oy, 2), dt_ms=round(dt, 2)))
+    return steps
+
+
+def generate_typing_plan(
+    text: str,
+    *,
+    wpm: float = 68.0,
+    typo_prob: float = 0.015,
+    rng: Optional[Any] = None,
+) -> List[TypingStep]:
+    """Digraph-aware human keystroke timing with optional typo + backspace."""
+    u = _as_rng(rng)
+    base_flight = 60000.0 / max(20.0, wpm * 5.0)
+    plan: List[TypingStep] = []
+    prev_ch = ''
+
+    for ch in text:
+        low = ch.lower()
+        mult = 1.0
+        if prev_ch:
+            p_low = prev_ch.lower()
+            same_left = p_low in _LEFT_HAND and low in _LEFT_HAND
+            same_right = p_low in _RIGHT_HAND and low in _RIGHT_HAND
+            alt_hand = (p_low in _LEFT_HAND and low in _RIGHT_HAND) or (
+                p_low in _RIGHT_HAND and low in _LEFT_HAND
+            )
+            if alt_hand:
+                mult *= 0.82
+            elif same_left or same_right:
+                mult *= 1.16
+            if prev_ch == ' ':
+                mult *= 1.22
+        if ch.isupper() or ch in '!@#$%^&*()_+{}|:"<>?~':
+            mult *= 1.24
+
+        flight = max(28.0, min(520.0, math.exp(_gauss(u, math.log(base_flight * mult), 0.26))))
+        hold = max(35.0, min(165.0, math.exp(_gauss(u, math.log(78.0), 0.22))))
+
+        # Rare adjacent-key typo followed by human recognition pause + Backspace.
+        if low in _ADJACENT_KEYS and u() < typo_prob:
+            neighbors = _ADJACENT_KEYS[low]
+            wrong = neighbors[int(u() * len(neighbors)) % len(neighbors)]
+            if ch.isupper():
+                wrong = wrong.upper()
+            plan.append(TypingStep(char=wrong, flight_ms=round(flight, 2), hold_ms=round(hold, 2)))
+            notice_ms = max(90.0, min(320.0, 165.0 + _gauss(u, 0.0, 42.0)))
+            bs_hold = max(40.0, min(140.0, 74.0 + _gauss(u, 0.0, 16.0)))
+            plan.append(TypingStep(char='Backspace', flight_ms=round(notice_ms, 2), hold_ms=round(bs_hold, 2), is_backspace=True))
+            flight = max(45.0, min(260.0, 105.0 + _gauss(u, 0.0, 24.0)))
+
+        plan.append(TypingStep(char=ch, flight_ms=round(flight, 2), hold_ms=round(hold, 2)))
+        prev_ch = ch
+
+    return plan
+
+
+def generate_scroll_steps(
+    dx: float,
+    dy: float,
+    *,
+    rng: Optional[Any] = None,
+) -> List[ScrollStep]:
+    """Momentum-based wheel scroll ticks with burst acceleration and decay."""
+    u = _as_rng(rng)
+    total = math.hypot(dx, dy)
+    if total < 1.0:
+        return [ScrollStep(dx=round(dx, 2), dy=round(dy, 2), dt_ms=16.0)]
+
+    n_ticks = max(3, min(28, int(round(total / (55.0 + 30.0 * u()))) + 2))
+    # Bell-shaped burst weights with exponential tail decay.
+    weights = [math.sin(math.pi * (i + 0.5) / n_ticks) ** 1.3 + 0.15 for i in range(n_ticks)]
+    w_sum = sum(weights)
+    steps: List[ScrollStep] = []
+    acc_x = 0.0
+    acc_y = 0.0
+    burst_len = max(3, int(3 + 4 * u()))
+
+    for i, w in enumerate(weights):
+        if i == n_ticks - 1:
+            sx = round(dx - acc_x, 2)
+            sy = round(dy - acc_y, 2)
+        else:
+            frac = w / w_sum
+            sx = round(dx * frac, 2)
+            sy = round(dy * frac, 2)
+            acc_x += sx
+            acc_y += sy
+        if i > 0 and i % burst_len == 0:
+            dt = max(120.0, min(420.0, 210.0 + _gauss(u, 0.0, 55.0)))
+        else:
+            dt = max(14.0, min(68.0, 28.0 + _gauss(u, 0.0, 9.0)))
+        steps.append(ScrollStep(dx=sx, dy=sy, dt_ms=round(dt, 2)))
+
+    return steps

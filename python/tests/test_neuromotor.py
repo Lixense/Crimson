@@ -5,10 +5,14 @@ from __future__ import annotations
 import math
 import random
 
-from camouwolf.humanize import neuromotor, normalize
+from camouwolf.humanize import neuromotor, neuromotor_all, normalize
 from camouwolf.neuromotor import (
     fitts_duration_ms,
+    generate_idle_drift,
+    generate_scroll_steps,
     generate_trajectory,
+    generate_typing_plan,
+    sample_click_drift,
     sample_click_timings,
     sample_target_point,
 )
@@ -71,8 +75,32 @@ def test_click_timings_are_in_human_bounds():
 
 
 def test_neuromotor_engine_normalizes_cleanly():
-    engines, seed = normalize({'mouse': neuromotor(), 'seed': 42})
+    engines, seed = normalize(neuromotor_all(seed=42))
     assert seed == 42
     assert engines['mouse']['engine'] == 'myuri'
-    assert 'move' in engines['mouse']['options']
-    assert 'point' in engines['mouse']['options']
+    assert {'move', 'point', 'press'} <= set(engines['mouse']['options'])
+    assert 'type' in engines['keyboard']['options']
+    assert 'wheel' in engines['scroll']['options']
+
+
+def test_click_drift_and_idle_drift():
+    rng = random.Random(55)
+    for _ in range(30):
+        dx, dy = sample_click_drift(rng=rng)
+        assert math.hypot(dx, dy) <= 1.55
+    drift = generate_idle_drift((100.0, 200.0), duration_ms=400.0, rng=random.Random(55))
+    assert len(drift) >= 4
+    assert all(abs(s.x - 100.0) <= 5.0 and abs(s.y - 200.0) <= 5.0 for s in drift)
+
+
+def test_typing_plan_handles_digraphs_and_typos():
+    plan = generate_typing_plan('Hello World!', wpm=70.0, typo_prob=0.5, rng=random.Random(11))
+    assert any(s.is_backspace for s in plan)
+    assert all(s.flight_ms >= 28.0 and s.hold_ms >= 35.0 for s in plan)
+
+
+def test_scroll_steps_sum_to_total_delta():
+    ticks = generate_scroll_steps(0.0, 600.0, rng=random.Random(21))
+    assert len(ticks) >= 3
+    assert math.isclose(sum(t.dy for t in ticks), 600.0, abs_tol=0.1)
+    assert all(t.dt_ms >= 14.0 for t in ticks)

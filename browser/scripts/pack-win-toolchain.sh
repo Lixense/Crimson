@@ -17,14 +17,14 @@ export MSYS_NO_PATHCONV=1   # Git Bash would rewrite the installer's /switches a
 # installer for it. A new pin that moves the SDK fails here, not mid-build.
 SDK_VERSION=10.0.28000.0
 SDK_INSTALLER="https://go.microsoft.com/fwlink/?linkid=2370315"   # 10.0.28000.2270
-PINNED="$(curl -fsSL "https://chromium.googlesource.com/chromium/src/+/refs/tags/$version/build/vs_toolchain.py?format=TEXT" \
+PINNED="$(curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "https://chromium.googlesource.com/chromium/src/+/refs/tags/$version/build/vs_toolchain.py?format=TEXT" \
   | base64 -d | sed -nE "s/^SDK_VERSION = '(.*)'/\1/p")"
 [ "$PINNED" = "$SDK_VERSION" ] || { echo "!! Chromium $version wants Windows SDK $PINNED; this script installs $SDK_VERSION" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 cd "$WORK"
 if [ ! -d "/c/Program Files (x86)/Windows Kits/10/Include/$SDK_VERSION" ]; then
-  curl -fsSL -o winsdksetup.exe "$SDK_INSTALLER"
+  curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o winsdksetup.exe "$SDK_INSTALLER"
   ./winsdksetup.exe /features + /quiet /norestart /ceip off
 fi
 # package_from_installed.py refuses an SDK without its debuggers (dbghelp.dll).

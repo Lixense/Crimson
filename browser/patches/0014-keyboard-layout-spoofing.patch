@@ -1,0 +1,49 @@
+diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc b/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+--- a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
++++ b/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout.h"
++
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ 
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -30,6 +32,23 @@
+ 
+ constexpr char kKeyboardMapRequestFailedErrorMsg[] =
+     "getLayoutMap() request could not be completed.";
++
++// CAMOUWOLF: the layout map names the physical keyboard (KeyQ is "a" on
++// AZERTY), so it must be the claimed machine's, not the host's. The launcher
++// writes it as "KeyQ=q" entries; empty means the host's map stands.
++KeyboardLayoutMap* ClaimedLayoutMap() {
++  HashMap<String, String> claimed;
++  for (const std::string& entry :
++       base::CamouwolfConfig::Get().GetStringList("keyboard.layoutMap")) {
++    const size_t split = entry.find('=');
++    if (split != std::string::npos) {
++      claimed.insert(String::FromUtf8(entry.substr(0, split)),
++                     String::FromUtf8(entry.substr(split + 1)));
++    }
++  }
++  return claimed.empty() ? nullptr
++                         : MakeGarbageCollected<KeyboardLayoutMap>(claimed);
++}
+ 
+ }
+ 
+@@ -93,6 +112,12 @@
+ 
+   switch (result->status) {
+     case mojom::blink::GetKeyboardLayoutMapStatus::kSuccess:
++      // CAMOUWOLF: only a granted request gets the claimed map, so the
++      // permissions policy and the browser's other refusals stand as stock.
++      if (KeyboardLayoutMap* claimed = ClaimedLayoutMap()) {
++        layout_map_property_->Resolve(claimed);
++        break;
++      }
+       layout_map_property_->Resolve(
+           MakeGarbageCollected<KeyboardLayoutMap>(result->layout_map));
+       break;

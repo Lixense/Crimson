@@ -1,0 +1,242 @@
+# Decisions this repository has settled, each checked by
+# tests/native/test_tribal_rules.py (python -m ci.run_native --subset rules).
+#
+# A rule is here because breaking it produced, or would produce, a failure
+# nothing else catches. Each has an id, the decision, why, and one check:
+#
+#   forbidden   no file under `paths` (globs from the repository root, minus
+#               `except`) matches `pattern`
+#   required    every file under `paths` matches `pattern`
+#   identical   the files in `files` are byte-identical
+#
+# Add a rule when a review comment would otherwise have to be made twice.
+
+schema: 1
+
+rules:
+  - id: properties-one-schema
+    decision: browser/settings/properties.json and the launcher's copy are one file.
+    why: >-
+      The launcher validates a config against its copy and the build ships the
+      other; a key in one and not the other is sent and ignored, silently.
+    identical:
+      files:
+        - browser/settings/properties.json
+        - python/src/camouwolf/data/properties.json
+
+  - id: binary-is-named-by-the-caller
+    decision: No stage or test has a default browser path.
+    why: >-
+      A default path tests whatever build happens to be at it. Every browser
+      stage takes --binary or $CAMOUWOLF_BINARY and fails without one.
+    forbidden:
+      paths: ["ci/*.py", "tests/**/*.py", ".github/workflows/*.yml"]
+      except: ["ci/tests/*"]
+      pattern: 'browser-cache/|/home/[a-z]|\.camouwolf-build/chromium/src/out'
+
+  - id: no-window-on-a-desktop
+    decision: Every stage that launches a browser does it inside ci.browser.private_display().
+    why: >-
+      A CI stage run by hand on a workstation must not open a window on, or take
+      input focus from, the desktop of whoever is sitting at it.
+    required:
+      paths:
+        - ci/run_playwright.py
+        - ci/run_skiplist_audit.py
+        - ci/run_build_tester.py
+        - ci/run_sundial.py
+        - ci/run_install.py
+        - ci/run_native.py
+      pattern: 'private_display\('
+
+  - id: launches-go-through-the-launcher
+    decision: Tests launch with ci.browser.launcher_options(), never with a hand-written switch list.
+    why: >-
+      What is tested must be the pair a user runs: this tree's launcher and the
+      binary. A raw launch passes while the launcher's own switches are broken.
+    forbidden:
+      paths: ["ci/run_*.py", "tests/native/*.py", "tests/build-tester/*.py"]
+      pattern: 'chromium\.launch\((?!\*\*)'
+
+  - id: workflows-call-ci-stages
+    decision: A workflow step that runs a suite calls `python -m ci.<stage>`, not the suite.
+    why: >-
+      A suite run one way in CI and another way locally is two suites; the
+      stage is the single definition, and it is what gets tested locally.
+    forbidden:
+      paths: [".github/workflows/*.yml"]
+      pattern: '(^|\s)(pytest|vitest|pnpm (test|exec vitest))\b(?! ci/tests)'
+
+  - id: no-long-lived-publish-tokens
+    decision: Packages are published by OIDC trusted publishing; no workflow reads a registry token.
+    why: >-
+      A token in a repository secret is valid until someone remembers to rotate
+      it and can be read by any workflow run on the default branch.
+    forbidden:
+      paths: [".github/workflows/*.yml"]
+      pattern: 'NPM_TOKEN|NODE_AUTH_TOKEN|PYPI_TOKEN|PYPI_API_TOKEN|TWINE_PASSWORD'
+
+  - id: sundial-stays-opt-in
+    decision: ci/sundial.yml carries an explicit `enabled:` key.
+    why: >-
+      The stealth check talks to a private suite. A config without the key must
+      not start running it, and ci/run_sundial.py treats absence as off.
+    required:
+      paths: [ci/sundial.yml]
+      pattern: '(?m)^enabled: (true|false)$'
+
+  - id: context-identity-is-the-browsers
+    decision: >-
+      A context gets its identity from Target.setBrowserContextIdentity (0034)
+      before its first renderer, never from Playwright's emulation overrides.
+    why: >-
+      Emulation answers in a page and nowhere else: the context's workers,
+      request headers, client hints, WebRTC and GPU process still answer as
+      the launch, and a page that compares its window with a worker reads two
+      machines. Only an identity the browser holds for the context reaches them
+      all.
+    forbidden:
+      paths: ["python/src/**/*.py", "typescript/src/**/*.ts"]
+      pattern: 'Emulation\.set(UserAgentOverride|TimezoneOverride|LocaleOverride)'
+
+  - id: storage-quota-is-stock
+    decision: Nothing patches or configures navigator.storage.estimate().quota.
+    why: >-
+      Chrome's static storage quota already reports usage + 10 GiB on any disk
+      of 10 GiB or more, so the host's disk does not show. A configured quota
+      is a fixed number that does not grow with usage the way Chrome's does.
+    forbidden:
+      paths: ["browser/patches/*.patch", "browser/settings/properties.json", "python/src/**/*.py", "typescript/src/**/*.ts"]
+      pattern: 'storage\.quota'
+
+  - id: platform-codec-claims-fail-at-use
+    decision: >-
+      A claimed platform codec the host cannot run is still claimed; it fails at
+      use, and prefer-hardware WebCodecs decode falls back to software.
+    why: >-
+      Real Chrome's platform codecs also fail at use (a busy or missing driver),
+      so a failure there is ordinary. Answering a capability query with the
+      host's hardware instead would put a Linux host's codecs under a Windows
+      GPU. The formats were never negotiable before, so nothing that worked
+      breaks.
+    required:
+      paths: [browser/patches/0035-media-platform-codecs.patch]
+      pattern: '!base::CamouwolfConfig::Get\(\)\.Has\("media:platformDecoders"\)'
+
+  - id: pro-build-claims-chrome
+    decision: >-
+      Camouwolf Pro emulates Google Chrome: 0003 claims the "Google Chrome"
+      brand in UA-CH, and browser/upstream.sh sets product=chrome so launchers
+      include Google network speech voices.
+    why: >-
+      A Chrome identity requires the Google Chrome brand list, Google network
+      voices (driven by version.json product=chrome), and Widevine plumbing to
+      stay coherent across JS and HTTP headers.
+    required:
+      paths: ["browser/patches/0003-user-agent-client-hints.patch"]
+      pattern: 'brand = "Google Chrome";'
+
+  - id: pro-upstream-product-chrome
+    decision: browser/upstream.sh sets product=chrome for Camouwolf Pro builds.
+    why: >-
+      scripts/release-camouwolf.sh writes product into version.json, which
+      tells both the Python and TypeScript launchers to keep Google network
+      voices from fpgen.
+    required:
+      paths: ["browser/upstream.sh"]
+      pattern: '(?m)^product=chrome$'
+
+  - id: hosted-runners-only
+    decision: >-
+      Every workflow job, tests and releases alike, runs on a GitHub-hosted
+      runner; there is no self-hosted runner. Builds are cross-compiled from
+      Linux.
+    why: >-
+      A self-hosted runner executes whatever commit it is handed and keeps state
+      between runs: a fork's pull request could run code on it, a test could
+      judge a file left by an earlier run, and a release built on one is only as
+      trustworthy as that machine, which its provenance attestation says nothing
+      about. A hosted runner starts clean and is free for a public repository;
+      the price is a build chained across six-hour jobs (build-browser.yml), and
+      every OS builds the same way, from Linux, with the toolchains packed inside
+      the run (docs/CROSS-COMPILING.md).
+    forbidden:
+      paths:
+        - .github/workflows/*.yml
+        - .github/actions/*/action.yml
+      pattern: 'self-hosted'
+
+  - id: web-bluetooth-has-no-adapter
+    decision: >-
+      Web Bluetooth answers as a machine without a Bluetooth adapter on every
+      host. It is a constant in the browser, not a config key.
+    why: >-
+      Answering from the host's adapter tells a page whether the machine has a
+      radio and opens a chooser listing the devices around it. A key would be
+      one more value to draw and keep coherent, for an answer a real machine
+      without a radio already gives. tests/native/test_web_bluetooth.py checks
+      it against a fake BlueZ with a powered adapter.
+    required:
+      paths: [browser/patches/0019-platform-web-features.patch]
+      pattern: 'bluetooth::mojom::CentralState::ABSENT'
+
+  - id: releases-match-camoufox
+    decision: >-
+      A release builds and publishes the six targets camoufox releases: Linux
+      x86_64 and arm64, Windows x86_64 and i686, macOS x86_64 and arm64.
+    why: >-
+      The launchers fetch from camoufox's OS and CPU matrix (pkgman.py
+      OS_ARCH_MATRIX), so a target missing from a release is a machine where
+      camoufox installs and camouwolf does not. A target is switched off in
+      ci/targets.py, with its reason, only while its build is broken.
+    required:
+      paths: [ci/targets.py]
+      pattern: 'Target\("linux", "x86_64", True, ""\),\s*Target\("linux", "arm64", True, ""\),\s*Target\("windows", "x86_64", True, ""\),\s*Target\("windows", "i686", True, ""\),\s*Target\("macos", "x86_64", True, ""\),\s*Target\("macos", "arm64", True, ""\),'
+
+  - id: cpu-identity-draws-avx2
+    decision: >-
+      A launch whose identity names a CPU (cpu:identity) never takes Skia's
+      AVX-512 tier; Skia runs the AVX2 tier with that vendor's estimates, or
+      its AArch64 code for arm64 (0048). Without the key the host's tiers run.
+    why: >-
+      Chromium 158 Skia uses AVX-512's RCP14/RSQRT14 on AMD and on Intel with
+      VBMI2, so the same claim drawn on a Zen 4 and on an older host would
+      read two ways, and the tables recorded for an AVX2 machine would not
+      apply. Every vendor's AVX2 machines are real and common; the AVX-512 tier
+      runs only on some generations (AMD Zen 4 and later, Intel with VBMI2),
+      which nothing in the identity names.
+    required:
+      paths: [browser/patches/0048-cpu-arithmetic.patch]
+      pattern: 'SkCpu::Supports\(SkX64::ML4\) && !sk_cpu_pinned\(\)'
+
+  - id: no-readback-noise
+    decision: >-
+      Audio, WebGL readPixels and text metrics are what Chromium computes, and
+      so is canvas readback on the identity's own OS, whatever GPU it claims.
+      Canvas readback is farbled, as Brave farbles it (0047), only when the
+      identity is on another OS than the host. The launcher decides that
+      (canvas_noise left unset); there is no seed, no audio noise and no
+      text-width rounding.
+    why: >-
+      Stock Chrome perturbs none of them, so noise is a tell: a page that draws
+      the same thing twice, or in two APIs, and compares can see it, and a
+      value no real machine produces is a fingerprint. Measured, it hid nothing
+      either: the Linux canvas first-read difference passed through it (fixed
+      by 0037 instead), and the audio residue is libm drift, a 0018 problem
+      (docs/WINDOWS-DIVERGENCE.md 2.1, 2.8). Off the host's OS or GPU the
+      unfarbled canvas is the host's hash under another machine's name, which
+      is worse; Camoufox farbles exactly then, and Brave's per-site, per-launch
+      farbling is what a real browser ships, stable within a page. On the
+      host's OS with a GPU fpgen never recorded (a server, a software
+      renderer) farbling was tried and measured: public client-side detectors
+      flag a farbled canvas in dozens of independent checks with no database,
+      while a hash that belongs to another GPU on the same OS needs a
+      server-side hash database to notice, so the host's OS stays unfarbled.
+    forbidden:
+      paths:
+        - browser/patches/*.patch
+        - browser/additions/**/*
+        - browser/settings/properties.json
+        - python/src/**/*.py
+        - typescript/src/**/*.ts
+      pattern: '(?i)canvas:seed|randomizeReadback|randomizeSamples|quantizeTextMetrics|audio_?noise'

@@ -1,0 +1,88 @@
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
++
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ 
+ #include <algorithm>
+ #include <utility>
+@@ -487,6 +489,44 @@
+       value);
+ }
+ 
++// CAMOUWOLF: the identity's devices, per type, in place of the host's: a
++// headless host has none, and the count and kinds are readable without a
++// permission prompt. Entries are "kind|deviceId|label|groupId"; before a grant
++// Chrome reports every field but the kind empty, so the launcher writes them
++// empty. An empty result means the host's devices stand.
++Vector<Vector<WebMediaDeviceInfo>> ClaimedDevices() {
++  Vector<Vector<WebMediaDeviceInfo>> devices;
++  if (!base::CamouwolfConfig::Get().Has("mediaDevices:enumerated")) {
++    return devices;
++  }
++  devices.resize(static_cast<wtf_size_t>(
++      mojom::blink::MediaDeviceType::kNumMediaDeviceTypes));
++  for (const std::string& packed :
++       base::CamouwolfConfig::Get().GetStringList("mediaDevices:enumerated")) {
++    // Parsed by hand: String::Split() drops the empty fields this record is
++    // made of.
++    const size_t sep1 = packed.find('|');
++    const size_t sep2 =
++        sep1 == std::string::npos ? sep1 : packed.find('|', sep1 + 1);
++    const size_t sep3 =
++        sep2 == std::string::npos ? sep2 : packed.find('|', sep2 + 1);
++    if (sep3 == std::string::npos) {
++      continue;
++    }
++    const std::string kind = packed.substr(0, sep1);
++    const mojom::blink::MediaDeviceType type =
++        kind == "videoinput"
++            ? mojom::blink::MediaDeviceType::kMediaVideoInput
++            : kind == "audiooutput"
++                  ? mojom::blink::MediaDeviceType::kMediaAudioOutput
++                  : mojom::blink::MediaDeviceType::kMediaAudioInput;
++    devices[static_cast<wtf_size_t>(type)].push_back(WebMediaDeviceInfo(
++        packed.substr(sep1 + 1, sep2 - sep1 - 1),
++        packed.substr(sep2 + 1, sep3 - sep2 - 1), packed.substr(sep3 + 1)));
++  }
++  return devices;
++}
++
+ }  // namespace
+ 
+ const char MediaDevices::kSupplementName[] = "MediaDevices";
+@@ -1443,6 +1483,17 @@
+                 mojom::blink::MediaDeviceType::kNumMediaDeviceTypes),
+             enumeration.size());
+ 
++  // CAMOUWOLF: stock's loop below builds the claimed devices, so inputs are
++  // InputDeviceInfo as a real enumeration's are. The host's capabilities
++  // describe the host's devices, so they go with them.
++  const Vector<Vector<WebMediaDeviceInfo>> claimed = ClaimedDevices();
++  if (!claimed.empty()) {
++    video_input_capabilities.clear();
++    audio_input_capabilities.clear();
++  }
++  const Vector<Vector<WebMediaDeviceInfo>>& devices =
++      claimed.empty() ? enumeration : claimed;
++
+   if (!video_input_capabilities.empty()) {
+     DCHECK_EQ(enumeration[static_cast<wtf_size_t>(
+                               mojom::blink::MediaDeviceType::kMediaVideoInput)]
+@@ -1462,10 +1513,10 @@
+        i < static_cast<wtf_size_t>(
+                mojom::blink::MediaDeviceType::kNumMediaDeviceTypes);
+        ++i) {
+-    for (wtf_size_t j = 0; j < enumeration[i].size(); ++j) {
++    for (wtf_size_t j = 0; j < devices[i].size(); ++j) {
+       mojom::blink::MediaDeviceType device_type =
+           static_cast<mojom::blink::MediaDeviceType>(i);
+-      WebMediaDeviceInfo device_info = enumeration[i][j];
++      WebMediaDeviceInfo device_info = devices[i][j];
+       String device_label = String::FromUtf8(device_info.label);
+       if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput ||
+           device_type == mojom::blink::MediaDeviceType::kMediaVideoInput) {

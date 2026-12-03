@@ -1,0 +1,201 @@
+# Camouwolf patch series — applied in this order by browser/scripts/apply-patches.sh.
+#
+# Order matters only for 0001 (it adds base/camouwolf_config.* to the build, which
+# every later patch's #include depends on). The rest are independent, single-
+# surface diffs; keep them that way. A patch that touches two unrelated surfaces
+# cannot be reverted on its own when a bump breaks it, and a bump WILL break
+# some of them.
+#
+# Blank lines and #-comments are ignored.
+
+# --- plumbing ----------------------------------------------------------------
+0001-camouwolf-config-plumbing.patch
+
+# --- identity ----------------------------------------------------------------
+0002-navigator-identity.patch
+0003-user-agent-client-hints.patch
+0004-screen-spoofing.patch
+0005-locale-languages.patch
+# 0026 is the other half of 0005: navigator.languages is the JS list, this is
+# the ICU default locale behind Intl and toLocaleString(). Numbered by when it
+# was written; it is independent of the rest and applies anywhere after 0001.
+0026-icu-default-locale.patch
+0006-timezone-spoofing.patch
+
+# --- graphics ----------------------------------------------------------------
+0007-webgl-spoofing.patch
+0008-webgpu-adapter-spoofing.patch
+
+# --- audio -------------------------------------------------------------------
+# What the output device is (sample rate, latency, channel count). What it
+# renders is the host CPU's, as stock Chrome's is: there is no audio noise.
+0027-audio-context.patch
+
+# --- devices -----------------------------------------------------------------
+0012-speech-voices-spoofing.patch
+# 0032 speaks 0012's voices: speak() starts, reports the claimed OS's
+# boundary events and ends at a real engine's pace, silently.
+0032-speech-synthesis-engine.patch
+0013-media-device-spoofing.patch
+0014-keyboard-layout-spoofing.patch
+0015-network-information.patch
+
+# --- automation --------------------------------------------------------------
+0017-automation-invisible.patch
+
+# --- host libm parity --------------------------------------------------------
+# Windows resolves the geometry sin/cos/atan2 that content can read back to
+# ucrtbase; Linux resolves them to glibc, which disagrees by 1 ULP often enough
+# to be a readable "not really Windows" tell. Gated on CAMOUWOLF_UCRT_MATH.
+0018-ucrt-math.patch
+
+# --- per-OS web platform features --------------------------------------------
+0019-platform-web-features.patch
+
+# --- system colors -----------------------------------------------------------
+0020-system-colors.patch
+
+# --- fonts --------------------------------------------------------------------
+# The installed-font SET is the highest-entropy signal a page can read without
+# a permission prompt, and the launcher already draws a per-identity subset into
+# config.fonts. Until this patch nothing read it, so every identity on a given
+# target OS reported the same bundled list — a fleet-wide clone marker.
+0021-font-list-spoofing.patch
+
+# --- the platform UI font -----------------------------------------------------
+# `system-ui` and the six CSS2 system-font keywords answer the same question
+# through two APIs, so they must agree — which is why they are one patch and not
+# the two Camoufox carries.
+0022-system-ui-font.patch
+
+# --- the product name --------------------------------------------------------
+# The application calls itself Camouwolf in its own UI: window titles, the
+# About page, the task switcher. No web API returns the product name of a
+# Chromium-branded build (the UA says "Chrome/", and the UA-CH brand list is
+# built from the identity), so this is a local name only, like the icons.
+0023-product-name.patch
+
+# --- touch points ------------------------------------------------------------
+# navigator.maxTouchPoints is the host digitizer's count: 0 on a server, which
+# is wrong for a touchscreen laptop or a mobile identity.
+0024-touch-points.patch
+
+# --- device scale factor ------------------------------------------------------
+# window.devicePixelRatio is delivered as the real scale factor, because the
+# getter is only one of its readers: matchMedia resolution queries, srcset and
+# layout snapping all have to move with it.
+0025-device-scale-factor.patch
+
+# --- IPv4-only network ------------------------------------------------------
+# Without a proxy a site sees this host's IPv6 address, which can place it
+# somewhere the IPv4 identity is not. network:ipv4Only makes the browser behave
+# as on an IPv4-only network: no AAAA lookups, IPv6 connects fail as
+# ENETUNREACH does, and WebRTC gathers no IPv6 address.
+0028-ipv4-only-network.patch
+
+# --- platform editing behaviour ---------------------------------------------
+# Blink picks its editing conventions at compile time, so a Linux build claiming
+# Windows or macOS kept Linux's: where Ctrl+Right stops, whether a double-click
+# takes the trailing space, and a middle click that pastes the X11 selection.
+0029-platform-editing-behaviour.patch
+# 0033 is 0029's key bindings: the Linux/Windows binding differences follow the
+# claimed OS's editing behaviour.
+0033-platform-key-bindings.patch
+
+# --- WebRTC IP handling policy ----------------------------------------------
+# The launcher keeps WebRTC to the proxy with --force-webrtc-ip-handling-policy,
+# which only content_shell reads; the full browser reads the pref. Without this
+# a proxied launch sent STUN from the host and exposed its address.
+0030-webrtc-ip-handling-switch.patch
+
+# --- WebRTC behind a proxy ----------------------------------------------------
+# A proxied context's WebRTC is a machine's at the proxy's exit: the identity's
+# network (webrtc:ipv4, webrtc:ipv6), UDP through the SOCKS5 proxy's UDP
+# ASSOCIATE relay, names resolved by the proxy, and no UDP at all through a
+# proxy that carries none. Adds browser/additions/camouwolfp2p.
+0031-webrtc-proxied-exit.patch
+
+# --- Per-context identity -----------------------------------------------------
+# A Playwright context the launcher makes gets an identity of its own:
+# Target.setBrowserContextIdentity stores it against the browser context, the
+# browser answers that context's headers and client hints from it, and its
+# renderers adopt it at start-up. Contexts without one keep the launch's.
+0034-per-context-identity.patch
+
+# --- Media codecs of the identity's platform ----------------------------------
+# The hardware decoders and encoders a page can find (HEVC playback, WebCodecs
+# prefer-hardware, powerEfficient, AAC and HEVC recording, WebRTC H264 High and
+# H265) are the identity's GPU and OS, from media:platformDecoders,
+# media:platformEncoders, media:rtcEncodeFormats and media:rtcDecodeFormats.
+0035-media-platform-codecs.patch
+
+# --- Battery Status API ---------------------------------------------------------
+# navigator.getBattery() answers the identity's device (battery:charging,
+# battery:level) and never binds the host's battery monitor.
+0036-battery-status.patch
+
+# --- Canvas first read --------------------------------------------------------
+# An accelerated canvas's first getImageData unpremultiplied in a GPU shader and
+# every later one on the CPU, so low-alpha pixels (text edges) read differently
+# the first time. Real Windows Chrome returns the same bytes on every read.
+0037-canvas-cpu-unpremultiply.patch
+
+# --- Canvas farbling on another OS or GPU ---------------------------------------
+# Brave's canvas farbling, for an identity whose canvas is not this host's: an
+# identity on another OS, or claiming a GPU this host lacks. canvas:farblingToken
+# turns it on; without it every readback is what Chromium computes.
+0047-canvas-farbling.patch
+
+# --- Another CPU's arithmetic: Skia and Opus ---------------------------------
+# cpu:identity names the identity's CPU. Skia draws and Opus codes as that CPU
+# does: another x86 vendor's RCPPS/RSQRTPS from recorded tables, their AArch64
+# code for arm64, and never Skia's AVX-512 tier, so the output follows the claim
+# and not the host.
+0048-cpu-arithmetic.patch
+
+# --- protocol wheel ticks -----------------------------------------------------
+# A protocol wheel event is one tick whatever its delta; count ticks in the
+# pixels a notch scrolls on the claimed OS, so wheelDelta keeps its ratio to
+# deltaY.
+0038-protocol-wheel-ticks.patch
+
+# --- protocol drag buttons ----------------------------------------------------
+# A protocol drag carries no mouse button; a real one holds the left button.
+0039-protocol-drag-buttons.patch
+
+# --- trusted events from the automation world ---------------------------------
+# select_option and a date fill dispatch input and change from a DevTools
+# isolated world; a user's choice makes them trusted.
+0040-automation-world-trusted-events.patch
+
+# --- SOCKS5 username/password -------------------------------------------------
+# Chromium speaks SOCKS5 without authentication only. This adds RFC 1929 for a
+# proxy the launch gave credentials for (proxy:socks5Credentials), on the TCP
+# path here and on 0031's UDP ASSOCIATE path, which shares the helpers.
+0041-socks5-password-auth.patch
+
+# --- Closed shadow roots for automation -------------------------------------
+# Element.shadowRoot returns a closed root to DevTools' isolated world, where
+# Playwright's selectors run, so locators reach into it. A page still gets null.
+0042-closed-shadow-root-automation.patch
+
+# --- Instant animations --------------------------------------------------------
+# instantAnimations: every finite animation finishes at once. Opt-in, since a
+# page reads the zero duration back.
+0043-instant-animations.patch
+
+# --- Extension tabs -------------------------------------------------------------
+# allowAddonNewtab: false stops an extension opening tabs, windows or its
+# options page, so automation sees only its own pages.
+0044-extension-new-tab.patch
+
+# --- CA certificates ------------------------------------------------------------
+# certificates: base64 DER certificates trusted as the CACertificates policy
+# trusts them, per launch, for a proxy that terminates TLS. It reads the config
+# through the include 0034 adds to the same file.
+0045-ca-certificates.patch
+
+# --- Show cursor ---------------------------------------------------------------
+# showcursor: DevTools' click visualization on every automation session, for
+# watching or recording a run. Opt-in.
+0046-show-cursor.patch

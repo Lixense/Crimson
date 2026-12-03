@@ -1,0 +1,38 @@
+name: Build Custom Binary
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target OS"
+        required: true
+        default: "linux"
+        type: choice
+        options:
+          - linux
+          - windows
+          - macos
+      arch:
+        description: "Target architecture"
+        required: true
+        default: "x86_64"
+        type: choice
+        options:
+          - x86_64
+          - arm64
+          - i686
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-browser.yml
+    with:
+      target: ${{ inputs.target }}
+      arch: ${{ inputs.arch }}
+      ref: ${{ github.sha }}
+    secrets:
+      toolchain_key: ${{ secrets.CAMOUWOLF_TOOLCHAIN_KEY }}

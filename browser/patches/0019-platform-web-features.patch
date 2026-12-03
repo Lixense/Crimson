@@ -1,0 +1,75 @@
+diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/base_switches.h"
++#include "base/camouwolf_config.h"
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/logging.h"
+@@ -605,6 +606,30 @@
+     WebRuntimeFeatures::EnableXSLT(value == "true");
+   }
+ 
++  // CAMOUWOLF: a handful of web platform features ship per-OS, and their absence is
++  // as much a platform tell as navigator.platform is. Web Share is the loudest:
++  // Chrome has had it on Windows/macOS/ChromeOS/Android since 93 but never on
++  // desktop Linux, so a UA claiming Windows with no navigator.share is a
++  // one-line detection. The feature is compiled in on every platform and gated
++  // only by its json5 `status: "test"`, so a persona-conditional enable is
++  // enough — there is no missing implementation behind it.
++  //
++  // Keyed on navigator.platform rather than on a dedicated key so it cannot
++  // drift out of step with the identity the rest of the series serves. With no
++  // CamouwolfConfig present nothing below runs and the build keeps stock Chromium's
++  // per-platform feature set exactly.
++  if (const auto platform =
++          base::CamouwolfConfig::Get().GetString("navigator.platform")) {
++    if (*platform == "Win32" || *platform == "MacIntel") {
++      WebRuntimeFeatures::EnableWebShare(true);
++      // Web Bluetooth (navigator.bluetooth and the Bluetooth* interfaces) is
++      // stable on Windows/macOS and experimental on Linux. The browser side
++      // answers as a machine without a Bluetooth adapter on every host:
++      // getAvailability() is false and requestDevice() rejects NotFoundError.
++      WebRuntimeFeatures::EnableWebBluetooth(true);
++    }
++  }
++
+   ResolveInvalidConfigurations();
+ }
+ 
+diff --git a/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc b/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
+--- a/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
++++ b/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
+@@ -14,6 +14,8 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "content/browser/bluetooth/web_bluetooth_service_impl.h"
+ #include "device/bluetooth/bluetooth_adapter_factory.h"
++#include "device/bluetooth/emulation/fake_central.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
+ 
+ namespace content {
+ 
+@@ -75,11 +77,16 @@
+     return;
+   }
+ 
+-  CHECK(BluetoothAdapterFactory::Get()->IsLowEnergySupported(),
+-        base::NotFatalUntil::M160);
+-  BluetoothAdapterFactory::Get()->GetAdapter(
++  // Web Bluetooth answers as a machine without a Bluetooth adapter on every
++  // host, so a page never reaches the host's radio or the devices around it.
++  // The absent central is the one DevTools' BluetoothEmulation installs.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
+       base::BindOnce(&BluetoothAdapterFactoryWrapper::OnGetAdapter,
+-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
++                     base::MakeRefCounted<bluetooth::FakeCentral>(
++                         bluetooth::mojom::CentralState::ABSENT,
++                         mojo::NullReceiver())));
+ }
+ 
+ void BluetoothAdapterFactoryWrapper::ReleaseAdapter(

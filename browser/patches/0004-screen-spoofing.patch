@@ -1,0 +1,154 @@
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -28,6 +28,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -87,15 +88,30 @@
+   return true;
+ }
+ 
++// CAMOUWOLF: read one screen.* key, falling back to the real value. Stock's
++// detached-frame answer comes first: a frame whose window is gone reads 0.
++//
++// These are separate keys rather than a rect because the launcher fixes the
++// four of them to a *coherent* set: a real desktop always has
++// availHeight < height (the taskbar/menu-bar inset) on at least one axis.
++// CreepJS raises a `noTaskbar` headless flag when screen == avail on BOTH axes,
++// which is exactly what a stock headless Chromium reports, so the launcher
++// enforces the inset and this patch just serves what it decided.
+ int Screen::height() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.height")) {
++    return *v;
++  }
+   return GetRect(/*available=*/false).height();
+ }
+ 
+ int Screen::width() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.width")) {
++    return *v;
++  }
+   return GetRect(/*available=*/false).width();
+ }
+ 
+@@ -109,36 +125,60 @@
+   if (!DomWindow()) {
+     return unknown_color_depth;
+   }
++  if (const auto v = base::CamouwolfConfig::Get().GetUint32("screen.colorDepth")) {
++    return *v;
++  }
+   return GetScreenInfo().depth == 0
+              ? unknown_color_depth
+              : base::saturated_cast<unsigned>(GetScreenInfo().depth);
+ }
+ 
+ unsigned Screen::pixelDepth() const {
++  // CAMOUWOLF: Chrome ties pixelDepth to colorDepth, and so does this when only
++  // colorDepth is configured. The separate key exists for schema parity with
++  // Camoufox, whose fingerprints carry both; the launcher writes them equal.
++  if (!DomWindow()) {
++    return colorDepth();
++  }
++  if (const auto v = base::CamouwolfConfig::Get().GetUint32("screen.pixelDepth")) {
++    return *v;
++  }
+   return colorDepth();
+ }
+ 
+ int Screen::availLeft() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availLeft")) {
++    return *v;
++  }
+   return GetRect(/*available=*/true).x();
+ }
+ 
+ int Screen::availTop() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availTop")) {
++    return *v;
++  }
+   return GetRect(/*available=*/true).y();
+ }
+ 
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availHeight")) {
++    return *v;
++  }
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availWidth")) {
++    return *v;
++  }
+   return GetRect(/*available=*/true).width();
+ }
+ 
+@@ -163,6 +203,15 @@
+   auto* context = GetExecutionContext();
+   if (!context->IsFeatureEnabled(
+           network::mojom::PermissionsPolicyFeature::kWindowManagement)) {
++    return false;
++  }
++  // CAMOUWOLF: a multi-monitor claim the identity did not ask for is a mismatch with
++  // the single screen.* rect above, so this is configurable and defaults false
++  // whenever any screen.* key is set.
++  if (const auto v = base::CamouwolfConfig::Get().GetBool("screen.isExtended")) {
++    return *v;
++  }
++  if (base::CamouwolfConfig::Get().Has("screen.width")) {
+     return false;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ 
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ #include "third_party/blink/public/common/css/scripting.h"
+ #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+ #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+@@ -163,6 +164,11 @@
+ }
+ 
+ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
++  // CAMOUWOLF: device-width is the screen.width the page reads, or a
++  // matchMedia probe finds the host's screen behind the claimed one.
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.width")) {
++    return *v;
++  }
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+@@ -175,6 +181,11 @@
+ }
+ 
+ int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
++  // CAMOUWOLF: device-height is the screen.height the page reads, or a
++  // matchMedia probe finds the host's screen behind the claimed one.
++  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.height")) {
++    return *v;
++  }
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);

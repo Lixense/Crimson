@@ -8,6 +8,7 @@
  */
 export {
 	Camouwolf as AsyncCamouwolf,
+	Crimson as AsyncCrimson,
 	NewBrowser as AsyncNewBrowser,
 	type NewBrowserOptions,
 	NewContext as AsyncNewContext,

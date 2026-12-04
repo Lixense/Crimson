@@ -1,0 +1,43 @@
+"""Crimson humanized & neuromotor input engine re-exports."""
+
+from camouwolf.humanize import (
+    CHANNEL_PARTS,
+    CHANNELS,
+    HUMAN_CONFIG_KEYS,
+    HumanConfig,
+    HumanizeSetting,
+    attach,
+    current_human_config,
+    cursory,
+    driven_channels,
+    humanize_browser,
+    myuri,
+    neuromotor,
+    neuromotor_all,
+    neuromotor_keyboard,
+    neuromotor_scroll,
+    normalize,
+    raw,
+    validate_human_config,
+)
+
+__all__ = [
+    "CHANNELS",
+    "CHANNEL_PARTS",
+    "HUMAN_CONFIG_KEYS",
+    "HumanConfig",
+    "HumanizeSetting",
+    "attach",
+    "current_human_config",
+    "cursory",
+    "driven_channels",
+    "humanize_browser",
+    "myuri",
+    "neuromotor",
+    "neuromotor_all",
+    "neuromotor_keyboard",
+    "neuromotor_scroll",
+    "normalize",
+    "raw",
+    "validate_human_config",
+]

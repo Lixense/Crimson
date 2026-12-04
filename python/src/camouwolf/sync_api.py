@@ -67,6 +67,10 @@ class Camouwolf(PlaywrightContextManager):
             super().__exit__(*args)
 
 
+class Crimson(Camouwolf):
+    """First-class Crimson launcher context manager (sync Playwright)."""
+
+
 @overload
 def NewBrowser(
     playwright: Playwright,

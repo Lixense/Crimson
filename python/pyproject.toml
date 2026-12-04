@@ -12,6 +12,10 @@ authors = ["JWriter20", "daijro <daijro.dev@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/CamouBrowser/camouwolf"
 readme = "README.md"
+packages = [
+    { include = "camouwolf", from = "src" },
+    { include = "crimson", from = "src" },
+]
 keywords = [
     "client",
     "fingerprint",
@@ -59,6 +63,7 @@ geoip = ["maxminddb"]
 
 [tool.poetry.scripts]
 camouwolf = "camouwolf.__main__:cli"
+crimson = "camouwolf.__main__:cli"
 
 [tool.pytest.ini_options]
 # Test the in-tree package, whatever camouwolf is installed.

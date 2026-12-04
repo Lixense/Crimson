@@ -106,6 +106,8 @@ export interface HumanConfigObject {
 	target_width?: number;
 	durationScale?: number;
 	duration_scale?: number;
+	settleMs?: number;
+	settle_ms?: number;
 	wpm?: number;
 	typoProb?: number;
 	typo_prob?: number;
@@ -125,6 +127,7 @@ export interface NormalizedHumanConfig {
 	tremorAmp?: number;
 	targetWidth?: number;
 	durationScale?: number;
+	settleMs?: number;
 	wpm?: number;
 	typoProb?: number;
 	actionability?: boolean;
@@ -146,6 +149,8 @@ const HUMAN_CONFIG_ALIAS: Readonly<
 	target_width: "targetWidth",
 	durationScale: "durationScale",
 	duration_scale: "durationScale",
+	settleMs: "settleMs",
+	settle_ms: "settleMs",
 	wpm: "wpm",
 	typoProb: "typoProb",
 	typo_prob: "typoProb",
@@ -267,26 +272,53 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 	const lastPos = new WeakMap<object, readonly [number, number]>();
 	const { overshootProb = 0.24, tremorAmp = 0.65, targetWidth = 40 } = options;
 
-	const getStart = (
+	const viewportHint = (page: unknown): [number, number] | null => {
+		if (!page || typeof page !== "object") return null;
+		const fn = (page as any).viewportSize;
+		if (typeof fn === "function") {
+			try {
+				const vp = fn.call(page);
+				if (
+					vp &&
+					typeof vp.width === "number" &&
+					typeof vp.height === "number"
+				) {
+					return [vp.width, vp.height];
+				}
+			} catch {
+				return null;
+			}
+		}
+		return null;
+	};
+
+	const getStart = async (
 		page: unknown,
 		rng: () => number,
-	): readonly [number, number] => {
+		target?: readonly [number, number],
+	): Promise<readonly [number, number]> => {
 		const existing =
 			page && typeof page === "object" ? lastPos.get(page) : undefined;
 		if (existing) return existing;
-		// Start from a realistic interior viewport point rather than (0, 0).
-		const init: readonly [number, number] = [
-			Math.round(140 + 620 * rng()),
-			Math.round(95 + 410 * rng()),
-		];
+		const { sampleRestPosition } = await import("./neuromotor.js");
+		const vp = viewportHint(page);
+		let init: readonly [number, number] = sampleRestPosition(vp, rng);
+		if (target && Math.hypot(init[0] - target[0], init[1] - target[1]) < 75) {
+			const [vw, vh] = vp ?? [1280, 720];
+			const altX =
+				target[0] < vw * 0.5 ? Math.round(vw * 0.76) : Math.round(vw * 0.22);
+			const altY =
+				target[1] < vh * 0.5 ? Math.round(vh * 0.64) : Math.round(vh * 0.2);
+			init = [Math.max(16, altX), Math.max(16, altY)];
+		}
 		if (page && typeof page === "object") lastPos.set(page, init);
 		return init;
 	};
 
 	return myuri({
 		move: async (page, x, y, { rng, play }) => {
-			const start = getStart(page, rng);
 			const target: readonly [number, number] = [Math.round(x), Math.round(y)];
+			const start = await getStart(page, rng, target);
 			const override = currentHumanConfig();
 			const { generateTrajectory } = await import("./neuromotor.js");
 			const steps = generateTrajectory(start, target, {
@@ -301,7 +333,7 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			return play(
 				steps.map((s) => {
 					t += s.dtMs;
-					return ["move", s.x, s.y, Number(t.toFixed(2))] as any;
+					return ["move", s.x, s.y, Number(t.toFixed(3))] as any;
 				}),
 			);
 		},
@@ -314,31 +346,41 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			const { sampleClickDrift, sampleClickTimings } = await import(
 				"./neuromotor.js"
 			);
-			let [cx, cy] = getStart(page, rng);
+			const override = currentHumanConfig();
+			let [cx, cy] = await getStart(page, rng);
 			let { settleMs, holdMs } = sampleClickTimings(rng);
+			if (override?.settleMs !== undefined) {
+				settleMs = Math.max(0, override.settleMs);
+			}
 			let t = settleMs;
 			const steps: any[] = [];
 			const totalClicks = Math.max(1, clickCount);
 			for (let i = 0; i < totalClicks; i++) {
 				if (i > 0) {
-					t += 65 + 80 * rng();
+					t += 65 + 78 * rng();
 					({ holdMs } = sampleClickTimings(rng));
 				}
-				const { dx, dy } = sampleClickDrift(rng);
-				steps.push(["down", button, Number(t.toFixed(2))]);
-				const nx = Math.round(cx + dx);
-				const ny = Math.round(cy + dy);
+				steps.push(["down", button, Number(t.toFixed(3))]);
+				let nx = cx;
+				let ny = cy;
+				if (totalClicks === 1) {
+					const { dx, dy } = sampleClickDrift(rng);
+					const sx = Math.max(-1, Math.min(1, Math.round(dx)));
+					const sy = sx !== 0 ? 0 : Math.max(-1, Math.min(1, Math.round(dy)));
+					nx = Math.max(1, Math.round(cx + sx));
+					ny = Math.max(1, Math.round(cy + sy));
+				}
 				if (nx !== cx || ny !== cy) {
-					const split = 0.25 + 0.5 * rng();
+					const split = 0.28 + 0.44 * rng();
 					t += holdMs * split;
-					steps.push(["move", nx, ny, Number(t.toFixed(2))]);
+					steps.push(["move", nx, ny, Number(t.toFixed(3))]);
 					t += holdMs * (1 - split);
-					steps.push(["up", button, Number(t.toFixed(2))]);
+					steps.push(["up", button, Number(t.toFixed(3))]);
 					cx = nx;
 					cy = ny;
 				} else {
 					t += holdMs;
-					steps.push(["up", button, Number(t.toFixed(2))]);
+					steps.push(["up", button, Number(t.toFixed(3))]);
 				}
 			}
 			if (page && typeof page === "object") lastPos.set(page, [cx, cy]);
@@ -362,9 +404,23 @@ export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 			const steps: any[] = [];
 			for (const st of plan) {
 				t += st.flightMs;
-				steps.push(["key", st.char, "down", Number(t.toFixed(2))]);
-				t += st.holdMs;
-				steps.push(["key", st.char, "up", Number(t.toFixed(2))]);
+				const ch = st.char;
+				const keyName =
+					ch === "\n" || ch === "\r" ? "Enter" : ch === "\t" ? "Tab" : ch;
+				const code = keyName.length === 1 ? keyName.charCodeAt(0) : -1;
+				if (
+					st.isBackspace ||
+					keyName === "Enter" ||
+					keyName === "Tab" ||
+					(code >= 32 && code <= 126)
+				) {
+					steps.push(["key", keyName, "down", Number(t.toFixed(3))]);
+					t += st.holdMs;
+					steps.push(["key", keyName, "up", Number(t.toFixed(3))]);
+				} else {
+					steps.push(["text", ch, Number(t.toFixed(3))]);
+					t += st.holdMs;
+				}
 			}
 			return play(steps);
 		},
@@ -386,7 +442,7 @@ export function neuromotorScroll(): Engine {
 			return play(
 				ticks.map((tick) => {
 					t += tick.dtMs;
-					return ["wheel", tick.dx, tick.dy, Number(t.toFixed(2))] as any;
+					return ["wheel", tick.dx, tick.dy, Number(t.toFixed(3))] as any;
 				}),
 			);
 		},

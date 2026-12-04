@@ -404,17 +404,19 @@ def _pointer(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
 
 def _click_to_focus(setup: _Setup, actions: Actions, locator: Any, params: Mapping[str, Any]) -> Flow:
     """The click before a fill (driver_defaults), with myuri's move when it
-    drives the mouse. The fill then finds the field focused."""
+    drives the mouse. Returns False when an overlay prevented clicking so the
+    caller can still DOM-focus before typing."""
     timeout = _timeout_of(locator, params)
     if not (yield locator.evaluate(FILL_NEEDS_CLICK, timeout=timeout)):
-        return
+        return True
     yield from actions.into_view(locator)
     if (yield locator.evaluate(HIT_TEST_JS, None, timeout=timeout)) is not None:
-        return
+        return False
     if setup.drives('mouse'):
         yield from _reach(actions, locator, 'click', {'force': params.get('force')}, timeout)
     else:
         yield _locator_original(locator, 'click')(locator, timeout=timeout, force=params.get('force'))
+    return True
 
 
 def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
@@ -435,12 +437,15 @@ def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
             )
             if scroll:
                 yield from actions.into_view(locator)
+            focused_by_click = True
             if kind == 'fill':
-                yield from _click_to_focus(setup, actions, locator, params)
+                focused_by_click = yield from _click_to_focus(setup, actions, locator, params)
             if not keyboard or text == '':
                 return (yield original(locator, **params))
-            timeout = params.get('timeout')
+            timeout = _timeout_of(locator, params)
             if kind == 'fill':
+                if not focused_by_click and callable(getattr(locator, 'focus', None)):
+                    yield locator.focus(timeout=timeout)
                 # Typing then replaces what the field held, as fill() does.
                 yield locator.select_text(force=params.get('force'), timeout=timeout)
             else:

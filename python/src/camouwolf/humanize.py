@@ -55,6 +55,7 @@ HUMAN_CONFIG_KEYS = frozenset({
     'tremor_amp',
     'target_width',
     'duration_scale',
+    'settle_ms',
     'wpm',
     'typo_prob',
     'actionability',
@@ -143,20 +144,40 @@ def neuromotor(
         generate_trajectory,
         sample_click_drift,
         sample_click_timings,
+        sample_rest_position,
         sample_target_point,
     )
 
     last_pos: weakref.WeakKeyDictionary[Any, Tuple[float, float]] = weakref.WeakKeyDictionary()
     fallback_pos: Dict[int, Tuple[float, float]] = {}
 
-    def _get_pos(page: Any, rng: Any) -> Tuple[float, float]:
+    def _viewport_hint(page: Any) -> Optional[Tuple[float, float]]:
+        vp = getattr(page, 'viewport_size', None)
+        if callable(vp):
+            try:
+                vp = vp()
+            except Exception:
+                vp = None
+        if isinstance(vp, Mapping) and 'width' in vp and 'height' in vp:
+            return (float(vp['width']), float(vp['height']))
+        return None
+
+    def _get_pos(page: Any, rng: Any, target: Optional[Tuple[float, float]] = None) -> Tuple[float, float]:
         try:
             pos = last_pos.get(page)
         except TypeError:
             pos = fallback_pos.get(id(page))
         if pos is None:
-            # Start from a realistic interior viewport point rather than (0, 0).
-            pos = (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng())))
+            vp = _viewport_hint(page)
+            pos = sample_rest_position(vp, rng=rng)
+            if target is not None:
+                import math
+
+                vw, vh = vp if vp is not None else (1280.0, 720.0)
+                if math.hypot(pos[0] - target[0], pos[1] - target[1]) < 75.0:
+                    alt_x = round(vw * 0.76) if target[0] < vw * 0.5 else round(vw * 0.22)
+                    alt_y = round(vh * 0.64) if target[1] < vh * 0.5 else round(vh * 0.20)
+                    pos = (max(16.0, float(alt_x)), max(16.0, float(alt_y)))
             _set_pos(page, pos)
         return pos
 
@@ -169,8 +190,8 @@ def neuromotor(
             fallback_pos[id(page)] = pos
 
     def _move(page: Any, x: float, y: float, *, default: Any, rng: Any, play: Any) -> Any:
-        start = _get_pos(page, rng)
         target = (float(round(x)), float(round(y)))
+        start = _get_pos(page, rng, target=target)
         override = current_human_config() or {}
         steps = generate_trajectory(
             start,
@@ -186,7 +207,7 @@ def neuromotor(
         timeline = []
         for s in steps:
             t += s.dt_ms
-            timeline.append(('move', s.x, s.y, round(t, 2)))
+            timeline.append(('move', s.x, s.y, round(t, 3)))
         return play(timeline)
 
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
@@ -195,28 +216,37 @@ def neuromotor(
 
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
         cx, cy = _get_pos(page, rng)
+        override = current_human_config() or {}
         settle_ms, hold_ms = sample_click_timings(rng=rng)
+        if 'settle_ms' in override and override['settle_ms'] is not None:
+            settle_ms = max(0.0, float(override['settle_ms']))
         t = float(settle_ms)
         steps: list[Any] = []
         total_clicks = max(1, int(click_count))
         for i in range(total_clicks):
             if i > 0:
-                # Fresh inter-click gap and hold/drift per click in double/triple clicks.
-                t += 65.0 + 80.0 * rng()
+                # Fresh inter-click gap and hold per click in double/triple clicks.
+                t += 65.0 + 78.0 * rng()
                 _, hold_ms = sample_click_timings(rng=rng)
-            dx, dy = sample_click_drift(rng=rng)
-            steps.append(('down', button, round(t, 2)))
-            nx, ny = float(round(cx + dx)), float(round(cy + dy))
+            steps.append(('down', button, round(t, 3)))
+            if total_clicks == 1:
+                dx, dy = sample_click_drift(rng=rng)
+                sx = max(-1, min(1, round(dx)))
+                sy = 0 if sx != 0 else max(-1, min(1, round(dy)))
+                nx = max(1.0, float(round(cx + sx)))
+                ny = max(1.0, float(round(cy + sy)))
+            else:
+                nx, ny = cx, cy
             if nx != cx or ny != cy:
-                split = 0.25 + 0.50 * rng()
+                split = 0.28 + 0.44 * rng()
                 t += hold_ms * split
-                steps.append(('move', nx, ny, round(t, 2)))
+                steps.append(('move', nx, ny, round(t, 3)))
                 t += hold_ms * (1.0 - split)
-                steps.append(('up', button, round(t, 2)))
+                steps.append(('up', button, round(t, 3)))
                 cx, cy = nx, ny
             else:
                 t += hold_ms
-                steps.append(('up', button, round(t, 2)))
+                steps.append(('up', button, round(t, 3)))
         _set_pos(page, (cx, cy))
         return play(steps)
 
@@ -239,9 +269,20 @@ def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015) -> Engin
         steps: list[Any] = []
         for st in plan:
             t += st.flight_ms
-            steps.append(('key', st.char, 'down', round(t, 2)))
-            t += st.hold_ms
-            steps.append(('key', st.char, 'up', round(t, 2)))
+            ch = st.char
+            if ch in ('\n', '\r'):
+                key_name = 'Enter'
+            elif ch == '\t':
+                key_name = 'Tab'
+            else:
+                key_name = ch
+            if st.is_backspace or key_name in ('Enter', 'Tab') or (len(key_name) == 1 and 32 <= ord(key_name) <= 126):
+                steps.append(('key', key_name, 'down', round(t, 3)))
+                t += st.hold_ms
+                steps.append(('key', key_name, 'up', round(t, 3)))
+            else:
+                steps.append(('text', ch, round(t, 3)))
+                t += st.hold_ms
         return play(steps)
 
     return myuri(type=_type)
@@ -263,7 +304,7 @@ def neuromotor_scroll() -> Engine:
         timeline = []
         for tick in ticks:
             t += tick.dt_ms
-            timeline.append(('wheel', tick.dx, tick.dy, round(t, 2)))
+            timeline.append(('wheel', tick.dx, tick.dy, round(t, 3)))
         return play(timeline)
 
     return myuri(wheel=_wheel)
@@ -342,6 +383,28 @@ def attach(
     from ._humanize_playwright import attach as attach_engines
 
     return attach_engines(target, humanize, os, i_know_what_im_doing=i_know_what_im_doing)
+
+
+def humanize_browser(
+    target: Any,
+    humanize: HumanizeSetting = True,
+    *,
+    os: Optional[str] = None,
+    i_know_what_im_doing: Optional[bool] = None,
+) -> Any:
+    """Composable helper that attaches humanized input to any Playwright
+    ``Browser`` or ``BrowserContext`` (Python twin of ``humanizeBrowser``).
+    """
+    target_os = os
+    if target_os is None:
+        from .fingerprints import OS_NAMES
+        from .utils import OS_NAME, launch_options_of, launch_os
+
+        try:
+            target_os = launch_os(launch_options_of(target))
+        except Exception:
+            target_os = OS_NAMES[OS_NAME]
+    return attach(target, humanize, target_os, i_know_what_im_doing=i_know_what_im_doing)
 
 
 def driven_channels(humanize: HumanizeSetting) -> Tuple[str, ...]:

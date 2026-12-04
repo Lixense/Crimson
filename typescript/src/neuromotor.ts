@@ -85,15 +85,55 @@ export function sampleClickTimings(rng: () => number = Math.random): {
 	settleMs: number;
 	holdMs: number;
 } {
-	const settleMs = Math.max(
-		25,
-		Math.min(180, Math.exp(gauss(rng, Math.log(62), 0.28))),
+	const settle = Math.max(
+		35,
+		Math.min(115, Math.exp(gauss(rng, Math.log(64), 0.22))),
 	);
-	const holdMs = Math.max(
-		38,
-		Math.min(190, Math.exp(gauss(rng, Math.log(84), 0.24))),
+	const hold = Math.max(
+		42,
+		Math.min(175, Math.exp(gauss(rng, Math.log(82), 0.22))),
 	);
-	return { settleMs, holdMs };
+	return {
+		settleMs: Number(settle.toFixed(3)),
+		holdMs: Number(hold.toFixed(3)),
+	};
+}
+
+/**
+ * Sample a plausible initial cursor rest/entry coordinate inside the viewport
+ * (never `(0, 0)`).
+ */
+export function sampleRestPosition(
+	viewport?: readonly [number, number] | null,
+	rng: () => number = Math.random,
+): [number, number] {
+	const [vw, vh] = viewport ?? [1280, 720];
+	const w = Math.max(160, vw);
+	const h = Math.max(120, vh);
+	const rx = Math.max(0.14, Math.min(0.84, gauss(rng, 0.48, 0.18)));
+	const ry = Math.max(0.1, Math.min(0.74, gauss(rng, 0.36, 0.16)));
+	return [Math.max(16, Math.round(w * rx)), Math.max(16, Math.round(h * ry))];
+}
+
+/**
+ * Sample one VSync-coalesced / HID-polled inter-frame interval (~6-17 ms)
+ * with sub-millisecond monotonic variance.
+ */
+export function sampleFrameCadenceMs(
+	rng: () => number = Math.random,
+	baseMs?: number,
+	phaseState = 0,
+): { dtMs: number; nextPhase: number } {
+	const anchor =
+		baseMs ?? (rng() < 0.58 ? 7.5 + 2.1 * rng() : 12.4 + 3.6 * rng());
+	const nextPhase = 0.54 * phaseState + gauss(rng, 0, 1.05);
+	const coalesceBump = rng() < 0.14 ? 2.2 + 2.6 * rng() : 0;
+	const subMs = (rng() - 0.5) * 0.46;
+	const rawDt = anchor + nextPhase + coalesceBump + subMs;
+	return {
+		dtMs: Number(Math.max(6, Math.min(17.2, rawDt)).toFixed(3)),
+		nextPhase,
+	};
 }
 
 export function generateTrajectory(
@@ -118,7 +158,7 @@ export function generateTrajectory(
 			{
 				x: Math.round(x1),
 				y: Math.round(y1),
-				dtMs: Number((8 + 4 * u()).toFixed(2)),
+				dtMs: Number((6.8 + 7.4 * u()).toFixed(3)),
 			},
 		];
 	}
@@ -147,8 +187,12 @@ export function generateTrajectory(
 	const timestamps: number[] = [];
 	const dts: number[] = [];
 	let tMs = 0;
+	const baseCadence = u() < 0.6 ? 7.4 + 2.2 * u() : 11.8 + 3.4 * u();
+	let phaseState = 0;
 	while (tMs < durationMs) {
-		let dt = Math.max(5.5, Math.min(14.5, 8 + gauss(u, 0, 1.35)));
+		const cadence = sampleFrameCadenceMs(u, baseCadence, phaseState);
+		let dt = cadence.dtMs;
+		phaseState = cadence.nextPhase;
 		tMs += dt;
 		if (tMs > durationMs) {
 			dt -= tMs - durationMs;
@@ -161,7 +205,13 @@ export function generateTrajectory(
 	}
 
 	if (!timestamps.length) {
-		return [{ x: Math.round(x1), y: Math.round(y1), dtMs: 8 }];
+		return [
+			{
+				x: Math.round(x1),
+				y: Math.round(y1),
+				dtMs: Number((7.5 + 3.2 * u()).toFixed(3)),
+			},
+		];
 	}
 
 	const v1Vals = timestamps.map((t) => lognormalPdf(t, 0, mu1, sigma1));
@@ -201,7 +251,7 @@ export function generateTrajectory(
 	for (let i = 0; i < timestamps.length; i++) {
 		pendingDt += dts[i];
 		if (i === timestamps.length - 1) {
-			steps.push({ x: endIx, y: endIy, dtMs: Number(pendingDt.toFixed(2)) });
+			steps.push({ x: endIx, y: endIy, dtMs: Number(pendingDt.toFixed(3)) });
 			break;
 		}
 		const along = (dist + overshootPx) * s1[i] - overshootPx * s2[i];
@@ -225,7 +275,7 @@ export function generateTrajectory(
 		steps.push({
 			x: ix,
 			y: iy,
-			dtMs: Number(pendingDt.toFixed(2)),
+			dtMs: Number(pendingDt.toFixed(3)),
 		});
 		pendingDt = 0;
 	}
@@ -282,11 +332,14 @@ export function sampleClickDrift(rng: () => number = Math.random): {
 	dx: number;
 	dy: number;
 } {
+	if (rng() < 0.64) {
+		return { dx: 0, dy: 0 };
+	}
 	const angle = 2 * Math.PI * rng();
-	const mag = Math.min(1.5, Math.abs(gauss(rng, 0, 0.55)));
+	const mag = Math.min(1, 0.52 + Math.abs(gauss(rng, 0, 0.24)));
 	return {
-		dx: Number((Math.cos(angle) * mag).toFixed(2)),
-		dy: Number((Math.sin(angle) * mag).toFixed(2)),
+		dx: Number((Math.cos(angle) * mag).toFixed(3)),
+		dy: Number((Math.sin(angle) * mag).toFixed(3)),
 	};
 }
 
@@ -377,16 +430,16 @@ export function generateTypingPlan(
 			if (ch !== low) wrong = wrong.toUpperCase();
 			plan.push({
 				char: wrong,
-				flightMs: Number(flight.toFixed(2)),
-				holdMs: Number(hold.toFixed(2)),
+				flightMs: Number(flight.toFixed(3)),
+				holdMs: Number(hold.toFixed(3)),
 				isBackspace: false,
 			});
 			const noticeMs = Math.max(90, Math.min(320, 165 + gauss(rng, 0, 42)));
 			const bsHold = Math.max(40, Math.min(140, 74 + gauss(rng, 0, 16)));
 			plan.push({
 				char: "Backspace",
-				flightMs: Number(noticeMs.toFixed(2)),
-				holdMs: Number(bsHold.toFixed(2)),
+				flightMs: Number(noticeMs.toFixed(3)),
+				holdMs: Number(bsHold.toFixed(3)),
 				isBackspace: true,
 			});
 			flight = Math.max(45, Math.min(260, 105 + gauss(rng, 0, 24)));
@@ -394,8 +447,8 @@ export function generateTypingPlan(
 
 		plan.push({
 			char: ch,
-			flightMs: Number(flight.toFixed(2)),
-			holdMs: Number(hold.toFixed(2)),
+			flightMs: Number(flight.toFixed(3)),
+			holdMs: Number(hold.toFixed(3)),
 			isBackspace: false,
 		});
 		prev = ch;
@@ -451,7 +504,7 @@ export function generateScrollSteps(
 			(i > 0 && i % burstLen === 0
 				? Math.max(120, Math.min(420, 210 + gauss(rng, 0, 55)))
 				: Math.max(14, Math.min(68, 28 + gauss(rng, 0, 9)))) * scale;
-		steps.push({ dx: sx, dy: sy, dtMs: Number(dt.toFixed(2)) });
+		steps.push({ dx: sx, dy: sy, dtMs: Number(dt.toFixed(3)) });
 	}
 	return steps;
 }

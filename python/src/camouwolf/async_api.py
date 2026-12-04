@@ -64,6 +64,10 @@ class AsyncCamouwolf(PlaywrightContextManager):
             await super().__aexit__(*args)
 
 
+class AsyncCrimson(AsyncCamouwolf):
+    """First-class Crimson launcher context manager (async Playwright)."""
+
+
 @overload
 async def AsyncNewBrowser(
     playwright: Playwright,

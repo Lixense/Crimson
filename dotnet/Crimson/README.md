@@ -54,3 +54,17 @@ await page.GotoAsync("https://example.com");
 - **Unpacked extensions (`ExtensionPaths`)**: Validates each directory contains `manifest.json`, emits `--load-extension=...`, and appends `DisableLoadExtensionCommandLineSwitch` to `--disable-features=...`.
 - **License plumbing (`CRIMSON_LICENSE_KEY`)**: Reads `LaunchOptions.LicenseKey` or `CRIMSON_LICENSE_KEY` and passes it into the browser process environment.
 - **Native Windows GPU passthrough (`NativeGpu`)**: Omits `webGl:*`, `webGl2:*`, and `webGpu:*` keys on Windows so Chromium exposes native hardware directly.
+- **WebRTC exit IP spoofing (`WebRtcIp`)**: Populates `webrtc:ipv4` / `webrtc:ipv6` in `CAMOU_CONFIG_n` (mirrors Python/TypeScript `geoip=True` / `webrtc_ip="auto"`).
+- **Per-context C++ identity multiplexing (`0034`)**: Combine one launched `IBrowser` with `Target.setBrowserContextIdentity` over CDP (`browser.NewBrowserCDPSessionAsync()`) to multiplex isolated device identities with ~10× lower RAM, matching `ContextPool` in the Python (`from crimson import Crimson, ContextPool`) and TypeScript (`launchCrimson`, `ContextPool`, `launchPuppeteer`) SDKs.
+
+## Cross-SDK Parity Matrix
+
+| Capability | Python (`crimson`) | TypeScript (`camouwolf`) | .NET 8 (`Crimson`) |
+|---|---|---|---|
+| Primary launcher | `Crimson` / `AsyncCrimson` | `Crimson` / `launchCrimson` | `CrimsonLauncher.BuildLaunchOptions` |
+| Session multiplexing | `ContextPool` / `AsyncContextPool` | `ContextPool` | CDP `Target.setBrowserContextIdentity` |
+| Inline SOCKS5 + HTTP proxy auth | `proxy="socks5://u:p@h:p"` | `proxy: "socks5://u:p@h:p"` | `ProxyUrl = "socks5://u:p@h:p"` |
+| WebRTC exit IP | `geoip=True` / `webrtc_ip="auto"` | `geoip: true` / `webrtcIp: "auto"` | `WebRtcIp = "..."` |
+| Unpacked Chrome extensions | `extension_paths=[...]` | `extensionPaths: [...]` | `ExtensionPaths = [...]` |
+| Humanized neuromotor input | `humanize=True` + `human_config` | `humanize: true` + `humanConfig` | Playwright / driver layer |
+| Extra automation frameworks | Selenium (`CrimsonChrome`) | Puppeteer (`launchPuppeteer`) | Playwright for .NET / WebDriver |

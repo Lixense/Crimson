@@ -449,22 +449,24 @@ function pointer(name: string): Flow {
 }
 
 /** The click before a fill (driver_defaults), with myuri's move when it drives
- * the mouse. The fill then finds the field focused. */
+ * the mouse. Returns `false` when an overlay prevented clicking so the caller
+ * can still DOM-focus before typing. */
 async function clickToFocus(
 	setup: Setup,
 	actions: Actions<any>,
 	locator: any,
 	options: Options,
-) {
+): Promise<boolean> {
 	const timeout = timeoutOf(locator, options);
 	if (
 		!(await locator.evaluate(pageFunction(FILL_NEEDS_CLICK), undefined, {
 			timeout,
 		}))
 	)
-		return;
+		return true;
 	await actions.intoView(locator);
-	if ((await locator.evaluate(HIT_TEST_JS, null, { timeout })) !== null) return;
+	if ((await locator.evaluate(HIT_TEST_JS, null, { timeout })) !== null)
+		return false;
 	if (setup.drives("mouse"))
 		await reach(actions, locator, "click", { force: options.force }, timeout);
 	else
@@ -472,6 +474,7 @@ async function clickToFocus(
 			timeout,
 			force: options.force,
 		});
+	return true;
 }
 
 /** fill / type / pressSequentially / press on a locator. */
@@ -500,13 +503,20 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 					humanCfg,
 				);
 				if (scroll) await actions.intoView(locator);
+				let focusedByClick = true;
 				if (kind === "fill")
-					await clickToFocus(setup, actions, locator, options);
+					focusedByClick = await clickToFocus(setup, actions, locator, options);
 				if (!keyboard || text === "") return original(locator, text, options);
-				const { timeout, force } = options;
+				const timeout = timeoutOf(locator, options);
+				const { force } = options;
 				// Typing then replaces what the field held, as fill() does.
-				if (kind === "fill") await locator.selectText({ force, timeout });
-				else await locator.focus({ timeout });
+				if (kind === "fill") {
+					if (!focusedByClick && typeof locator.focus === "function")
+						await locator.focus({ timeout });
+					await locator.selectText({ force, timeout });
+				} else {
+					await locator.focus({ timeout });
+				}
 				return kind === "press" ? actions.key(text) : actions.type(text);
 			},
 			humanCfg,

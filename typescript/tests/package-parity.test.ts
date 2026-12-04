@@ -68,7 +68,9 @@ describe("package.json tracks pyproject.toml", () => {
 			.readdirSync(built, { recursive: true, withFileTypes: true })
 			.filter((entry) => entry.isFile())
 			.map((entry) =>
-				path.relative(built, path.join(entry.parentPath, entry.name)),
+				path
+					.relative(built, path.join(entry.parentPath, entry.name))
+					.replaceAll("\\", "/"),
 			);
 		expect(extra.sort()).toEqual([...DATA_FILES].sort());
 	});

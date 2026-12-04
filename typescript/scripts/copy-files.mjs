@@ -6,7 +6,7 @@
 //   node scripts/copy-files.mjs [target-dir]
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON_DATA = path.resolve(ROOT, "..", "python", "src", "camouwolf");
@@ -15,7 +15,9 @@ const DATA = path.resolve(
 );
 
 fs.rmSync(DATA, { recursive: true, force: true });
-const { DATA_FILES } = await import(path.join(ROOT, "dist", "paths.js"));
+const { DATA_FILES } = await import(
+	pathToFileURL(path.join(ROOT, "dist", "paths.js")).href
+);
 for (const name of DATA_FILES) {
 	fs.mkdirSync(path.dirname(path.join(DATA, name)), { recursive: true });
 	fs.copyFileSync(path.join(PYTHON_DATA, name), path.join(DATA, name));

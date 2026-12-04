@@ -84,6 +84,12 @@ export async function Camouwolf(
 	return NewBrowser(chromium, options);
 }
 
+/** First-class Crimson browser launcher (alias of `Camouwolf`). */
+export const Crimson: typeof Camouwolf = Camouwolf;
+
+/** Ergonomic function alias for launching a Crimson browser. */
+export const launchCrimson: typeof Camouwolf = Camouwolf;
+
 /**
  * Launches a new browser instance for Camouwolf given a set of launch options.
  *

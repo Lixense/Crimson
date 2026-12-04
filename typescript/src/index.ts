@@ -15,6 +15,7 @@ export type { DefaultAddon } from "./addons.js";
 export { DefaultAddons } from "./addons.js";
 export {
 	AsyncCamouwolf,
+	AsyncCrimson,
 	AsyncNewBrowser,
 	AsyncNewContext,
 } from "./async_api.js";
@@ -44,6 +45,12 @@ export {
 } from "./multiversion.js";
 export { INSTALL_DIR, OS_NAME } from "./paths.js";
 export { CamouwolfFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
+export {
+	ContextPool,
+	type ContextPoolOptions,
+	type ContextPoolStats,
+	type PooledContextLease,
+} from "./pool.js";
 export { PRODUCT } from "./product.js";
 export {
 	attachPuppeteerProxyAuth,
@@ -56,7 +63,9 @@ export {
 export { type LaunchServerOptions, launchServer } from "./server.js";
 export {
 	Camouwolf,
+	Crimson,
 	type Headless,
+	launchCrimson,
 	NewBrowser,
 	type NewBrowserOptions,
 	NewContext,

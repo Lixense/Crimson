@@ -22,6 +22,7 @@ def captured_launch_config(options, monkeypatch):
         captured.update(config)
         return real(config, *args, **kwargs)
 
+    monkeypatch.setattr(utils, "OS_NAME", "lin")
     monkeypatch.setattr(utils, "get_env_vars", capture_env)
 
     def launch(humanize):

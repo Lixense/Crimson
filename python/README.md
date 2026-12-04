@@ -1,30 +1,23 @@
 <div align="center">
 
-# camouwolf (Python)
+# Crimson (`crimson` / `camouwolf`) — Python & TypeScript SDK Reference
 
-#### The Python launcher for the Camouwolf anti-detect browser.
+#### Launcher and session multiplexer for the Crimson anti-detect Chromium browser.
 
 </div>
 
-`camouwolf` drives the Camouwolf browser, a patched Chromium, through
-Playwright. It is the Chromium counterpart of
-[Camoufox](https://github.com/daijro/camoufox)'s Python launcher and keeps its
-API: on every launch it draws a Chrome device identity from
-[fpgen](https://github.com/scrapfly/fingerprint-generator), a model of
-real-world traffic, checks that the parts agree with each other, and hands it
-to the browser, which answers with it from C++.
+The Python package ships both the first-class **`crimson`** namespace (`from crimson import Crimson, AsyncCrimson, NewContext, ContextPool, CrimsonChrome`) and the **`camouwolf`** namespace (`100%` backwards-compatible). On every launch it draws a coherent Chrome device identity from [fpgen](https://github.com/scrapfly/fingerprint-generator), validates cross-surface coherence, and passes the identity to the C++ browser engine via `CAMOU_CONFIG_n` environment variables (zero injected JavaScript).
 
 ## Install
 
 ```bash
 pip install -U "camouwolf[geoip]"
-camouwolf fetch
+crimson fetch        # or: camouwolf fetch
 ```
 
-`camouwolf fetch` installs the browser from the
-[CamouBrowser/camouwolf](https://github.com/CamouBrowser/camouwolf) releases, the
+`crimson fetch` (alias `camouwolf fetch`) installs the browser release, the
 fpgen model, the GeoIP database, and the default addon (uBlock Origin Lite,
-from the release pinned in `src/camouwolf/data/ubo.json`).
+pinned in `src/camouwolf/data/ubo.json`).
 
 The parts that do not depend on the browser engine -- locales, GeoIP, proxy
 lookup, the fpgen model pin, the virtual display -- come from
@@ -35,22 +28,32 @@ per machine, whichever launcher fetched them.
 | Requirement | Value |
 |---|---|
 | Python | 3.11 or newer |
+| Node.js (TypeScript SDK) | 22.15 or newer |
 | Playwright | below 1.63 (installed as a dependency) |
 
-## Use
+## Quickstart (`crimson`)
 
 ```python
-from camouwolf.sync_api import Camouwolf
+from crimson import Crimson
 
-with Camouwolf(os="windows", headless="virtual", humanize=True) as browser:
+with Crimson(
+    os="windows",
+    headless="virtual",
+    proxy="socks5://user:pass@proxy.example:1080",
+    geoip=True,
+    humanize=True,
+) as browser:
     page = browser.new_page()
     page.goto("https://example.com")
+    # Per-call human_config override (or human_config=False for raw Playwright dispatch):
+    page.click("button[type=submit]", human_config={"overshoot_prob": 0.15, "duration_scale": 0.9})
 ```
 
-`camouwolf.async_api.AsyncCamouwolf` is the same with `async with`.
-`NewBrowser(playwright, ...)` / `AsyncNewBrowser` launch on a Playwright
-instance you own, and `launch_options(...)` returns the options for
-`playwright.chromium.launch()` (pass them back as `from_options=`).
+`AsyncCrimson` (`from crimson import AsyncCrimson`) is the async counterpart
+with `async with`. `NewBrowser(playwright, ...)` / `AsyncNewBrowser` launch on a
+Playwright instance you own, `humanize_browser(browser)` attaches humanized
+input to an existing Playwright browser, and `launch_options(...)` builds raw
+options for `playwright.chromium.launch()`. Legacy imports (`from camouwolf.sync_api import Camouwolf`) remain 100% supported.
 
 ### Options
 
@@ -64,11 +67,13 @@ instance you own, and `launch_options(...)` returns the options for
 | `cpu` | `{"arch": "x86" \| "arm", "manufacturer": "intel" \| "amd" \| "apple" \| "qualcomm"}`, either key optional. Narrows the drawn machine: the GPU it comes with, the OS, and `userAgentData`'s architecture; a CPU no machine has with the GPU raises `ValueError`. The drawn CPU also sets `cpu:identity`, so Skia and Opus compute as that CPU does (0048); an x86 identity on an ARM host can only be the host's arithmetic and warns. |
 | `config` | Config keys set directly; they win over drawn values. An unknown key raises `UnknownProperty`. |
 | `locale` | The UI and `Intl` locale (`--lang`), `navigator.languages`, and the `Accept-Language` header. One locale claims Chrome's default list for it (`de-DE` is `de-DE, de, en-US, en`); a non-persistent context serves that default for the first of a longer list, as Chrome does off the record. The identity is drawn from a machine set up in that language where fpgen records one, so its voices and fonts follow it; with `geoip`, the place's language does the same. |
-| `geoip`, `proxy` | `geoip=True` (or an IP) sets the timezone, locale and geolocation from the exit IP. A SOCKS5 proxy's `username` and `password` go to the browser in its config, not on the command line. Without a proxy, the browser behaves as on an IPv4-only network unless this host's IPv6 address geolocates to the same place, so a site reached over IPv6 cannot see an address elsewhere. |
+| `geoip`, `proxy`, `webrtc_ip` | `proxy` accepts Playwright proxy dicts or inline URLs (`"socks5://user:pass@host:1080"`, `"http://user:pass@host:8080"`). SOCKS5 credentials go inside `CAMOU_CONFIG_n` (`proxy:socks5Credentials`, RFC 1929), never on the command line. `geoip=True` resolves the exit IP once and sets timezone, locale, geolocation, and WebRTC exit IP (`webrtc:ipv4` / `webrtc:ipv6`) with zero extra network calls; `webrtc_ip="auto"` does the same when `geoip` is omitted. |
 | `headless` | `True` (Chromium headless), `False`, `"virtual"` (headed on Xvfb), `"virtual-gpu"` (headed on a headless Xorg bound to `gpu`; `require_gpu`). |
-| `humanize` | `True`, or a dict of [myuri](https://pypi.org/project/myuri/) engines per channel. Runs in the driver, as in Camoufox. |
+| `humanize` | `True` (myuri on every channel), `neuromotor_all()` (Sigma-Lognormal + Fitts's Law + VSync-coalesced ~6–17 ms cadence + 35–115 ms target-settle dwell + 0–1 px press micro-stabilization), or a per-channel dict. Automatically waits for target elements to be visible, enabled, and layout-stable, and accepts per-call `human_config={...}` (or `human_config=False`) on individual interactions. |
 | `fonts`, `custom_fonts_only` | Extra font families to report installed; or only those. |
-| `addons`, `exclude_addons` | Unpacked extension directories; `DefaultAddons.UBO` is uBlock Origin Lite. Extensions run only with `persistent_context=True`: Chromium runs none in the incognito-like contexts of a non-persistent launch (the launch warns). |
+| `extension_paths`, `addons`, `exclude_addons` | Load unpacked Chrome extension directories (`extension_paths=["/path/to/ext"]` or a single path string) alongside `addons`; `DefaultAddons.UBO` is uBlock Origin Lite. Extensions run with `persistent_context=True`. |
+| `native_gpu` | On Windows hosts (`os="windows"`), `native_gpu=True` omits `webGl:*` / `webGpu:*` spoofing keys so native hardware values pass through directly. |
+| `license_key` | Passes `CRIMSON_LICENSE_KEY` into the browser environment. |
 | `block_images`, `block_webrtc`, `block_webgl`, `enable_cache` | As named. `enable_cache` is on by default; `False` leaves the browser with no usable HTTP cache, which a page can see. `block_webrtc` keeps WebRTC to TCP through the proxy. Without it, a proxied launch's WebRTC looks like a machine's at the proxy's exit: UDP goes through a SOCKS5 proxy's relay and through no other proxy, and with `geoip` its address is the exit's. |
 | `instant_animations`, `show_cursor` | Finish every finite animation at once (a page reads the zero duration back, so it warns); show a ripple where automation clicks, in the overlay a page cannot read. |
 | `disable_coop`, `allow_addon_new_tab` | Ignore `Cross-Origin-Opener-Policy` (warns); let extensions open tabs and windows of their own, which they cannot by default. |
@@ -120,6 +125,85 @@ locale, position and WebRTC address are the exit IP's, looked up through the
 proxy (needs the `geoip` extra), and a failed lookup raises `InvalidIP`.
 Without a proxy it leaves from the browser's address and keeps the launch's
 place and languages.
+
+### `ContextPool` Session Multiplexing (~10× RAM Savings)
+
+`ContextPool` (sync and async) wraps `NewContext()` (`0034`) with bounded
+concurrency (`max_size`), automatic identity rotation after `max_uses` or
+`max_age_seconds`, automatic page cleanup on lease release, and clean teardown:
+
+```python
+import asyncio
+from crimson import AsyncCrimson, ContextPool
+
+async def main():
+    async with AsyncCrimson(os="windows", headless="virtual", humanize=True) as browser:
+        async with ContextPool(
+            browser,
+            max_size=10,
+            max_uses=25,
+            max_age_seconds=600,
+        ) as pool:
+            async with pool.acquire() as context:
+                page = await context.new_page()
+                await page.goto("https://example.com")
+
+asyncio.run(main())
+```
+
+### Selenium (`CrimsonChrome`) & TypeScript / Puppeteer
+
+Drop-in Selenium WebDriver in Python (`selenium` optional):
+
+```python
+from crimson import CrimsonChrome
+
+with CrimsonChrome(
+    os="windows",
+    proxy="socks5://user:pass@proxy.example:1080",
+    geoip=True,
+    extension_paths=["/path/to/unpacked-extension"],
+) as driver:
+    driver.get("https://example.com")
+```
+
+TypeScript Playwright, `ContextPool`, composable helpers (`buildLaunchOptions`,
+`humanizeBrowser`), and Puppeteer (`launchPuppeteer`):
+
+```ts
+import {
+  ContextPool,
+  buildLaunchOptions,
+  humanizeBrowser,
+  launchCrimson,
+  launchPuppeteer,
+} from "camouwolf";
+
+const browser = await launchCrimson({
+  os: "windows",
+  proxy: "socks5://user:pass@proxy.example:1080",
+  geoip: true,
+  extensionPaths: ["/path/to/unpacked-extension"],
+  humanize: true,
+});
+
+const pool = new ContextPool(browser, { maxSize: 10, maxUses: 25, maxAgeSeconds: 600 });
+await pool.use(async (context) => {
+  const page = await context.newPage();
+  await page.goto("https://example.com");
+  await page.click("#submit", { humanConfig: { settleMs: 65 } } as any);
+});
+await pool.close();
+await browser.close();
+
+// Or launch via Puppeteer with full CAMOU_CONFIG_n stealth + proxy auth:
+const pptrBrowser = await launchPuppeteer({
+  os: "windows",
+  proxy: "http://user:pass@proxy.example:8080",
+  geoip: true,
+});
+await pptrBrowser.close();
+```
 
 ### Differences from Camoufox
 

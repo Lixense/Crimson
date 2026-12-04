@@ -102,11 +102,57 @@ def sample_target_point(
 
 
 def sample_click_timings(rng: Optional[Any] = None) -> Tuple[float, float]:
-    """Return (pre_click_settle_ms, button_hold_ms) from lognormal human priors."""
+    """Return (pre_click_settle_ms, button_hold_ms) from lognormal human priors.
+
+    Real humans decelerate onto a target and pause 35-115 ms confirming visual
+    alignment before pressing the mouse button (never 0 ms on arrival).
+    """
     u = _as_rng(rng)
-    settle = math.exp(_gauss(u, math.log(62.0), 0.28))
-    hold = math.exp(_gauss(u, math.log(84.0), 0.24))
-    return (max(25.0, min(180.0, settle)), max(38.0, min(190.0, hold)))
+    settle = math.exp(_gauss(u, math.log(64.0), 0.22))
+    hold = math.exp(_gauss(u, math.log(82.0), 0.22))
+    return (
+        round(max(35.0, min(115.0, settle)), 3),
+        round(max(42.0, min(175.0, hold)), 3),
+    )
+
+
+def sample_rest_position(
+    viewport: Optional[Tuple[float, float]] = None,
+    rng: Optional[Any] = None,
+) -> Point:
+    """Sample a plausible initial cursor rest/entry coordinate inside the viewport.
+
+    Avoids (0, 0) and extreme outer corners, placing the initial pointer inside
+    the central-upper reading/navigation region where a user's cursor naturally
+    rests.
+    """
+    u = _as_rng(rng)
+    vw, vh = viewport if viewport is not None else (1280.0, 720.0)
+    w = max(160.0, float(vw))
+    h = max(120.0, float(vh))
+    rx = max(0.14, min(0.84, _gauss(u, 0.48, 0.18)))
+    ry = max(0.10, min(0.74, _gauss(u, 0.36, 0.16)))
+    x = max(16.0, float(round(w * rx)))
+    y = max(16.0, float(round(h * ry)))
+    return (x, y)
+
+
+def sample_frame_cadence_ms(
+    rng: Optional[Any] = None,
+    *,
+    base_ms: Optional[float] = None,
+    phase_state: float = 0.0,
+) -> Tuple[float, float]:
+    """Sample one VSync-coalesced / HID-polled inter-frame interval (~6-17 ms)
+    with sub-millisecond monotonic variance, returning ``(dt_ms, next_phase)``.
+    """
+    u = _as_rng(rng)
+    anchor = base_ms if base_ms is not None else ((7.5 + 2.1 * u()) if u() < 0.58 else (12.4 + 3.6 * u()))
+    next_phase = 0.54 * phase_state + _gauss(u, 0.0, 1.05)
+    coalesce_bump = (2.2 + 2.6 * u()) if u() < 0.14 else 0.0
+    sub_ms = (u() - 0.5) * 0.46
+    raw_dt = anchor + next_phase + coalesce_bump + sub_ms
+    return (round(max(6.0, min(17.2, raw_dt)), 3), next_phase)
 
 
 def generate_trajectory(
@@ -130,7 +176,7 @@ def generate_trajectory(
     dist = math.hypot(dx, dy)
 
     if dist < 1.5:
-        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=round(8.0 + 4.0 * u(), 2))]
+        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=round(6.8 + 7.4 * u(), 3))]
 
     duration_ms = fitts_duration_ms(dist, target_width=target_width, rng=u, duration_scale=duration_scale)
     duration_s = duration_ms / 1000.0
@@ -154,12 +200,14 @@ def generate_trajectory(
     mu2 = math.log(max(0.02, duration_s * (0.14 + 0.05 * u())))
     sigma2 = 0.26 + 0.08 * u()
 
-    # Build variable ~125 Hz (7-11 ms) polling timestamps.
+    # Build VSync-coalesced / HID-polled (~6-17 ms) non-uniform timestamps with sub-ms jitter.
     timestamps: List[float] = []
     dts: List[float] = []
     t_ms = 0.0
+    base_cadence = (7.4 + 2.2 * u()) if u() < 0.60 else (11.8 + 3.4 * u())
+    phase_state = 0.0
     while t_ms < duration_ms:
-        dt = max(5.5, min(14.5, 8.0 + _gauss(u, 0.0, 1.35)))
+        dt, phase_state = sample_frame_cadence_ms(u, base_ms=base_cadence, phase_state=phase_state)
         t_ms += dt
         if t_ms > duration_ms:
             dt -= t_ms - duration_ms
@@ -169,7 +217,7 @@ def generate_trajectory(
             dts.append(dt)
 
     if not timestamps:
-        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=8.0)]
+        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=round(7.5 + 3.2 * u(), 3))]
 
     # Integrate primary and corrective lognormal speed profiles.
     v1_vals = [_lognormal_pdf(t, 0.0, mu1, sigma1) for t in timestamps]
@@ -208,7 +256,7 @@ def generate_trajectory(
     for i, (t, dt) in enumerate(zip(timestamps, dts)):
         pending_dt += dt
         if i == n - 1:
-            steps.append(TrajectoryStep(x=float(end_ix), y=float(end_iy), dt_ms=round(pending_dt, 2)))
+            steps.append(TrajectoryStep(x=float(end_ix), y=float(end_iy), dt_ms=round(pending_dt, 3)))
             break
 
         along = (dist + overshoot_px) * s1[i] - overshoot_px * s2[i]
@@ -231,7 +279,7 @@ def generate_trajectory(
         if ix == prev_ix and iy == prev_iy:
             continue
         prev_ix, prev_iy = ix, iy
-        steps.append(TrajectoryStep(x=float(ix), y=float(iy), dt_ms=round(pending_dt, 2)))
+        steps.append(TrajectoryStep(x=float(ix), y=float(iy), dt_ms=round(pending_dt, 3)))
         pending_dt = 0.0
 
     return steps
@@ -268,12 +316,18 @@ _ADJACENT_KEYS: Mapping[str, str] = {
 
 
 def sample_click_drift(rng: Optional[Any] = None) -> Tuple[float, float]:
-    """Tiny 0-1.5 px involuntary micro-drift between mousedown and mouseup."""
+    """Subtle 0-1 px press/release micro-stabilization between mousedown and mouseup.
+
+    Roughly two-thirds of human desktop mouse clicks stay motionless on the
+    target pixel while the palm stabilizes the shell; the remainder exhibit at
+    most a 1 px involuntary finger-flexion shift.
+    """
     u = _as_rng(rng)
+    if u() < 0.64:
+        return (0.0, 0.0)
     angle = 2.0 * math.pi * u()
-    mag = abs(_gauss(u, 0.0, 0.55))
-    mag = min(1.5, mag)
-    return (round(math.cos(angle) * mag, 2), round(math.sin(angle) * mag, 2))
+    mag = min(1.0, 0.52 + abs(_gauss(u, 0.0, 0.24)))
+    return (round(math.cos(angle) * mag, 3), round(math.sin(angle) * mag, 3))
 
 
 def generate_idle_drift(
@@ -350,13 +404,13 @@ def generate_typing_plan(
             wrong = neighbors[int(u() * len(neighbors)) % len(neighbors)]
             if ch.isupper():
                 wrong = wrong.upper()
-            plan.append(TypingStep(char=wrong, flight_ms=round(flight, 2), hold_ms=round(hold, 2)))
+            plan.append(TypingStep(char=wrong, flight_ms=round(flight, 3), hold_ms=round(hold, 3)))
             notice_ms = max(90.0, min(320.0, 165.0 + _gauss(u, 0.0, 42.0)))
             bs_hold = max(40.0, min(140.0, 74.0 + _gauss(u, 0.0, 16.0)))
-            plan.append(TypingStep(char='Backspace', flight_ms=round(notice_ms, 2), hold_ms=round(bs_hold, 2), is_backspace=True))
+            plan.append(TypingStep(char='Backspace', flight_ms=round(notice_ms, 3), hold_ms=round(bs_hold, 3), is_backspace=True))
             flight = max(45.0, min(260.0, 105.0 + _gauss(u, 0.0, 24.0)))
 
-        plan.append(TypingStep(char=ch, flight_ms=round(flight, 2), hold_ms=round(hold, 2)))
+        plan.append(TypingStep(char=ch, flight_ms=round(flight, 3), hold_ms=round(hold, 3)))
         prev_ch = ch
 
     return plan
@@ -399,6 +453,6 @@ def generate_scroll_steps(
             dt = max(120.0, min(420.0, 210.0 + _gauss(u, 0.0, 55.0))) * scale
         else:
             dt = max(14.0, min(68.0, 28.0 + _gauss(u, 0.0, 9.0))) * scale
-        steps.append(ScrollStep(dx=sx, dy=sy, dt_ms=round(dt, 2)))
+        steps.append(ScrollStep(dx=sx, dy=sy, dt_ms=round(dt, 3)))
 
     return steps

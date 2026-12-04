@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import random
 
-from camouwolf.humanize import neuromotor, neuromotor_all, normalize
+from camouwolf.humanize import neuromotor, neuromotor_all, neuromotor_keyboard, normalize
 from camouwolf.neuromotor import (
     fitts_duration_ms,
     generate_idle_drift,
@@ -14,6 +14,8 @@ from camouwolf.neuromotor import (
     generate_typing_plan,
     sample_click_drift,
     sample_click_timings,
+    sample_frame_cadence_ms,
+    sample_rest_position,
     sample_target_point,
 )
 
@@ -68,10 +70,10 @@ def test_target_point_stays_inside_box_and_avoids_exact_center():
 
 def test_click_timings_are_in_human_bounds():
     rng = random.Random(99)
-    for _ in range(30):
+    for _ in range(100):
         settle, hold = sample_click_timings(rng=rng)
-        assert 25.0 <= settle <= 180.0
-        assert 38.0 <= hold <= 190.0
+        assert 35.0 <= settle <= 115.0
+        assert 42.0 <= hold <= 175.0
 
 
 def test_neuromotor_engine_normalizes_cleanly():
@@ -154,3 +156,65 @@ def test_neuromotor_avoids_origin_start_and_snaps_to_integers():
     assert first_x > 0 and first_y > 0
     assert all(s[1] == round(s[1]) and s[2] == round(s[2]) for s in recorded)
     assert recorded[-1][1] == 420.0 and recorded[-1][2] == 311.0
+
+
+def test_vsync_frame_cadence_has_sub_ms_monotonic_jitter():
+    rng = random.Random(2026).random
+    phase = 0.0
+    samples = []
+    for _ in range(80):
+        dt, phase = sample_frame_cadence_ms(rng, phase_state=phase)
+        assert 6.0 <= dt <= 17.2
+        samples.append(dt)
+    assert len(set(samples)) > 40
+    # Sub-millisecond fractional variance rather than integer-only steps.
+    assert any(round(dt, 2) != round(dt, 3) for dt in samples)
+
+
+def test_single_click_settle_and_zero_to_one_pixel_micro_stabilization():
+    from myuri.actions import validate_steps
+
+    class ViewportPage:
+        viewport_size = {'width': 1440, 'height': 900}
+
+    rng = random.Random(314).random
+    for _ in range(40):
+        rx, ry = sample_rest_position((1440, 900), rng=rng)
+        assert 16.0 <= rx <= 1440.0 and 16.0 <= ry <= 900.0
+
+    eng = neuromotor()
+    page = ViewportPage()
+    moves = []
+    eng['options']['move'](page, 300.0, 220.0, default=None, rng=rng, play=moves.extend)
+    validate_steps(moves)
+    assert moves[-1][1] == 300.0 and moves[-1][2] == 220.0
+
+    cur_x, cur_y = 300.0, 220.0
+    for seed in range(25):
+        press_steps = []
+        eng['options']['press'](
+            page, 'left', 1, default=None, rng=random.Random(seed).random, play=press_steps.extend
+        )
+        validate_steps(press_steps)
+        down_step = next(s for s in press_steps if s[0] == 'down')
+        # Settle dwell before mousedown is strictly in [35, 115] ms (never 0 ms).
+        assert 35.0 <= down_step[2] <= 115.0
+        hold_moves = [s for s in press_steps if s[0] == 'move']
+        assert len(hold_moves) <= 1
+        if hold_moves:
+            _, mx, my, _ = hold_moves[0]
+            assert abs(mx - cur_x) + abs(my - cur_y) <= 1.0
+            cur_x, cur_y = mx, my
+
+
+def test_neuromotor_keyboard_handles_unicode_and_newlines():
+    from myuri.actions import validate_steps
+
+    eng = neuromotor_keyboard(wpm=80.0, typo_prob=0.0)
+    recorded = []
+    eng['options']['type'](None, 'Aé\n\t', default=None, rng=random.Random(5).random, play=recorded.extend)
+    validate_steps(recorded)
+    assert ('text', 'é') in [(s[0], s[1]) for s in recorded]
+    assert ('key', 'Enter', 'down') in [(s[0], s[1], s[2]) for s in recorded]
+    assert ('key', 'Tab', 'down') in [(s[0], s[1], s[2]) for s in recorded]
+

@@ -1,6 +1,6 @@
 # The patch series
 
-47 diffs in `browser/patches/`, applied in `series` order against the Chromium
+50 diffs in `browser/patches/`, applied in `series` order against the Chromium
 tag pinned in `browser/upstream.sh`.
 
 Two rules govern all of them:
@@ -1139,3 +1139,65 @@ automatically whenever a transaction is routed through a proxy:
    preserving total wall-clock latency, strict W3C monotonic ordering, and
    `ConvertRealLoadTimesToBlockingTimes` invariants. Direct connections are
    untouched.
+
+### 0052 — protocol pointer pressure and drag screen coordinates
+
+`content/browser/devtools/protocol/input_handler.cc` (stacked after `0038` and
+`0039`). Zero-config protocol input normalization:
+
+1. **`PointerEvent.pressure` on pressed mouse input:** `WebPointerProperties`
+   initializes `force` to `quiet_NaN()` ("pressure not supported by hardware"),
+   which `PointerEventFactory::GetPointerEventPressure` maps to `0.5` when
+   `buttons != 0` and `0` when hovering (`buttons == 0`) per W3C Pointer Events
+   §4.1.2. Stock `CreateWebMouseEvent` unconditionally overwrote `force` with
+   `force.value_or(0)` (`0.0f`), making every protocol `pointerdown` and
+   button-held `pointermove` report `pressure == 0` alongside `buttons == 1`.
+   Assigning `mouse_event->force` only when `force.has_value()` preserves
+   explicit CDP `force` overrides while restoring hardware mouse pressure on
+   default clicks and drags.
+2. **Screen coordinates on protocol drag events:** While
+   `OnWidgetForDispatchMouseEvent` converts widget coordinates via
+   `ConvertWidgetPointToScreenPoint` (adding `window.screenX` and
+   `window.screenY` plus top browser chrome), both `InputHandler::DragController`
+   and `OnWidgetForDispatchDragEvent` passed `(point, point)` for
+   `(client_pt, screen_pt)`, causing `drag`, `dragenter`, `dragover`,
+   `dragleave`, `drop`, and `dragend` to report `screenX == clientX` and
+   `screenY == clientY`. Converting `screen_pt` through the target view keeps
+   drag coordinates continuous with the surrounding `mousedown`/`mousemove`
+   stream.
+
+### 0053 — `ScreenOrientation` coherence with `0004`
+
+`third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc`.
+
+`0004` serves `screen.width`, `screen.height`, and `device-width`/`device-height`
+media queries from `CamouwolfConfig`, while
+`ScreenOrientationController::UpdateOrientation()` still read
+`screen_info.orientation_type` directly from the host display (`!= kUndefined`
+on desktop platforms). When `screen.width` and `screen.height` are configured
+and no page orientation lock (`active_lock_`) is held, `UpdateOrientation()`
+recomputes `orientation_type` via `ComputeOrientation` from the claimed screen
+dimensions and `screen_info.orientation_angle`, falling through to stock when
+unconfigured.
+
+### 0054 — headless display geometry from config
+
+`components/headless/screen_info/headless_screen_info.h`,
+`components/headless/screen_info/headless_screen_info.cc`,
+`ui/ozone/platform/headless/headless_screen.cc`,
+`ui/views/widget/desktop_aura/desktop_screen_win_headless.cc`, and
+`ui/display/mac/screen_mac_headless.mm`.
+
+In `--headless` mode without `--screen-info` (which the launcher avoids because
+`argv` is readable in `ps` and `/proc/<pid>/cmdline`), Chromium 158's headless
+screen drivers initialize the primary display to `1x1` physical pixels on Linux
+(`kHeadlessDisplaySize(1, 1)`) and `800x600` with zero work-area insets on
+Windows and macOS. `WindowSizer::DetermineWindowBoundsAndShowState` then calls
+`bounds->AdjustToFit(work_area)` against that tiny display, shrinking
+`--window-size` and clamping `--window-position` to `(0, 0)` (collapsing both
+`window.screenX`/`screenY` and `MouseEvent.screenX`/`screenY`).
+`HeadlessScreenInfo::FromCamouwolfConfig()` builds the default physical-pixel
+display bounds, taskbar/menubar work-area insets, color depth, and DPR from the
+claimed `screen.*` and `window.devicePixelRatio` keys whenever `--screen-info`
+(and `--ozone-override-screen-size` on Linux) is absent, falling through to
+stock defaults when unconfigured.

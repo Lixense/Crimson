@@ -1,0 +1,156 @@
+diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
+--- a/content/browser/devtools/protocol/input_handler.cc
++++ b/content/browser/devtools/protocol/input_handler.cc
+@@ -526,7 +526,13 @@
+   mouse_event->button = event_button;
+   mouse_event->click_count = click_count.value_or(0);
+   mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));
+-  mouse_event->force = force.value_or(0);
++  // CAMOUWOLF: WebPointerProperties initialises force to quiet_NaN(), which
++  // PointerEventFactory maps to 0.5 while buttons != 0 and 0 while hovering
++  // (W3C Pointer Events §4.1.2). Overwriting it with 0 made every protocol
++  // mouse press report pressure == 0 with buttons == 1.
++  if (force.has_value()) {
++    mouse_event->force = force.value();
++  }
+   mouse_event->tangential_pressure = tangential_pressure.value_or(0);
+   mouse_event->tilt_x = tilt_x.value_or(0);
+   mouse_event->tilt_y = tilt_y.value_or(0);
+@@ -659,6 +665,19 @@
+     const gfx::PointF& point_in_widget) {
+   gfx::Rect view_bounds_in_screen = view.GetViewBounds();
+   return point_in_widget + view_bounds_in_screen.OffsetFromOrigin();
++}
++
++// CAMOUWOLF: DragController and OnWidgetForDispatchDragEvent passed the widget
++// point twice for (client_pt, screen_pt), leaving screenX == clientX and
++// screenY == clientY on drag, dragenter, dragover, dragleave, drop and dragend
++// while mousemove/mousedown added the window and toolbar offset.
++gfx::PointF WidgetHostPointToScreenPoint(
++    RenderWidgetHostImpl& host,
++    const gfx::PointF& point_in_widget) {
++  if (RenderWidgetHostViewBase* view = host.GetRenderWidgetHostViewBase()) {
++    return ConvertWidgetPointToScreenPoint(*view, point_in_widget);
++  }
++  return point_in_widget;
+ }
+ 
+ }  // namespace
+@@ -1019,12 +1038,15 @@
+   }
+   // If we entered a widget previously, we need to leave it.
+   if (drag_state_->host) {
+-    drag_state_->host->DragTargetDragLeave(drag_state_->pos, drag_state_->pos);
++    drag_state_->host->DragTargetDragLeave(
++        drag_state_->pos,
++        WidgetHostPointToScreenPoint(*drag_state_->host, drag_state_->pos));
+   }
+   drag_state_->data.view_id = host.GetRoutingID();
+   host.DragTargetDragEnter(drag_state_->data, drag_state_->pos,
+-                           drag_state_->pos, drag_state_->mask,
+-                           event.GetModifiers(), base::DoNothing());
++                           WidgetHostPointToScreenPoint(host, drag_state_->pos),
++                           drag_state_->mask, event.GetModifiers(),
++                           base::DoNothing());
+   drag_state_->host = host.GetWeakPtr();
+ }
+ 
+@@ -1055,8 +1077,10 @@
+     return;
+   }
+ 
+-  drag_state_->host->DragTargetDragLeave(drag_state_->pos, drag_state_->pos);
+-  drag_state_->host->DragSourceEndedAt(drag_state_->pos, drag_state_->pos,
++  const gfx::PointF screen_pos =
++      WidgetHostPointToScreenPoint(*drag_state_->host, drag_state_->pos);
++  drag_state_->host->DragTargetDragLeave(drag_state_->pos, screen_pos);
++  drag_state_->host->DragSourceEndedAt(drag_state_->pos, screen_pos,
+                                        ui::mojom::DragOperation::kNone,
+                                        std::move(callback));
+ }
+@@ -1072,7 +1096,9 @@
+   EnsureDraggingEntered(host, *event);
+   const int modifiers = event->GetModifiers();
+   drag_state_->host->DragTargetDragOver(
+-      drag_state_->pos, drag_state_->pos, drag_state_->mask, modifiers,
++      drag_state_->pos,
++      WidgetHostPointToScreenPoint(*drag_state_->host, drag_state_->pos),
++      drag_state_->mask, modifiers,
+       base::BindOnce(&InputHandler::DragController::DragUpdated,
+                      weak_factory_.GetWeakPtr(), std::move(event),
+                      std::move(callback)));
+@@ -1155,11 +1181,12 @@
+   }
+   auto* host = RenderWidgetHostImpl::From(view->GetRenderWidgetHost());
+   auto point = *maybe_point;
+-
+-  host->DragTargetDrop(drag_state_->data, point, point, event->GetModifiers(),
+-                       base::DoNothing());
++  const gfx::PointF screen_point = ConvertWidgetPointToScreenPoint(*view, point);
++
++  host->DragTargetDrop(drag_state_->data, point, screen_point,
++                       event->GetModifiers(), base::DoNothing());
+   host->DragSourceEndedAt(
+-      point, point, drag_state_->data.operation,
++      point, screen_point, drag_state_->data.operation,
+       base::BindOnce(&FailSafe<DispatchMouseEventCallback>::sendSuccess,
+                      std::move(callback)));
+ }
+@@ -1519,9 +1546,11 @@
+       GetEventModifiers(modifiers.value_or(blink::WebInputEvent::kNoModifiers),
+                         false, false, 0, 0) |
+       blink::WebInputEvent::kLeftButtonDown;
++  const gfx::PointF screen_point =
++      ConvertWidgetPointToScreenPoint(*target, point);
+   if (event_type == Input::DispatchDragEvent::TypeEnum::DragEnter) {
+     widget_host->DragTargetDragEnter(
+-        *drop_data, point, point, mask, event_modifiers,
++        *drop_data, point, screen_point, mask, event_modifiers,
+         base::BindOnce(
+             [](std::unique_ptr<DispatchDragEventCallback> callback,
+                ::ui::mojom::DragOperation operation,
+@@ -1529,7 +1558,7 @@
+             std::move(callback)));
+   } else if (event_type == Input::DispatchDragEvent::TypeEnum::DragOver) {
+     widget_host->DragTargetDragOver(
+-        point, point, mask, event_modifiers,
++        point, screen_point, mask, event_modifiers,
+         base::BindOnce(
+             [](std::unique_ptr<DispatchDragEventCallback> callback,
+                ::ui::mojom::DragOperation operation,
+@@ -1537,7 +1566,7 @@
+             std::move(callback)));
+   } else if (event_type == Input::DispatchDragEvent::TypeEnum::Drop) {
+     widget_host->DragTargetDragOver(
+-        point, point, mask, event_modifiers,
++        point, screen_point, mask, event_modifiers,
+         base::BindOnce(
+             [](std::unique_ptr<DropData> drop_data, int event_modifiers,
+                std::unique_ptr<DispatchDragEventCallback> callback,
+@@ -1550,13 +1579,15 @@
+               }
+               drop_data->operation = current_op;
+               drop_data->document_is_handling_drag = document_is_handling_drag;
++              const gfx::PointF drop_screen_point =
++                  ConvertWidgetPointToScreenPoint(*target, point);
+               RenderWidgetHostImpl* widget_host =
+                   RenderWidgetHostImpl::From(target->GetRenderWidgetHost());
+-              widget_host->DragTargetDrop(*drop_data, point, point,
++              widget_host->DragTargetDrop(*drop_data, point, drop_screen_point,
+                                           event_modifiers, base::DoNothing());
+               widget_host->DragSourceSystemDragEnded();
+               widget_host->DragSourceEndedAt(
+-                  point, point, current_op,
++                  point, drop_screen_point, current_op,
+                   base::BindOnce(
+                       [](std::unique_ptr<DispatchDragEventCallback> callback) {
+                         callback->sendSuccess();
+@@ -1569,7 +1600,7 @@
+   } else if (event_type == Input::DispatchDragEvent::TypeEnum::DragCancel) {
+     widget_host->DragSourceSystemDragEnded();
+     widget_host->DragSourceEndedAt(
+-        point, point, ui::mojom::DragOperation::kNone,
++        point, screen_point, ui::mojom::DragOperation::kNone,
+         base::BindOnce(
+             [](std::unique_ptr<DispatchDragEventCallback> callback) {
+               callback->sendSuccess();

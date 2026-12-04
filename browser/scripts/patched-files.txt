@@ -234,3 +234,13 @@ chrome/common/media/cdm_registration.cc
 
 # --- Proxy signal removal and timing normalization ----------------------------
 net/http/http_network_transaction.cc
+
+# --- ScreenOrientation coherence with 0004 ------------------------------------
+third_party/blink/renderer/modules/screen_orientation/screen_orientation_controller.cc
+
+# --- Headless display geometry from config ------------------------------------
+components/headless/screen_info/headless_screen_info.h
+components/headless/screen_info/headless_screen_info.cc
+ui/ozone/platform/headless/headless_screen.cc
+ui/views/widget/desktop_aura/desktop_screen_win_headless.cc
+ui/display/mac/screen_mac_headless.mm

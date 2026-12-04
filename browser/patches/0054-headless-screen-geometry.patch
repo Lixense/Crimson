@@ -1,0 +1,130 @@
+diff --git a/components/headless/screen_info/headless_screen_info.h b/components/headless/screen_info/headless_screen_info.h
+--- a/components/headless/screen_info/headless_screen_info.h
++++ b/components/headless/screen_info/headless_screen_info.h
+@@ -5,6 +5,7 @@
+ #ifndef COMPONENTS_HEADLESS_SCREEN_INFO_HEADLESS_SCREEN_INFO_H_
+ #define COMPONENTS_HEADLESS_SCREEN_INFO_HEADLESS_SCREEN_INFO_H_
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -56,6 +57,8 @@
+   static base::expected<std::vector<HeadlessScreenInfo>, std::string>
+   FromString(std::string_view screen_info);
+ 
++  static std::optional<HeadlessScreenInfo> FromCamouwolfConfig();
++
+   std::string ToString() const;
+ };
+ 
+diff --git a/components/headless/screen_info/headless_screen_info.cc b/components/headless/screen_info/headless_screen_info.cc
+--- a/components/headless/screen_info/headless_screen_info.cc
++++ b/components/headless/screen_info/headless_screen_info.cc
+@@ -4,13 +4,17 @@
+ 
+ #include "components/headless/screen_info/headless_screen_info.h"
+ 
++#include <algorithm>
+ #include <optional>
+ 
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ #include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "third_party/re2/src/re2/re2.h"
++#include "ui/gfx/geometry/insets_conversions.h"
++#include "ui/gfx/geometry/insets_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/gfx/geometry/size_f.h"
+@@ -280,6 +284,48 @@
+   return base::ok(result);
+ }
+ 
++// static
++// CAMOUWOLF: without --screen-info (which travels in argv), headless displays
++// default to 1x1 on Linux and 800x600 with zero insets on Windows/macOS, so
++// WindowSizer clamps --window-size and resets --window-position to (0,0).
++// Build the default physical-pixel display from the claimed screen.* and DPR.
++std::optional<HeadlessScreenInfo> HeadlessScreenInfo::FromCamouwolfConfig() {
++  const base::CamouwolfConfig& cfg = base::CamouwolfConfig::Get();
++  const auto width = cfg.GetInt("screen.width");
++  const auto height = cfg.GetInt("screen.height");
++  if (!width || !height || *width <= 0 || *height <= 0) {
++    return std::nullopt;
++  }
++
++  HeadlessScreenInfo info;
++  const auto dpr_cfg = cfg.GetDouble("window.devicePixelRatio");
++  const float dpr = (dpr_cfg && *dpr_cfg >= kMinDevicePixelRatio)
++                        ? static_cast<float>(*dpr_cfg)
++                        : 1.0f;
++  info.device_pixel_ratio = dpr;
++  info.bounds = gfx::Rect(
++      gfx::ToCeiledSize(gfx::ScaleSize(gfx::SizeF(*width, *height), dpr)));
++
++  const int avail_left = cfg.GetInt("screen.availLeft").value_or(0);
++  const int avail_top = cfg.GetInt("screen.availTop").value_or(0);
++  const int avail_width = cfg.GetInt("screen.availWidth").value_or(*width);
++  const int avail_height = cfg.GetInt("screen.availHeight").value_or(*height);
++  const int inset_left = std::max(0, avail_left);
++  const int inset_top = std::max(0, avail_top);
++  const int inset_right = std::max(0, *width - avail_left - avail_width);
++  const int inset_bottom = std::max(0, *height - avail_top - avail_height);
++  info.work_area_insets = gfx::ToFlooredInsets(gfx::ScaleInsets(
++      static_cast<gfx::InsetsF>(
++          gfx::Insets::TLBR(inset_top, inset_left, inset_bottom, inset_right)),
++      dpr));
++
++  if (const auto depth = cfg.GetUint32("screen.colorDepth");
++      depth && *depth >= static_cast<uint32_t>(kMinColorDepth)) {
++    info.color_depth = static_cast<int>(*depth);
++  }
++  return info;
++}
++
+ std::string HeadlessScreenInfo::ToString() const {
+   return base::StringPrintf(
+       "%s color_depth=%d device_pixel_ratio=%g is_internal=%d label='%s' "
+diff --git a/ui/ozone/platform/headless/headless_screen.cc b/ui/ozone/platform/headless/headless_screen.cc
+--- a/ui/ozone/platform/headless/headless_screen.cc
++++ b/ui/ozone/platform/headless/headless_screen.cc
+@@ -88,6 +88,10 @@
+     auto screen_info_or_error = HeadlessScreenInfo::FromString(switch_value);
+     CHECK(screen_info_or_error.has_value()) << screen_info_or_error.error();
+     screen_info = screen_info_or_error.value();
++  } else if (auto cfg_info = HeadlessScreenInfo::FromCamouwolfConfig();
++             cfg_info &&
++             !command_line.HasSwitch(switches::kOzoneOverrideScreenSize)) {
++    screen_info.push_back(*cfg_info);
+   } else {
+     screen_info.push_back(
+         HeadlessScreenInfo({.bounds = GetHeadlessDisplayBounds(),
+diff --git a/ui/views/widget/desktop_aura/desktop_screen_win_headless.cc b/ui/views/widget/desktop_aura/desktop_screen_win_headless.cc
+--- a/ui/views/widget/desktop_aura/desktop_screen_win_headless.cc
++++ b/ui/views/widget/desktop_aura/desktop_screen_win_headless.cc
+@@ -37,6 +37,9 @@
+         headless::HeadlessScreenInfo::FromString(switch_value);
+     CHECK(screen_info_or_error.has_value()) << screen_info_or_error.error();
+     screen_info = screen_info_or_error.value();
++  } else if (auto cfg_info =
++                 headless::HeadlessScreenInfo::FromCamouwolfConfig()) {
++    screen_info.push_back(*cfg_info);
+   } else {
+     screen_info.push_back(headless::HeadlessScreenInfo());
+   }
+diff --git a/ui/display/mac/screen_mac_headless.mm b/ui/display/mac/screen_mac_headless.mm
+--- a/ui/display/mac/screen_mac_headless.mm
++++ b/ui/display/mac/screen_mac_headless.mm
+@@ -37,6 +37,9 @@
+             headless::HeadlessScreenInfo::FromString(switch_value);
+     CHECK(screen_infos_or_error.has_value()) << screen_infos_or_error.error();
+     screen_infos = screen_infos_or_error.value();
++  } else if (auto cfg_info =
++                 headless::HeadlessScreenInfo::FromCamouwolfConfig()) {
++    screen_infos.push_back(*cfg_info);
+   } else {
+     screen_infos.push_back(headless::HeadlessScreenInfo());
+   }

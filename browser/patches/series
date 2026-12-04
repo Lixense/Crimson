@@ -218,3 +218,20 @@
 # normalizes proxied LoadTimingInfo (clears proxy_resolve_* and carves a
 # realistic DNS slice out of the pre-TLS connect window on cold hostnames).
 0051-proxy-signal-removal.patch
+
+# --- Protocol pointer pressure and drag screen coordinates ---------------------
+# Leaves WebMouseEvent::force at quiet_NaN() when CDP force is omitted (so
+# PointerEvent.pressure is 0.5 on pressed mouse events and 0 on hover) and
+# converts protocol drag coordinates to screen space instead of client == screen.
+0052-protocol-pointer-fidelity.patch
+
+# --- ScreenOrientation coherence with 0004 -------------------------------------
+# Recomputes screen.orientation.type from the claimed screen.width and
+# screen.height unless an orientation lock is active, matching 0004.
+0053-screen-orientation-coherence.patch
+
+# --- Headless display geometry from config -------------------------------------
+# Builds the default HeadlessScreenInfo on Linux, Windows and macOS from
+# screen.* and window.devicePixelRatio when --screen-info is omitted, so
+# WindowSizer keeps the claimed window size and non-zero (screenX, screenY).
+0054-headless-screen-geometry.patch

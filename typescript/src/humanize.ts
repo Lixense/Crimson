@@ -147,43 +147,57 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 	const lastPos = new WeakMap<object, readonly [number, number]>();
 	const { overshootProb = 0.24, tremorAmp = 0.65, targetWidth = 40 } = options;
 
+	const getStart = (
+		page: unknown,
+		rng: () => number,
+	): readonly [number, number] => {
+		const existing =
+			page && typeof page === "object" ? lastPos.get(page) : undefined;
+		if (existing) return existing;
+		// Start from a realistic interior viewport point rather than (0, 0).
+		const init: readonly [number, number] = [
+			Math.round(140 + 620 * rng()),
+			Math.round(95 + 410 * rng()),
+		];
+		if (page && typeof page === "object") lastPos.set(page, init);
+		return init;
+	};
+
 	return myuri({
 		move: async (page, x, y, { rng, play }) => {
-			const start =
-				(page && typeof page === "object" ? lastPos.get(page) : undefined) ??
-				([0, 0] as const);
+			const start = getStart(page, rng);
+			const target: readonly [number, number] = [Math.round(x), Math.round(y)];
 			const { generateTrajectory } = await import("./neuromotor.js");
-			const steps = generateTrajectory(start, [x, y], {
+			const steps = generateTrajectory(start, target, {
 				targetWidth,
 				rng,
 				overshootProb,
 				tremorAmp,
 			});
-			if (page && typeof page === "object") lastPos.set(page, [x, y]);
+			if (page && typeof page === "object") lastPos.set(page, target);
 			return play(steps.map((s) => ["move", s.x, s.y, s.dtMs] as any));
 		},
 		point: async (_page, box, _attempt, { rng }) => {
 			const { sampleTargetPoint } = await import("./neuromotor.js");
 			const pt = sampleTargetPoint(box, rng);
-			return [pt.x, pt.y] as any;
+			return [Math.round(pt.x), Math.round(pt.y)] as any;
 		},
 		press: async (page, button, clickCount, { rng, play }) => {
 			const { sampleClickDrift, sampleClickTimings } = await import(
 				"./neuromotor.js"
 			);
-			let [cx, cy] =
-				(page && typeof page === "object" ? lastPos.get(page) : undefined) ??
-				([0, 0] as const);
+			let [cx, cy] = getStart(page, rng);
 			const { settleMs, holdMs } = sampleClickTimings(rng);
 			const { dx, dy } = sampleClickDrift(rng);
 			const steps: any[] = [["sleep", Number(settleMs.toFixed(2))]];
 			for (let i = 0; i < Math.max(1, clickCount); i++) {
 				steps.push(["down", button, 0]);
-				if (dx !== 0 || dy !== 0) {
-					const nx = Number((cx + dx).toFixed(2));
-					const ny = Number((cy + dy).toFixed(2));
-					steps.push(["move", nx, ny, Number((holdMs * 0.5).toFixed(2))]);
-					steps.push(["up", button, Number((holdMs * 0.5).toFixed(2))]);
+				const nx = Math.round(cx + dx);
+				const ny = Math.round(cy + dy);
+				if (nx !== cx || ny !== cy) {
+					const split = 0.25 + 0.5 * rng();
+					steps.push(["move", nx, ny, Number((holdMs * split).toFixed(2))]);
+					steps.push(["up", button, Number((holdMs * (1 - split)).toFixed(2))]);
 					cx = nx;
 					cy = ny;
 				} else {

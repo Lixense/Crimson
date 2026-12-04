@@ -64,6 +64,12 @@ if [ "$SKIP_BUILD" = 0 ]; then
 else
   echo "--> --skip-build: reusing $OUT"
 fi
+MAC_APP_NAME="Camouwolf"
+if [ "$TARGET" = macos ] && [ -f "$OUT/Crimson.app/Contents/MacOS/Crimson" ]; then
+  # 0023-product-name.patch brands the macOS app bundle as Crimson.app.
+  MAC_APP_NAME="Crimson"
+  BIN="$OUT/Crimson.app/Contents/MacOS/Crimson"
+fi
 [ -f "$BIN" ] || { echo "!! no binary at $BIN" >&2; exit 1; }
 [ ! -e "$OUT/.camouwolf-unfinished" ] || { echo "!! $OUT is an unfinished build" >&2; exit 1; }
 
@@ -107,8 +113,8 @@ case "$TARGET" in
   macos)
     # The bundle as built, with its executable renamed in Info.plist too: the
     # framework, helpers and resources are found relative to the bundle.
-    cp -a "$OUT/Camouwolf.app" "$PKG/Camouwolf.app"
-    mv "$PKG/Camouwolf.app/Contents/MacOS/Camouwolf" "$PKG/Camouwolf.app/Contents/MacOS/camouwolf"
+    cp -a "$OUT/${MAC_APP_NAME}.app" "$PKG/Camouwolf.app"
+    mv "$PKG/Camouwolf.app/Contents/MacOS/${MAC_APP_NAME}" "$PKG/Camouwolf.app/Contents/MacOS/camouwolf"
     python3 - "$PKG/Camouwolf.app/Contents/Info.plist" <<'PY'
 import plistlib, sys
 path = sys.argv[1]

@@ -133,6 +133,7 @@ content/browser/renderer_host/render_process_host_impl.cc
 content/renderer/renderer_main.cc
 content/browser/renderer_host/navigation_request.cc
 content/browser/worker_host/shared_worker_host.cc
+content/browser/worker_host/worker_script_fetcher.cc
 content/browser/service_worker/service_worker_version.cc
 content/browser/preloading/prefetch/prefetch_service.cc
 content/browser/web_contents/web_contents_impl.cc
@@ -221,3 +222,11 @@ third_party/skia/src/opts/SkBlitMask_opts.h
 third_party/skia/src/opts/SkBlitRow_opts.h
 third_party/skia/src/opts/SkRasterPipeline_opts.h
 third_party/skia/src/opts/SkSwizzler_opts.inc
+
+# --- CDP console stealth (no side-effect getters or table preview lag) --------
+v8/src/inspector/value-mirror.h
+v8/src/inspector/value-mirror.cc
+v8/src/inspector/v8-console-message.cc
+
+# --- Widevine CDM bundled directory discovery on Linux ------------------------
+chrome/common/media/cdm_registration.cc

@@ -1,0 +1,129 @@
+diff --git a/v8/src/inspector/value-mirror.h b/v8/src/inspector/value-mirror.h
+--- a/v8/src/inspector/value-mirror.h
++++ b/v8/src/inspector/value-mirror.h
+@@ -94,6 +94,21 @@
+ 
+ static constexpr uint32_t kMaxArrayLength = 10'000'000;
+ 
++// CAMOUWOLF: active only while V8ConsoleMessage::wrapArguments serializes
++// console.* arguments, suppressing Error.stack/name getters and array length
++// traps without affecting uncaught exceptions or Runtime.evaluate.
++class ScopedConsoleWrap {
++ public:
++  ScopedConsoleWrap();
++  ScopedConsoleWrap(const ScopedConsoleWrap&) = delete;
++  ScopedConsoleWrap& operator=(const ScopedConsoleWrap&) = delete;
++  ~ScopedConsoleWrap();
++  static bool IsActive();
++
++ private:
++  bool previous_;
++};
++
+ protocol::Response toProtocolValue(v8::Local<v8::Context> context,
+                                    v8::Local<v8::Value> value, int maxDepth,
+                                    std::unique_ptr<protocol::Value>* result);
+diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
+--- a/v8/src/inspector/value-mirror.cc
++++ b/v8/src/inspector/value-mirror.cc
+@@ -27,6 +27,24 @@
+ namespace v8_inspector {
+ 
+ using protocol::Response;
++
++namespace {
++thread_local bool g_camouwolf_in_console_wrap = false;
++}  // namespace
++
++ScopedConsoleWrap::ScopedConsoleWrap()
++    : previous_(g_camouwolf_in_console_wrap) {
++  g_camouwolf_in_console_wrap = true;
++}
++
++ScopedConsoleWrap::~ScopedConsoleWrap() {
++  g_camouwolf_in_console_wrap = previous_;
++}
++
++// static
++bool ScopedConsoleWrap::IsActive() {
++  return g_camouwolf_in_console_wrap;
++}
+ using protocol::Runtime::EntryPreview;
+ using protocol::Runtime::ObjectPreview;
+ using protocol::Runtime::PropertyPreview;
+@@ -333,6 +351,36 @@
+   v8::TryCatch tryCatch(isolate);
+   v8::MicrotasksScope microtasksScope(context,
+                                       v8::MicrotasksScope::kDoNotRunMicrotasks);
++  // CAMOUWOLF: during console.* serialization, read pure data properties only
++  // (walking prototypes without invoking getters or proxies) so detectors
++  // cannot observe Error.prepareStackTrace or name/stack getter traps.
++  if (ScopedConsoleWrap::IsActive()) {
++    v8::Local<v8::Object> current = object;
++    for (int depth = 0; depth < 32; ++depth) {
++      if (current->IsProxy()) {
++        return v8::MaybeLocal<v8::Value>();
++      }
++      v8::Local<v8::Value> desc;
++      if (!current->GetOwnPropertyDescriptor(context, name).ToLocal(&desc)) {
++        return v8::MaybeLocal<v8::Value>();
++      }
++      if (desc->IsObject()) {
++        v8::Local<v8::Object> descObj = desc.As<v8::Object>();
++        v8::Maybe<bool> hasValue =
++            descObj->HasOwnProperty(context, toV8String(isolate, "value"));
++        if (hasValue.IsJust() && hasValue.FromJust()) {
++          return descObj->Get(context, toV8String(isolate, "value"));
++        }
++        return v8::MaybeLocal<v8::Value>();
++      }
++      v8::Local<v8::Value> proto = current->GetPrototype();
++      if (!proto->IsObject()) {
++        return v8::MaybeLocal<v8::Value>();
++      }
++      current = proto.As<v8::Object>();
++    }
++    return v8::MaybeLocal<v8::Value>();
++  }
+   v8::Local<v8::Value> descriptor;
+   if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
+     return v8::MaybeLocal<v8::Value>();
+@@ -1959,7 +2007,8 @@
+     return std::make_unique<ObjectMirror>(
+         value, RemoteObject::SubtypeEnum::Error, description);
+   }
+-  if (subtype == "array" && value->IsObject()) {
++  if (subtype == "array" && value->IsObject() &&
++      !ScopedConsoleWrap::IsActive()) {
+     v8::Isolate* isolate = v8::Isolate::GetCurrent();
+     v8::TryCatch tryCatch(isolate);
+     v8::Local<v8::Value> lengthValue;
+diff --git a/v8/src/inspector/v8-console-message.cc b/v8/src/inspector/v8-console-message.cc
+--- a/v8/src/inspector/v8-console-message.cc
++++ b/v8/src/inspector/v8-console-message.cc
+@@ -286,9 +286,15 @@
+   auto args =
+       std::make_unique<protocol::Array<protocol::Runtime::RemoteObject>>();
+ 
++  // CAMOUWOLF: guard console argument wrapping against getter traps and skip
++  // deep 2D preview building for console.table (which otherwise adds multi-second
++  // timing lag detectable as an open DevTools / CDP session).
++  ScopedConsoleWrap consoleWrapScope;
++  const bool effectivePreview =
++      generatePreview && m_type != ConsoleAPIType::kTable;
+   v8::Local<v8::Value> value = m_arguments[0]->Get(isolate);
+   if (value->IsObject() && m_type == ConsoleAPIType::kTable &&
+-      generatePreview) {
++      effectivePreview) {
+     v8::MaybeLocal<v8::Array> columns;
+     if (m_arguments.size() > 1) {
+       v8::Local<v8::Value> secondArgument = m_arguments[1]->Get(isolate);
+@@ -316,7 +322,7 @@
+     for (size_t i = 0; i < m_arguments.size(); ++i) {
+       std::unique_ptr<protocol::Runtime::RemoteObject> wrapped =
+           session->wrapObject(context, m_arguments[i]->Get(isolate), "console",
+-                              generatePreview);
++                              effectivePreview);
+       inspectedContext = inspector->getContext(contextGroupId, contextId);
+       if (!inspectedContext) return nullptr;
+       if (!wrapped) {

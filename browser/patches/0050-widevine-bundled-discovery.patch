@@ -1,0 +1,25 @@
+diff --git a/chrome/common/media/cdm_registration.cc b/chrome/common/media/cdm_registration.cc
+--- a/chrome/common/media/cdm_registration.cc
++++ b/chrome/common/media/cdm_registration.cc
+@@ -103,7 +103,11 @@
+         // BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)) && (BUILDFLAG(IS_LINUX) ||
+         // BUILDFLAG(IS_CHROMEOS))
+ 
+-#if BUILDFLAG(BUNDLE_WIDEVINE_CDM) && \
++// CAMOUWOLF: discover a WidevineCdm directory placed beside the binary even
++// when is_chrome_branded=false (BUNDLE_WIDEVINE_CDM=false), returning nullptr
++// cleanly when absent.
++#if (BUILDFLAG(BUNDLE_WIDEVINE_CDM) || \
++     BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)) && \
+     (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS))
+ // On Linux/ChromeOS we have to preload the CDM since it uses the zygote
+ // sandbox. On Windows and Mac, CDM registration is handled by Component
+@@ -197,7 +201,7 @@
+   // We should still use the version selected by Component Update (except for
+   // case #3 above).
+   std::unique_ptr<content::CdmInfo> bundled_widevine = nullptr;
+-#if BUILDFLAG(BUNDLE_WIDEVINE_CDM)
++#if BUILDFLAG(BUNDLE_WIDEVINE_CDM) || BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+   bundled_widevine = GetBundledWidevine();
+ #endif
+ 

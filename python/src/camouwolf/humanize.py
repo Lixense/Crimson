@@ -33,6 +33,7 @@ Nothing about it reaches the browser's config.
 """
 
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
+import weakref
 
 CHANNELS = ('mouse', 'keyboard', 'scroll')
 
@@ -97,23 +98,40 @@ def neuromotor(
         sample_target_point,
     )
 
-    last_pos: Dict[int, Tuple[float, float]] = {}
+    last_pos: weakref.WeakKeyDictionary[Any, Tuple[float, float]] = weakref.WeakKeyDictionary()
+    fallback_pos: Dict[int, Tuple[float, float]] = {}
+
+    def _get_pos(page: Any, rng: Any) -> Tuple[float, float]:
+        try:
+            pos = last_pos.get(page)
+        except TypeError:
+            pos = fallback_pos.get(id(page))
+        if pos is None:
+            # Start from a realistic interior viewport point rather than (0, 0).
+            pos = (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng())))
+            _set_pos(page, pos)
+        return pos
+
+    def _set_pos(page: Any, pos: Tuple[float, float]) -> None:
+        try:
+            last_pos[page] = pos
+        except TypeError:
+            if len(fallback_pos) > 256:
+                fallback_pos.clear()
+            fallback_pos[id(page)] = pos
 
     def _move(page: Any, x: float, y: float, *, default: Any, rng: Any, play: Any) -> Any:
-        key = id(page)
-        if key not in last_pos:
-            # Start from a realistic interior viewport point rather than (0, 0).
-            last_pos[key] = (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng())))
-        start = last_pos[key]
+        start = _get_pos(page, rng)
+        target = (float(round(x)), float(round(y)))
         steps = generate_trajectory(
             start,
-            (float(round(x)), float(round(y))),
+            target,
             target_width=target_width,
             rng=rng,
             overshoot_prob=overshoot_prob,
             tremor_amp=tremor_amp,
         )
-        last_pos[key] = (float(round(x)), float(round(y)))
+        _set_pos(page, target)
         return play([('move', s.x, s.y, s.dt_ms) for s in steps])
 
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
@@ -121,8 +139,7 @@ def neuromotor(
         return (float(round(px)), float(round(py)))
 
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
-        key = id(page)
-        cx, cy = last_pos.get(key, (float(round(140.0 + 620.0 * rng())), float(round(95.0 + 410.0 * rng()))))
+        cx, cy = _get_pos(page, rng)
         settle_ms, hold_ms = sample_click_timings(rng=rng)
         dx, dy = sample_click_drift(rng=rng)
         steps: list[Any] = [('sleep', round(settle_ms, 2))]
@@ -136,7 +153,7 @@ def neuromotor(
                 cx, cy = nx, ny
             else:
                 steps.append(('up', button, round(hold_ms, 2)))
-        last_pos[key] = (cx, cy)
+        _set_pos(page, (cx, cy))
         return play(steps)
 
     return myuri(move=_move, point=_point, press=_press)

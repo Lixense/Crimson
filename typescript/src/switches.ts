@@ -38,14 +38,17 @@ export const AUTOMATION_SWITCHES: ReadonlySet<string> = new Set([
  * Playwright's own default arguments that are left out of the launch
  * (`ignoreDefaultArgs`). --enable-automation drives the "controlled by
  * automated test software" infobar and upstream's navigator.webdriver;
- * --disable-extensions would stop `addons` from loading; and
+ * --disable-extensions would stop `addons` from loading;
  * --disable-popup-blocking lets a page open a window without a user gesture,
- * which stock Chrome blocks and a page can test.
+ * which stock Chrome blocks and a page can test; and
+ * --disable-ipc-flooding-protection lets 300 rapid history.replaceState() calls
+ * succeed where stock Chrome throttles after 200 (checked by rebrowser).
  */
 export const IGNORED_DEFAULT_ARGS: readonly string[] = [
 	"--enable-automation",
 	"--disable-extensions",
 	"--disable-popup-blocking",
+	"--disable-ipc-flooding-protection",
 ];
 
 /**
@@ -92,7 +95,9 @@ export const LAUNCHER_DISABLED_FEATURES: readonly string[] = [
 	"HttpsFirstBalancedModeAutoEnable",
 	"SpareRendererForSitePerProcess",
 	"BackForwardCache",
-	"OptimizationHints",
+	"Prerender2",
+	"PreloadMediaEngagementData",
+	"BackgroundTracing",
 	"OptimizationGuideModelDownloading",
 	"OptimizationTargetPrediction",
 	"AutofillServerCommunication",

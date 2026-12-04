@@ -199,3 +199,16 @@
 # showcursor: DevTools' click visualization on every automation session, for
 # watching or recording a run. Opt-in.
 0046-show-cursor.patch
+
+# --- CDP console stealth -------------------------------------------------------
+# Under CDP Runtime.enable, console.* serialization invokes Error.prototype.stack
+# (triggering Error.prepareStackTrace and prototype name getters) and builds deep
+# 2D previews for console.table (1000-6000ms lag). Skip getters during console
+# argument wrapping and skip table previews so CDP sessions are timing- and
+# side-effect-silent while Runtime.evaluate and uncaught pageerrors keep stacks.
+0049-cdp-console-stealth.patch
+
+# --- Widevine CDM bundled directory discovery ----------------------------------
+# When enable_widevine=true on Linux without is_chrome_branded, discover a
+# WidevineCdm directory placed beside the binary before the zygote locks down.
+0050-widevine-bundled-discovery.patch

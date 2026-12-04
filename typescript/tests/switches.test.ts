@@ -96,6 +96,7 @@ describe("switches", () => {
 				"--enable-automation",
 				"--disable-extensions",
 				"--disable-popup-blocking",
+				"--disable-ipc-flooding-protection",
 			]),
 		);
 	});

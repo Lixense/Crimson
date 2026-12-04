@@ -280,16 +280,25 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
 diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
 --- a/content/renderer/renderer_main.cc
 +++ b/content/renderer/renderer_main.cc
-@@ -115,6 +115,38 @@
-   return message_pump;
- }
+@@ -87,6 +87,13 @@
+ #include "content/child/sandboxed_process_thread_type_handler.h"
+ #endif
  
 +#if BUILDFLAG(IS_LINUX)
 +#include "base/camouwolf_config.h"  // CAMOUWOLF
 +#include "base/file_descriptor_store.h"  // CAMOUWOLF
 +#include "base/files/file.h"  // CAMOUWOLF
 +#include "base/numerics/safe_conversions.h"  // CAMOUWOLF
++#endif
 +
+ #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
+ #include "mojo/public/cpp/bindings/lib/test_random_mojo_delays.h"
+ #endif
+@@ -115,6 +122,33 @@
+   return message_pump;
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
 +// CAMOUWOLF: a renderer of a context with its own identity adopts it before
 +// anything reads one. The zygote this process forked from had set ICU's
 +// default locale from the launch's identity, so it is set again here; Blink's
@@ -319,7 +328,7 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
  void LogTimeToStartRunLoop(const base::CommandLine& command_line,
                             base::TimeTicks run_loop_start_time) {
    startup_metric_utils::GetRenderer().RecordRunLoopStart(run_loop_start_time);
-@@ -154,6 +186,11 @@
+@@ -154,6 +188,11 @@
  
    base::CurrentProcess::GetInstance().SetProcessType(
        base::CurrentProcessType::PROCESS_RENDERER);
@@ -414,6 +423,26 @@ diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser
    // Send the CreateSharedWorker message.
    factory_.Bind(std::move(factory));
    factory_->CreateSharedWorker(
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <variant>
+ 
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -119,6 +120,8 @@
+   resource_request->headers.SetHeaderIfMissing(
+       net::HttpRequestHeaders::kAccept, network::kDefaultAcceptHeaderValue);
+ 
++  // CAMOUWOLF: worker script fetches carry their context's identity.
++  base::CamouwolfConfig::ScopedIdentity identity(browser_context);
+   blink::RendererPreferences renderer_preferences;
+   UpdateRendererPreferencesForWorkerHelper(browser_context,
+                                            &renderer_preferences);
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc

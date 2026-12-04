@@ -1,0 +1,140 @@
+/**
+ * Tests for the ML-resistant neuromotor cursor trajectory generator.
+ * Twin of python/tests/test_neuromotor.py.
+ */
+import * as random from "python-random";
+import { describe, expect, it } from "vitest";
+import { neuromotor, neuromotorAll, normalize } from "../src/humanize.js";
+import {
+	fittsDurationMs,
+	generateIdleDrift,
+	generateScrollSteps,
+	generateTrajectory,
+	generateTypingPlan,
+	sampleClickDrift,
+	sampleClickTimings,
+	sampleTargetPoint,
+} from "../src/neuromotor.js";
+
+function seededRng(seed: number): () => number {
+	random.seed(seed);
+	return () => random.random();
+}
+
+describe("neuromotor", () => {
+	it("starts near origin and lands on exact integer target", () => {
+		const steps = generateTrajectory([10, 20], [510, 320], {
+			rng: seededRng(42),
+		});
+		expect(steps.length).toBeGreaterThanOrEqual(15);
+		expect(steps[steps.length - 1].x).toBe(510);
+		expect(steps[steps.length - 1].y).toBe(320);
+		for (const s of steps) {
+			expect(s.dtMs).toBeGreaterThan(0);
+			expect(Number.isInteger(s.x)).toBe(true);
+			expect(Number.isInteger(s.y)).toBe(true);
+		}
+	});
+
+	it("produces a nonlinear path with variable cadence", () => {
+		const steps = generateTrajectory([0, 0], [600, 0], { rng: seededRng(7) });
+		const maxLateral = Math.max(
+			...steps.slice(0, -1).map((s) => Math.abs(s.y)),
+		);
+		expect(maxLateral).toBeGreaterThan(5);
+		const dts = new Set(steps.slice(0, -1).map((s) => s.dtMs));
+		expect(dts.size).toBeGreaterThan(3);
+	});
+
+	it("scales Fitts duration with distance", () => {
+		let shortSum = 0;
+		let longSum = 0;
+		for (let i = 0; i < 20; i++) {
+			shortSum += fittsDurationMs(40, 40, seededRng(i));
+			longSum += fittsDurationMs(800, 40, seededRng(i));
+		}
+		expect(longSum / 20).toBeGreaterThan((shortSum / 20) * 1.5);
+	});
+
+	it("overshoots when overshootProb is 1.0", () => {
+		const steps = generateTrajectory([0, 0], [500, 0], {
+			rng: seededRng(9),
+			overshootProb: 1.0,
+		});
+		expect(Math.max(...steps.map((s) => s.x))).toBeGreaterThan(500);
+		expect(steps[steps.length - 1].x).toBe(500);
+	});
+
+	it("keeps target points inside box and away from exact center", () => {
+		const box = { x: 100, y: 200, width: 80, height: 40 };
+		const rng = seededRng(123);
+		for (let i = 0; i < 50; i++) {
+			const pt = sampleTargetPoint(box, rng);
+			expect(pt.x).toBeGreaterThanOrEqual(100);
+			expect(pt.x).toBeLessThanOrEqual(180);
+			expect(pt.y).toBeGreaterThanOrEqual(200);
+			expect(pt.y).toBeLessThanOrEqual(240);
+			expect(Math.abs(pt.x - 140) <= 0.5 && Math.abs(pt.y - 220) <= 0.5).toBe(
+				false,
+			);
+		}
+	});
+
+	it("keeps click timings and drift in human bounds", () => {
+		const rng = seededRng(99);
+		for (let i = 0; i < 30; i++) {
+			const { settleMs, holdMs } = sampleClickTimings(rng);
+			expect(settleMs).toBeGreaterThanOrEqual(25);
+			expect(settleMs).toBeLessThanOrEqual(180);
+			expect(holdMs).toBeGreaterThanOrEqual(38);
+			expect(holdMs).toBeLessThanOrEqual(190);
+			const { dx, dy } = sampleClickDrift(rng);
+			expect(Math.hypot(dx, dy)).toBeLessThanOrEqual(1.55);
+		}
+		const drift = generateIdleDrift([100, 200], 400, 2.5, seededRng(55));
+		expect(drift.length).toBeGreaterThanOrEqual(4);
+		for (const s of drift) {
+			expect(Math.abs(s.x - 100)).toBeLessThanOrEqual(5);
+			expect(Math.abs(s.y - 200)).toBeLessThanOrEqual(5);
+		}
+	});
+
+	it("handles digraphs, typos, and scroll totals", () => {
+		const plan = generateTypingPlan("Hello World!", 70, 0.5, seededRng(11));
+		expect(plan.some((s) => s.isBackspace)).toBe(true);
+		for (const s of plan) {
+			expect(s.flightMs).toBeGreaterThanOrEqual(28);
+			expect(s.holdMs).toBeGreaterThanOrEqual(35);
+		}
+		const ticks = generateScrollSteps(0, 600, seededRng(21));
+		expect(ticks.length).toBeGreaterThanOrEqual(3);
+		const total = ticks.reduce((acc, t) => acc + t.dy, 0);
+		expect(Math.abs(total - 600)).toBeLessThanOrEqual(0.1);
+		for (const t of ticks) expect(t.dtMs).toBeGreaterThanOrEqual(14);
+	});
+
+	it("normalizes neuromotorAll cleanly and avoids (0, 0) start", async () => {
+		const { engines, seed } = normalize(neuromotorAll({ seed: 42 }));
+		expect(seed).toBe(42);
+		expect(engines.mouse.engine).toBe("myuri");
+		expect(typeof engines.mouse.options.move).toBe("function");
+		expect(typeof engines.keyboard.options.type).toBe("function");
+		expect(typeof engines.scroll.options.wheel).toBe("function");
+
+		const eng = neuromotor();
+		const recorded: any[] = [];
+		const page = {};
+		await eng.options.move?.(page, 420.4, 310.7, {
+			default: async () => {},
+			rng: seededRng(42),
+			play: async (steps: any[]) => {
+				recorded.push(...steps);
+			},
+		} as any);
+		expect(recorded.length).toBeGreaterThan(0);
+		expect(recorded[0][1]).toBeGreaterThan(0);
+		expect(recorded[0][2]).toBeGreaterThan(0);
+		expect(recorded[recorded.length - 1][1]).toBe(420);
+		expect(recorded[recorded.length - 1][2]).toBe(311);
+	});
+});

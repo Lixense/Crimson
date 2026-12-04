@@ -29,11 +29,26 @@ fail=0
 # v8/ and third_party/skia/ are repositories of their own, at the revisions the
 # tag's DEPS pins.
 deps_revision() {
-  curl -sS --retry 6 --retry-max-time 300 "$BASE/DEPS?format=TEXT" | base64 -d \
-    | grep -oP "(?<='$1': ')[0-9a-f]{40}" || { echo "!! DEPS pins no $1" >&2; exit 1; }
+  local deps rev
+  deps=$(curl -fsS --retry 8 --retry-all-errors --retry-max-time 300 "$BASE/DEPS?format=TEXT" | base64 -d) || {
+    echo "!! failed to fetch DEPS for $1" >&2
+    return 1
+  }
+  rev=$(printf '%s' "$deps" | grep -oP "(?<='$1': ')[0-9a-f]{40}" | head -n 1)
+  if [ -z "$rev" ]; then
+    echo "!! DEPS pins no $1" >&2
+    return 1
+  fi
+  printf '%s\n' "$rev"
 }
-grep -q '^v8/' "$FILELIST" && : "${CAMOUWOLF_V8_BASE:=https://chromium.googlesource.com/v8/v8/+/$(deps_revision v8_revision)}"
-grep -q '^third_party/skia/' "$FILELIST" && : "${CAMOUWOLF_SKIA_BASE:=https://skia.googlesource.com/skia/+/$(deps_revision skia_revision)}"
+if grep -q '^v8/' "$FILELIST" && [ -z "${CAMOUWOLF_V8_BASE:-}" ]; then
+  v8_rev=$(deps_revision v8_revision)
+  CAMOUWOLF_V8_BASE="https://chromium.googlesource.com/v8/v8/+/$v8_rev"
+fi
+if grep -q '^third_party/skia/' "$FILELIST" && [ -z "${CAMOUWOLF_SKIA_BASE:-}" ]; then
+  skia_rev=$(deps_revision skia_revision)
+  CAMOUWOLF_SKIA_BASE="https://skia.googlesource.com/skia/+/$skia_rev"
+fi
 source_url() {
   case "$1" in
     v8/*) echo "$CAMOUWOLF_V8_BASE/${1#v8/}" ;;

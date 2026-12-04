@@ -34,13 +34,16 @@ AUTOMATION_SWITCHES = frozenset(
 # Playwright's own default arguments that are left out of the launch
 # (`ignore_default_args`). --enable-automation drives the "controlled by
 # automated test software" infobar and upstream's navigator.webdriver;
-# --disable-extensions would stop `addons` from loading; and
+# --disable-extensions would stop `addons` from loading;
 # --disable-popup-blocking lets a page open a window without a user gesture,
-# which stock Chrome blocks and a page can test.
+# which stock Chrome blocks and a page can test; and
+# --disable-ipc-flooding-protection lets 300 rapid history.replaceState() calls
+# succeed where stock Chrome throttles after 200 (checked by rebrowser).
 IGNORED_DEFAULT_ARGS: Tuple[str, ...] = (
     '--enable-automation',
     '--disable-extensions',
     '--disable-popup-blocking',
+    '--disable-ipc-flooding-protection',
 )
 
 # What Playwright's headless launch tells Blink about the pointer: a mouse
@@ -82,7 +85,9 @@ LAUNCHER_DISABLED_FEATURES: Tuple[str, ...] = (
     'HttpsFirstBalancedModeAutoEnable',
     'SpareRendererForSitePerProcess',
     'BackForwardCache',
-    'OptimizationHints',
+    'Prerender2',
+    'PreloadMediaEngagementData',
+    'BackgroundTracing',
     'OptimizationGuideModelDownloading',
     'OptimizationTargetPrediction',
     'AutofillServerCommunication',

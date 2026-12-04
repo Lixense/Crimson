@@ -104,3 +104,23 @@ def test_scroll_steps_sum_to_total_delta():
     assert len(ticks) >= 3
     assert math.isclose(sum(t.dy for t in ticks), 600.0, abs_tol=0.1)
     assert all(t.dt_ms >= 14.0 for t in ticks)
+
+
+def test_neuromotor_avoids_origin_start_and_snaps_to_integers():
+    class DummyPage:
+        pass
+
+    eng = neuromotor()
+    page = DummyPage()
+    recorded = []
+    rng = random.Random(42).random
+
+    def play(steps):
+        recorded.extend(steps)
+
+    eng['options']['move'](page, 420.4, 310.7, default=None, rng=rng, play=play)
+    assert recorded
+    first_x, first_y = recorded[0][1], recorded[0][2]
+    assert first_x > 0 and first_y > 0
+    assert all(s[1] == round(s[1]) and s[2] == round(s[2]) for s in recorded)
+    assert recorded[-1][1] == 420.0 and recorded[-1][2] == 311.0

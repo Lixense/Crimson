@@ -1050,3 +1050,43 @@ byte for byte.
 `python3 tests/cpu-estimates/check.py` checks the tables: both vendors' hashes
 over all 2^32 inputs against the recorded CPUs, and the host's own vendor bit
 for bit against its native instructions.
+
+### 0049 — CDP console stealth (`v8/src/inspector/`)
+
+`v8/src/inspector/value-mirror.h`, `v8/src/inspector/value-mirror.cc`, and
+`v8/src/inspector/v8-console-message.cc`.
+
+When a CDP client such as Playwright enables `Runtime.enable`, V8's inspector
+serializes every `console.*` argument to the frontend. Detectors probe two
+behaviors that never happen when DevTools is closed:
+
+1. **Error getter / `Error.prepareStackTrace` traps:** `descriptionForError()`
+   reads `stack` (whose builtin getter invokes `Error.prepareStackTrace` and
+   `Error.prototype.toString()` / `name`) and falls through to `object->Get()`
+   for inherited properties, triggering prototype `name` getters in both window
+   and worker contexts (`rebrowser` `runtimeEnableLeak`, `deviceandbrowserinfo`
+   `isAutomatedWithCDP` / `isAutomatedWithCDPInWebWorker`).
+2. **`console.table()` deep preview lag:** `V8ConsoleMessage::wrapArguments()`
+   calls `session->wrapTable()` for `ConsoleAPIType::kTable`, taking 1,000–6,000 ms
+   on 50×10 object arrays where stock Chrome with DevTools closed takes ~1 ms
+   (`pixelscan` `IsDevtoolOpen`).
+
+During `V8ConsoleMessage::wrapArguments()` only (scoped via a thread-local RAII
+guard), `getErrorProperty()` walks own and prototype descriptors reading pure
+data properties without invoking getters or proxies, and `kTable` skips
+`wrapTable()` / object preview generation. Uncaught exceptions
+(`Runtime.exceptionThrown` / `page.on("pageerror")`) and explicit
+`Runtime.evaluate` calls run outside `wrapArguments()` and retain full stack
+traces.
+
+### 0050 — Widevine CDM bundled directory discovery on Linux
+
+`chrome/common/media/cdm_registration.cc`.
+
+With `enable_widevine = true` and `is_chrome_branded = false`, Chromium sets
+`bundle_widevine_cdm = false` so `GetBundledWidevine()` is compiled out on
+Linux even though `chrome::DIR_BUNDLED_WIDEVINE_CDM` (`<binary_dir>/WidevineCdm`)
+is already registered. Enabling `GetBundledWidevine()` under
+`ENABLE_WIDEVINE_CDM_COMPONENT` lets the Linux zygote preload a `WidevineCdm`
+directory placed beside the binary without shipping proprietary binaries in the
+build; when absent, `CreateCdmInfoFromWidevineDirectory()` returns `nullptr`.

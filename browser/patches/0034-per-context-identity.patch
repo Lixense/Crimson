@@ -280,26 +280,16 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
 diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
 --- a/content/renderer/renderer_main.cc
 +++ b/content/renderer/renderer_main.cc
-@@ -9,10 +9,14 @@
- 
- #include "base/allocator/partition_alloc_support.h"
- #include "base/base_switches.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
- #include "base/command_line.h"
- #include "base/debug/debugger.h"
- #include "base/debug/leak_annotations.h"
- #include "base/feature_list.h"
-+#include "base/file_descriptor_store.h"  // CAMOUWOLF
-+#include "base/files/file.h"  // CAMOUWOLF
-+#include "base/numerics/safe_conversions.h"  // CAMOUWOLF
- #include "base/i18n/icubridge/default_icu_locale.h"
- #include "base/i18n/language_tag.h"
- #include "base/i18n/tag_converters.h"
-@@ -115,6 +119,33 @@
+@@ -115,6 +115,38 @@
    return message_pump;
  }
  
 +#if BUILDFLAG(IS_LINUX)
++#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/file_descriptor_store.h"  // CAMOUWOLF
++#include "base/files/file.h"  // CAMOUWOLF
++#include "base/numerics/safe_conversions.h"  // CAMOUWOLF
++
 +// CAMOUWOLF: a renderer of a context with its own identity adopts it before
 +// anything reads one. The zygote this process forked from had set ICU's
 +// default locale from the launch's identity, so it is set again here; Blink's
@@ -329,7 +319,7 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
  void LogTimeToStartRunLoop(const base::CommandLine& command_line,
                             base::TimeTicks run_loop_start_time) {
    startup_metric_utils::GetRenderer().RecordRunLoopStart(run_loop_start_time);
-@@ -154,6 +185,11 @@
+@@ -154,6 +186,11 @@
  
    base::CurrentProcess::GetInstance().SetProcessType(
        base::CurrentProcessType::PROCESS_RENDERER);

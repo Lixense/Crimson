@@ -59,6 +59,7 @@ function client({
 	const answer = ({ method, params }: any) => {
 		if (method === "click") focused = true;
 		if (method === "waitForSelector") return { element: { guid: elementGuid } };
+		if (method === "isEnabled") return { value: true };
 		if (method === "boundingBox") return { value: BOX };
 		if (method === "screenshot") return { binary: "" };
 		if (method !== "evaluateExpression") return {};

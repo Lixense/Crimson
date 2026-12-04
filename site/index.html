@@ -293,12 +293,12 @@
             </div>
           </div>
 
-          <pre class="pool-mini-code"><code><span class="tok-kw">from</span> crimson <span class="tok-kw">import</span> <span class="tok-type">AsyncCrimson</span>, <span class="tok-type">ContextPool</span>
+          <pre class="pool-mini-code"><code><span class="tok-kw">from</span> crimson <span class="tok-kw">import</span> <span class="tok-type">Crimson</span>, <span class="tok-type">ContextPool</span>
 
-<span class="tok-kw">async with</span> <span class="tok-type">AsyncCrimson</span>(humanize=<span class="tok-kw">True</span>) <span class="tok-kw">as</span> browser:
+<span class="tok-kw">with</span> <span class="tok-type">Crimson</span>(humanize=<span class="tok-kw">True</span>) <span class="tok-kw">as</span> browser:
     pool = <span class="tok-type">ContextPool</span>(browser, max_size=<span class="tok-num" id="pool-code-size">25</span>, max_uses=<span class="tok-num">50</span>)
-    <span class="tok-kw">async with</span> pool.<span class="tok-fn">acquire</span>(proxy=user_proxy, geoip=<span class="tok-kw">True</span>) <span class="tok-kw">as</span> ctx:
-        page = <span class="tok-kw">await</span> ctx.<span class="tok-fn">new_page</span>()</code></pre>
+    <span class="tok-kw">with</span> pool.<span class="tok-fn">acquire</span>(proxy=user_proxy, geoip=<span class="tok-kw">True</span>) <span class="tok-kw">as</span> ctx:
+        page = ctx.<span class="tok-fn">new_page</span>()</code></pre>
         </div>
 
         <div class="memory-panel" aria-live="polite">
@@ -529,11 +529,11 @@
               </article>
             </div>
 
-            <!-- Filterable Patch Catalog 0001-0052 -->
+            <!-- Filterable Patch Catalog 0001-0054 -->
             <div class="tech-catalog-section">
               <div class="tech-catalog-head">
                 <div>
-                  <h3>Single-Surface C++ Patch Catalog (<code>0001&ndash;0052</code>)</h3>
+                  <h3>Single-Surface C++ Patch Catalog (<code>0001&ndash;0054</code>)</h3>
                   <p>Every patch targets one Chromium subsystem, applies cleanly forward and reverse against the pinned upstream tag, and runs 20-minute SHA-256 cached warm CI builds every 2 weeks.</p>
                 </div>
 
@@ -601,13 +601,13 @@
 
                 <article class="arch-row" data-category="input">
                   <div class="arch-patch-col">
-                    <span class="patch-tag">0032&ndash;0042 &middot; 0047&ndash;0052</span>
+                    <span class="patch-tag">0032&ndash;0042 &middot; 0047&ndash;0054</span>
                     <span class="layer-tag">Input &middot; Skia &middot; Media</span>
                   </div>
                   <div class="arch-content">
-                    <strong class="arch-row-title">Protocol Input Fidelity, Platform Codecs, CPU Arithmetic &amp; Widevine Discovery</strong>
+                    <strong class="arch-row-title">Protocol Input Fidelity, Platform Codecs, CPU Arithmetic &amp; Headless Geometry</strong>
                     <p>
-                      OS-accurate wheel notch ticks (<code>0038</code>), drag button state (<code>0039</code>), trusted isolated-world form events (<code>0040</code>), closed shadow-root locator reach (<code>0042</code>), CDP synthetic pointer screen-coordinate &amp; headless focus consistency (<code>0052</code>), GPU-matched WebCodecs/HEVC/AAC capabilities (<code>0035</code>), CPU canvas unpremultiply, vendor SIMD tables, and Linux <code>WidevineCdm</code> directory preload (<code>0050</code>).
+                      OS-accurate wheel notch ticks (<code>0038</code>), drag button state (<code>0039</code>), trusted isolated-world form events (<code>0040</code>), closed shadow-root locator reach (<code>0042</code>), protocol pointer pressure &amp; drag screen coordinates (<code>0052</code>), <code>ScreenOrientation</code> coherence (<code>0053</code>), headless display geometry (<code>0054</code>), GPU-matched WebCodecs/HEVC/AAC capabilities (<code>0035</code>), CPU canvas unpremultiply, vendor SIMD tables, and Linux <code>WidevineCdm</code> directory preload (<code>0050</code>).
                     </p>
                   </div>
                 </article>

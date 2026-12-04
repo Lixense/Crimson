@@ -13,7 +13,8 @@ from os import environ
 from os.path import abspath
 from pathlib import Path
 from pprint import pprint
-from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
+from urllib.parse import unquote, urlsplit
 
 import orjson
 from typing_extensions import TypeAlias
@@ -81,6 +82,10 @@ from camoucore.virtdisplay import VirtualDisplay
 from .webgl import chrome_gpus, readout_names, usable_gpu
 
 ListOrString: TypeAlias = Union[Tuple[str, ...], List[str], str]
+ProxyInput: TypeAlias = Union[str, Dict[str, str]]
+ExtensionPathsInput: TypeAlias = Union[str, Path, Sequence[Union[str, Path]]]
+
+_GPU_CONFIG_PREFIXES: Tuple[str, ...] = ('webGl:', 'webGl2:', 'webGpu:')
 
 # The schema of the config the browser reads: every key, with its type.
 PROPERTIES_FILE: Path = LOCAL_DATA / 'data' / 'properties.json'
@@ -780,7 +785,7 @@ BROWSER_KEYS = ('network:ipv4Only', 'allowAddonNewtab', 'instantAnimations', 'sh
 def context_identity(
     from_options: Dict[str, Any],
     *,
-    proxy: Optional[Dict[str, str]] = None,
+    proxy: Optional[ProxyInput] = None,
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
     config: Optional[Dict[str, Any]] = None,
@@ -809,14 +814,14 @@ def context_identity(
             f'NewContext(os={os!r}): the browser launched as {target_os!r}, and its contexts share the '
             'fonts and maths library it launched with. Launch another browser for another OS.'
         )
+    normalized_proxy = normalize_proxy(proxy)
+    _, socks5_credentials = split_socks5_credentials(normalized_proxy)
     config = dict(config or {})
     if not i_know_what_im_doing:
         warn_manual_config(config)
     if timezone_id:
         config['timezone'] = timezone_id
-    if webrtc_ip:
-        config['webrtc:ipv4' if valid_ipv4(webrtc_ip) else 'webrtc:ipv6'] = webrtc_ip
-    if not proxy:
+    if not normalized_proxy:
         for key, value in launch.items():
             if key == 'timezone' or key.startswith(('geolocation:', 'webrtc:')):
                 config.setdefault(key, value)
@@ -829,10 +834,11 @@ def context_identity(
         config,
         os=target_os,
         webgl_config=webgl_config,
-        geoip=bool(proxy),
+        geoip=bool(normalized_proxy),
         geoip_db=None,
-        proxy=proxy,
+        proxy=normalized_proxy,
         block_webrtc=WEBRTC_BLOCK_SWITCH in (from_options.get('args') or []),
+        webrtc_ip=webrtc_ip,
         locale=locale,
         fingerprint=fingerprint,
         screen=None,
@@ -850,6 +856,10 @@ def context_identity(
         host_canvas=None if canvas_noise else (lambda: launch_gpu),
     )
     identity.update({k: launch[k] for k in BROWSER_KEYS if k in launch})
+    if socks5_credentials:
+        merged_creds = dict(launch.get('proxy:socks5Credentials') or {})
+        merged_creds.update(socks5_credentials)
+        identity['proxy:socks5Credentials'] = merged_creds
     # The browser serves navigator.languages from the context's language pref.
     identity.pop('navigator.languages', None)
     if not languages:
@@ -860,7 +870,7 @@ def context_identity(
 def new_context_options(
     context_kwargs: Dict[str, Any],
     identity: Dict[str, Any],
-    proxy: Optional[Dict[str, str]] = None,
+    proxy: Optional[ProxyInput] = None,
     geolocation: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """The new_context() options NewContext passes for a context with
@@ -876,8 +886,10 @@ def new_context_options(
             'page of the new context instead. Cookies alone are.'
         )
     options = dict(context_kwargs)
-    if proxy:
-        options['proxy'] = proxy
+    normalized_proxy = normalize_proxy(proxy)
+    browser_proxy, _ = split_socks5_credentials(normalized_proxy)
+    if browser_proxy:
+        options['proxy'] = browser_proxy
     geolocation = geolocation or geolocation_of(identity)
     if geolocation:
         options['geolocation'] = geolocation
@@ -1092,6 +1104,48 @@ def oses_for_cpu(cpu: Any, os: ListOrString) -> ListOrString:
 
 
 SOCKS5_DEFAULT_PORT = 1080
+
+
+def normalize_proxy(proxy: Optional[ProxyInput]) -> Optional[Dict[str, str]]:
+    """Normalize a proxy URL string or Playwright dict, extracting inline
+    `user:pass@` credentials into `username`/`password` cleanly.
+
+    Supports `socks5://user:pass@host:port`, `socks5h://user:pass@host:port`,
+    `http://user:pass@host:port`, `https://user:pass@host:port`, and Playwright
+    proxy dicts (both with separate credentials and with inline credentials in
+    `server`).
+    """
+    if not proxy:
+        return None
+    if isinstance(proxy, str):
+        result: Dict[str, str] = {'server': proxy.strip()}
+    else:
+        result = dict(proxy)
+    server = str(result.get('server') or '').strip()
+    if not server:
+        return result
+    if server.lower().startswith('socks5h://'):
+        server = 'socks5://' + server[len('socks5h://'):]
+        result['server'] = server
+    if '@' in server:
+        has_scheme = '://' in server
+        parsed = urlsplit(server if has_scheme else f'http://{server}')
+        if parsed.username is not None or parsed.password is not None:
+            scheme = parsed.scheme if has_scheme else ''
+            host = parsed.hostname or ''
+            if ':' in host:
+                try:
+                    host = f'[{ipaddress.ip_address(host.strip("[]")).compressed}]'
+                except ValueError:
+                    if not host.startswith('['):
+                        host = f'[{host}]'
+            port = f':{parsed.port}' if parsed.port is not None else ''
+            result['server'] = f'{scheme}://{host}{port}' if scheme else f'{host}{port}'
+            if parsed.username is not None and not result.get('username'):
+                result['username'] = unquote(parsed.username)
+            if parsed.password is not None and not result.get('password'):
+                result['password'] = unquote(parsed.password)
+    return result
 
 
 def socks5_proxy_key(server: str) -> str:
@@ -1309,6 +1363,8 @@ def draw_identity(
     recorded: Optional[Dict[str, Any]] = None,
     canvas_noise: Optional[bool] = None,
     host_canvas: Optional[Callable[[], Optional[Tuple[str, str]]]] = None,
+    webrtc_ip: Optional[str] = None,
+    native_gpu: Optional[bool] = None,
 ) -> Tuple[Dict[str, Any], Optional[List[str]], str]:
     """A whole identity: the config, its language list, and its OS.
 
@@ -1328,10 +1384,12 @@ def draw_identity(
 
     # ---- place: geoip, locale ---------------------------------------------
     locale_config: Dict[str, Any] = {}
+    resolved_ip: Optional[str] = None
     if geoip:
         geoip_allowed()  # Assert that geoip is allowed
         if geoip is True:
             geoip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
+        resolved_ip = geoip
         geo_config = get_geolocation(geoip, geoip_db=geoip_db).as_config()
         for key, value in geo_config.items():
             if key.startswith('locale:'):
@@ -1351,7 +1409,7 @@ def draw_identity(
         ):
             config['network:ipv4Only'] = True
         # Behind a proxy, WebRTC sees the network of a machine at the exit
-        # (patch 0031): its one adapter has the exit's address.
+        # (patch 0031): its one adapter has the exit's address (zero extra call).
         if proxy and not block_webrtc:
             config.setdefault('webrtc:ipv4' if valid_ipv4(geoip) else 'webrtc:ipv6', geoip)
     elif (
@@ -1362,6 +1420,16 @@ def draw_identity(
     ):
         # This is a very bad idea; the warning cannot be silenced.
         LeakWarning.warn(WARNINGS_DATA['proxy_without_geoip'])
+
+    if webrtc_ip is not None:
+        if str(webrtc_ip).lower() == 'auto':
+            if not block_webrtc and not is_domain_set(config, 'webrtc:'):
+                auto_ip = resolved_ip
+                if auto_ip is None:
+                    auto_ip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
+                config.setdefault('webrtc:ipv4' if valid_ipv4(auto_ip) else 'webrtc:ipv6', auto_ip)
+        else:
+            config['webrtc:ipv4' if valid_ipv4(webrtc_ip) else 'webrtc:ipv6'] = webrtc_ip
 
     if locale:
         locale_config = {}
@@ -1510,6 +1578,17 @@ def draw_identity(
         clamp_window_position(config)
         snap_window_to_device_pixels(config)
 
+    # ---- native GPU passthrough -------------------------------------------
+    if native_gpu:
+        if target_os != OS_NAME and not i_know_what_im_doing:
+            raise ValueError(
+                f'native_gpu=True requires matching host OS ({OS_NAMES[OS_NAME]!r}), got {OS_NAMES[target_os]!r}'
+            )
+        # Omitting webGl:*, webGl2:*, and webGpu:* lets patches 0007/0008
+        # expose the native hardware adapter directly.
+        for key in [k for k in config if k.startswith(_GPU_CONFIG_PREFIXES) and k not in _caller_keys]:
+            del config[key]
+
     # ---- coherence ---------------------------------------------------------
     kept = _caller_keys
     if launch is not None:
@@ -1555,6 +1634,7 @@ def launch_options(
     humanize: HumanizeSetting = None,
     locale: Optional[Union[str, List[str]]] = None,
     addons: Optional[List[str]] = None,
+    extension_paths: Optional[ExtensionPathsInput] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     exclude_addons: Optional[List[DefaultAddons]] = None,
@@ -1571,7 +1651,10 @@ def launch_options(
     browser: Optional[str] = None,
     chromium_prefs: Optional[Dict[str, Any]] = None,
     firefox_user_prefs: Optional[Dict[str, Any]] = None,
-    proxy: Optional[Dict[str, str]] = None,
+    proxy: Optional[ProxyInput] = None,
+    webrtc_ip: Optional[str] = None,
+    native_gpu: Optional[bool] = None,
+    license_key: Optional[str] = None,
     enable_cache: Optional[bool] = None,
     args: Optional[List[str]] = None,
     env: Optional[Dict[str, Union[str, float, bool]]] = None,
@@ -1760,20 +1843,40 @@ def launch_options(
     # values in, as if the caller had set them.
     config = dict(config or {})
     addons = list(addons or [])
+    if extension_paths is not None:
+        extra_paths = [extension_paths] if isinstance(extension_paths, (str, Path)) else list(extension_paths)
+        seen_addons = {abspath(str(p)) for p in addons}
+        for ext_path in extra_paths:
+            ext_str = str(ext_path)
+            resolved_ext = abspath(ext_str)
+            if resolved_ext not in seen_addons:
+                seen_addons.add(resolved_ext)
+                addons.append(ext_str)
     args = list(args or [])
-    browser_proxy, socks5_credentials = split_socks5_credentials(proxy)
+    normalized_proxy = normalize_proxy(proxy)
+    browser_proxy, socks5_credentials = split_socks5_credentials(normalized_proxy)
     read_certificate_paths(config)
 
     if headless is None:
         headless = False
     if i_know_what_im_doing is None:
         i_know_what_im_doing = False
+    if native_gpu:
+        if webgl_config or block_webgl:
+            raise ValueError('native_gpu=True cannot be combined with webgl_config or block_webgl')
+        if OS_NAME != 'win' and not i_know_what_im_doing:
+            raise ValueError(
+                'native_gpu=True is only supported on native Windows hosts. '
+                'Pass i_know_what_im_doing=True to force native GPU passthrough on this host.'
+            )
     normalize_humanize(humanize)
 
     # Keep per-launch overrides isolated from the process environment and from
     # mappings supplied by callers. In particular, DISPLAY must not outlive the
     # virtual display that owns it.
     env = dict(environ) if env is None else dict(env)
+    if license_key:
+        env['CRIMSON_LICENSE_KEY'] = license_key
     ensure_browser_profile_dir(env)
 
     # ---- the binary --------------------------------------------------------
@@ -1851,8 +1954,10 @@ def launch_options(
         webgl_config=webgl_config,
         geoip=geoip,
         geoip_db=geoip_db,
-        proxy=proxy,
+        proxy=normalized_proxy,
         block_webrtc=block_webrtc,
+        webrtc_ip=webrtc_ip,
+        native_gpu=native_gpu,
         locale=locale,
         fingerprint=fingerprint,
         screen=screen,
@@ -1870,8 +1975,8 @@ def launch_options(
         recorded=preset.config if preset else None,
         canvas_noise=canvas_noise,
         # A display the launcher owns is sized to the identity, so it cannot
-        # render the probe before the draw.
-        host_canvas=None if canvas_noise is not None or owned_display else (
+        # render the probe before the draw. Native GPU passthrough needs no probe.
+        host_canvas=None if canvas_noise is not None or owned_display or native_gpu else (
             lambda: host_gpu(browser_binary, headless is True, env, args)
         ),
     )

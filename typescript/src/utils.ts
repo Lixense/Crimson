@@ -97,10 +97,14 @@ import { LeakWarning, loadWarnings, warn } from "./warnings.js";
 import { chromeGpus, readoutNames, usableGpu } from "./webgl.js";
 
 type ListOrString = string | readonly string[];
+export type ProxyInput = string | ProxyConfig;
+export type ExtensionPathsInput = string | readonly string[];
 type Config = Record<string, any>;
 export type TargetOS = clienthints.OsKey;
 export type OsName = "windows" | "macos" | "linux";
 export type EnvVars = Record<string, string | number | boolean | undefined>;
+
+const GPU_CONFIG_PREFIXES = ["webGl:", "webGl2:", "webGpu:"] as const;
 
 /** System colours of each OS's default theme, by OS name. */
 export const SYSTEM_COLORS: Readonly<Record<string, Record<string, number>>> =
@@ -1146,17 +1150,22 @@ export function launchFullVersion(fromOptions: Config): string {
 
 /** What NewContext draws a context's identity from. */
 export interface ContextIdentityOptions {
-	proxy?: ProxyConfig | null;
+	proxy?: ProxyInput | null;
 	os?: string | null;
 	fingerprint?: Record<string, any> | null;
 	config?: Config | null;
 	webgl_config?: [string, string] | null;
+	webglConfig?: [string, string] | null;
 	webrtc_ip?: string | null;
+	webrtcIp?: string | null;
 	fonts?: string[] | null;
 	custom_fonts_only?: boolean | null;
+	customFontsOnly?: boolean | null;
 	locale?: string | string[] | null;
 	timezoneId?: string | null;
+	timezone_id?: string | null;
 	i_know_what_im_doing?: boolean | null;
+	iKnowWhatImDoing?: boolean | null;
 }
 
 /**
@@ -1187,12 +1196,17 @@ export async function contextIdentity(
 		fingerprint,
 		config: callerConfig,
 		webgl_config,
+		webglConfig,
 		webrtc_ip,
+		webrtcIp,
 		fonts,
 		custom_fonts_only,
+		customFontsOnly,
 		locale,
 		timezoneId,
+		timezone_id,
 		i_know_what_im_doing,
+		iKnowWhatImDoing,
 	}: ContextIdentityOptions = {},
 ): Promise<{ identity: Config; languages: string[] }> {
 	const launch = launchConfig(fromOptions);
@@ -1208,14 +1222,18 @@ export async function contextIdentity(
 				"fonts and maths library it launched with. Launch another browser for another OS.",
 		);
 	}
+	const resolvedWebglConfig = webgl_config ?? webglConfig;
+	const resolvedWebrtcIp = webrtc_ip ?? webrtcIp;
+	const resolvedCustomFontsOnly = custom_fonts_only ?? customFontsOnly;
+	const resolvedTimezoneId = timezoneId ?? timezone_id;
+	const resolvedIKnow = i_know_what_im_doing ?? iKnowWhatImDoing;
+	const normalizedProxy = normalizeProxy(proxy);
+	const [, socks5Credentials] = splitSocks5Credentials(normalizedProxy);
 	const config: Config = { ...(callerConfig ?? {}) };
-	if (!i_know_what_im_doing) warnManualConfig(config);
-	if (timezoneId) config.timezone = timezoneId;
-	if (webrtc_ip) {
-		config[validIPv4(webrtc_ip) ? "webrtc:ipv4" : "webrtc:ipv6"] = webrtc_ip;
-	}
+	if (!resolvedIKnow) warnManualConfig(config);
+	if (resolvedTimezoneId) config.timezone = resolvedTimezoneId;
 	let contextLocale = locale;
-	if (!proxy) {
+	if (!normalizedProxy) {
 		for (const [key, value] of Object.entries(launch)) {
 			if (
 				key === "timezone" ||
@@ -1236,19 +1254,20 @@ export async function contextIdentity(
 	];
 	const { languages } = await drawIdentity(config, {
 		os: targetOs,
-		webgl_config,
-		geoip: Boolean(proxy),
-		proxy,
+		webgl_config: resolvedWebglConfig,
+		geoip: Boolean(normalizedProxy),
+		proxy: normalizedProxy,
 		block_webrtc: (fromOptions.args ?? []).includes(WEBRTC_BLOCK_SWITCH),
+		webrtc_ip: resolvedWebrtcIp,
 		locale: contextLocale,
 		fingerprint,
 		screen: null,
 		fonts,
-		custom_fonts_only,
+		custom_fonts_only: resolvedCustomFontsOnly,
 		fullVersion: launchFullVersion(fromOptions),
 		// The launch's OS already passed the policy.
 		allow_os_mismatch: true,
-		i_know_what_im_doing: Boolean(i_know_what_im_doing),
+		i_know_what_im_doing: Boolean(resolvedIKnow),
 		browserBinary: fromOptions.executablePath,
 		launch,
 		canvas_noise: canvasNoise,
@@ -1256,6 +1275,12 @@ export async function contextIdentity(
 	});
 	for (const key of BROWSER_KEYS) {
 		if (key in launch) config[key] = launch[key];
+	}
+	if (socks5Credentials) {
+		config["proxy:socks5Credentials"] = {
+			...(launch["proxy:socks5Credentials"] ?? {}),
+			...socks5Credentials,
+		};
 	}
 	// The browser serves navigator.languages from the context's language pref.
 	delete config["navigator.languages"];
@@ -1274,7 +1299,7 @@ export async function contextIdentity(
 export function newContextOptions(
 	contextOptions: Config,
 	identity: Config,
-	proxy?: ProxyConfig | null,
+	proxy?: ProxyInput | null,
 	geolocation?: GeolocationOption | null,
 ): Config {
 	let storageState = contextOptions.storageState;
@@ -1290,7 +1315,8 @@ export function newContextOptions(
 		);
 	}
 	const options: Config = { ...contextOptions };
-	if (proxy) options.proxy = proxy;
+	const [browserProxy] = splitSocks5Credentials(normalizeProxy(proxy));
+	if (browserProxy) options.proxy = browserProxy;
 	const place = geolocation ?? geolocationOf(identity);
 	if (place) {
 		options.geolocation = place;
@@ -1603,6 +1629,41 @@ export function osesForCpu(cpu: unknown, os: ListOrString): ListOrString {
 }
 
 export const SOCKS5_DEFAULT_PORT = 1080;
+
+/**
+ * Normalize a proxy URL string or Playwright ProxyConfig dict, extracting
+ * inline `user:pass@` credentials into `username` / `password` cleanly.
+ */
+export function normalizeProxy(
+	proxy: ProxyInput | null | undefined,
+): ProxyConfig | null {
+	if (!proxy) return null;
+	const result: ProxyConfig =
+		typeof proxy === "string" ? { server: proxy.trim() } : { ...proxy };
+	let server = String(result.server ?? "").trim();
+	if (!server) return result;
+	if (server.toLowerCase().startsWith("socks5h://")) {
+		server = `socks5://${server.slice("socks5h://".length)}`;
+		result.server = server;
+	}
+	if (server.includes("@")) {
+		const hasScheme = server.includes("://");
+		const parsed = new URL(hasScheme ? server : `http://${server}`);
+		if (parsed.username !== "" || parsed.password !== "") {
+			const scheme = hasScheme ? parsed.protocol.slice(0, -1) : "";
+			const host = parsed.hostname;
+			const port = parsed.port ? `:${parsed.port}` : "";
+			result.server = scheme ? `${scheme}://${host}${port}` : `${host}${port}`;
+			if (parsed.username !== "" && !result.username) {
+				result.username = decodeURIComponent(parsed.username);
+			}
+			if (parsed.password !== "" && !result.password) {
+				result.password = decodeURIComponent(parsed.password);
+			}
+		}
+	}
+	return result;
+}
 
 /**
  * The "host:port" the browser looks a SOCKS5 proxy's credentials up by: the
@@ -1929,6 +1990,10 @@ export interface LaunchOptions {
 	locale?: string | string[];
 	/** Unpacked Chrome extensions (directories holding a manifest.json). */
 	addons?: string[];
+	/** Unpacked Chrome extension directories to load alongside `addons`. */
+	extension_paths?: ExtensionPathsInput;
+	/** CamelCase alias of `extension_paths`. */
+	extensionPaths?: ExtensionPathsInput;
 	/** Font families to report installed, in addition to the identity's own. */
 	fonts?: string[];
 	/** Report only `fonts` installed, without the identity's own. */
@@ -1971,11 +2036,25 @@ export interface LaunchOptions {
 	chromium_prefs?: Record<string, any>;
 	/** Camoufox's option; throws NotImplementedError. */
 	firefox_user_prefs?: Record<string, any>;
-	/** Proxy to use for the browser. A socks5:// proxy may carry a username
-	 * and password: the browser answers the proxy's RFC 1929 challenge with
-	 * them. They travel in the config's environment variables, never on the
-	 * command line. */
-	proxy?: ProxyConfig;
+	/** Proxy to use for the browser. Accepts a Playwright proxy object or a URL
+	 * string (`socks5://user:pass@host:port`, `http://user:pass@host:port`).
+	 * A socks5:// proxy may carry a username and password: the browser answers
+	 * the proxy's RFC 1929 challenge with them. They travel in the config's
+	 * environment variables, never on the command line. */
+	proxy?: ProxyInput;
+	/** Explicit WebRTC IP address, or `"auto"` to inject the resolved exit IP
+	 * (reusing `geoip`'s resolved IP with zero extra network call). */
+	webrtc_ip?: string;
+	/** CamelCase alias of `webrtc_ip`. */
+	webrtcIp?: string;
+	/** Pass through native Windows GPU hardware (omits webGl:* / webGpu:*). */
+	native_gpu?: boolean;
+	/** CamelCase alias of `native_gpu`. */
+	nativeGpu?: boolean;
+	/** License key forwarded to the browser via `CRIMSON_LICENSE_KEY`. */
+	license_key?: string;
+	/** CamelCase alias of `license_key`. */
+	licenseKey?: string;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;
 	/** Arguments to pass to the browser. */
@@ -2052,6 +2131,8 @@ export interface DrawIdentityOptions {
 	/** Farble the canvas; null decides by whether the canvas is the host's. */
 	canvas_noise?: boolean | null;
 	hostCanvas?: HostCanvas | null;
+	webrtc_ip?: string | null;
+	native_gpu?: boolean | null;
 }
 
 /** Reads the (vendor, renderer) this host's canvas renders on. */
@@ -2095,6 +2176,8 @@ export async function drawIdentity(
 		recorded,
 		canvas_noise,
 		hostCanvas,
+		webrtc_ip,
+		native_gpu,
 	}: DrawIdentityOptions,
 ): Promise<{ languages: string[] | null; targetOs: clienthints.OsKey }> {
 	const callerKeys = new Set(Object.keys(config));
@@ -2103,6 +2186,7 @@ export async function drawIdentity(
 
 	// ---- place: geoip, locale ---------------------------------------------
 	let localeConfig: Config = {};
+	let resolvedIp: string | null = null;
 	if (pyTruthy(geoip)) {
 		utilsDeps.geoipAllowed(); // Assert that geoip is allowed
 		let ip = geoip as string | true;
@@ -2111,6 +2195,7 @@ export async function drawIdentity(
 				proxy ? ProxyHelper.asString(proxy) : undefined,
 			);
 		}
+		resolvedIp = ip;
 		const geoConfig = (await utilsDeps.getGeolocation(ip, geoip_db)).asConfig();
 		for (const [key, value] of Object.entries(geoConfig)) {
 			if (key.startsWith("locale:")) localeConfig[key] = value;
@@ -2128,7 +2213,7 @@ export async function drawIdentity(
 		)
 			config["network:ipv4Only"] = true;
 		// Behind a proxy, WebRTC sees the network of a machine at the exit
-		// (patch 0031): its one adapter has the exit's address.
+		// (patch 0031): its one adapter has the exit's address (zero extra call).
 		if (pyTruthy(proxy) && !block_webrtc)
 			setDefault(config, validIPv4(ip) ? "webrtc:ipv4" : "webrtc:ipv6", ip);
 	} else if (
@@ -2139,6 +2224,25 @@ export async function drawIdentity(
 	) {
 		// This is a very bad idea; the warning cannot be silenced.
 		LeakWarning.warn(loadWarnings().proxy_without_geoip);
+	}
+
+	if (webrtc_ip !== undefined && webrtc_ip !== null) {
+		if (String(webrtc_ip).toLowerCase() === "auto") {
+			if (!block_webrtc && !isDomainSet(config, "webrtc:")) {
+				const autoIp =
+					resolvedIp ??
+					(await utilsDeps.publicIp(
+						proxy ? ProxyHelper.asString(proxy) : undefined,
+					));
+				setDefault(
+					config,
+					validIPv4(autoIp) ? "webrtc:ipv4" : "webrtc:ipv6",
+					autoIp,
+				);
+			}
+		} else {
+			config[validIPv4(webrtc_ip) ? "webrtc:ipv4" : "webrtc:ipv6"] = webrtc_ip;
+		}
 	}
 
 	if (pyTruthy(locale)) {
@@ -2349,6 +2453,26 @@ export async function drawIdentity(
 		snapWindowToDevicePixels(config);
 	}
 
+	// ---- native GPU passthrough -------------------------------------------
+	if (native_gpu) {
+		const hostOs = utilsDeps.osName();
+		if (targetOs !== hostOs && !i_know_what_im_doing) {
+			throw new ValueError(
+				`native_gpu=True requires matching host OS ('${OS_NAMES[hostOs]}'), got '${OS_NAMES[targetOs]}'`,
+			);
+		}
+		// Omitting webGl:*, webGl2:*, and webGpu:* lets patches 0007/0008
+		// expose the native hardware adapter directly.
+		for (const key of Object.keys(config)) {
+			if (
+				!callerKeys.has(key) &&
+				GPU_CONFIG_PREFIXES.some((prefix) => key.startsWith(prefix))
+			) {
+				delete config[key];
+			}
+		}
+	}
+
 	// ---- coherence ---------------------------------------------------------
 	const kept = new Set(callerKeys);
 	if (launch) {
@@ -2388,55 +2512,115 @@ export async function drawIdentity(
 	return { languages, targetOs };
 }
 
+/** CamelCase -> snake_case aliases accepted across JS/TS launch helpers. */
+const CAMEL_TO_SNAKE_LAUNCH_KEYS: Readonly<Record<string, string>> = {
+	blockImages: "block_images",
+	blockWebrtc: "block_webrtc",
+	blockWebgl: "block_webgl",
+	disableCoop: "disable_coop",
+	instantAnimations: "instant_animations",
+	showCursor: "show_cursor",
+	webglConfig: "webgl_config",
+	geoipDb: "geoip_db",
+	extensionPaths: "extension_paths",
+	customFontsOnly: "custom_fonts_only",
+	excludeAddons: "exclude_addons",
+	fingerprintPreset: "fingerprint_preset",
+	chromeVersion: "chrome_version",
+	ffVersion: "ff_version",
+	mainWorldEval: "main_world_eval",
+	allowAddonNewTab: "allow_addon_new_tab",
+	executablePath: "executable_path",
+	chromiumPrefs: "chromium_prefs",
+	firefoxUserPrefs: "firefox_user_prefs",
+	webrtcIp: "webrtc_ip",
+	nativeGpu: "native_gpu",
+	licenseKey: "license_key",
+	enableCache: "enable_cache",
+	iKnowWhatImDoing: "i_know_what_im_doing",
+	virtualDisplay: "virtual_display",
+	virtualDisplaySize: "virtual_display_size",
+	pinCpuCores: "pin_cpu_cores",
+	canvasNoise: "canvas_noise",
+	allowOsMismatch: "allow_os_mismatch",
+};
+
+/**
+ * Normalize camelCase aliases in a launch-options bag into canonical
+ * snake_case fields without mutating the caller's object.
+ */
+export function normalizeLaunchOptionsInput(
+	raw: LaunchOptions = {},
+): LaunchOptions {
+	const out: Record<string, any> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		const mapped = CAMEL_TO_SNAKE_LAUNCH_KEYS[key];
+		if (mapped) {
+			if (!(mapped in raw) && !(mapped in out)) out[mapped] = value;
+		} else {
+			out[key] = value;
+		}
+	}
+	return out;
+}
+
 /**
  * Builds the Playwright launch options for a Camouwolf browser. Accepts all
- * Playwright Chromium launch options, along with those of LaunchOptions.
+ * Playwright Chromium launch options, along with those of LaunchOptions (in
+ * snake_case or camelCase).
  */
-export async function launchOptions({
-	config,
-	os,
-	block_images,
-	block_webrtc,
-	block_webgl,
-	disable_coop,
-	instant_animations,
-	show_cursor,
-	webgl_config,
-	cpu,
-	geoip,
-	geoip_db,
-	humanize,
-	locale,
-	addons,
-	fonts,
-	custom_fonts_only,
-	exclude_addons,
-	screen,
-	window,
-	fingerprint,
-	fingerprint_preset,
-	chrome_version,
-	ff_version,
-	headless,
-	main_world_eval: _main_world_eval,
-	allow_addon_new_tab,
-	executable_path,
-	browser,
-	chromium_prefs,
-	firefox_user_prefs,
-	proxy,
-	enable_cache,
-	args,
-	env,
-	i_know_what_im_doing,
-	debug,
-	virtual_display,
-	virtual_display_size,
-	pin_cpu_cores,
-	canvas_noise,
-	allow_os_mismatch,
-	...passthrough
-}: LaunchOptions = {}): Promise<Record<string, any>> {
+export async function launchOptions(
+	rawOptions: LaunchOptions = {},
+): Promise<Record<string, any>> {
+	let {
+		config,
+		os,
+		block_images,
+		block_webrtc,
+		block_webgl,
+		disable_coop,
+		instant_animations,
+		show_cursor,
+		webgl_config,
+		cpu,
+		geoip,
+		geoip_db,
+		humanize,
+		locale,
+		addons,
+		extension_paths,
+		fonts,
+		custom_fonts_only,
+		exclude_addons,
+		screen,
+		window,
+		fingerprint,
+		fingerprint_preset,
+		chrome_version,
+		ff_version,
+		headless,
+		main_world_eval: _main_world_eval,
+		allow_addon_new_tab,
+		executable_path,
+		browser,
+		chromium_prefs,
+		firefox_user_prefs,
+		proxy,
+		webrtc_ip,
+		native_gpu,
+		license_key,
+		enable_cache,
+		args,
+		env,
+		i_know_what_im_doing,
+		debug,
+		virtual_display,
+		virtual_display_size,
+		pin_cpu_cores,
+		canvas_noise,
+		allow_os_mismatch,
+		...passthrough
+	} = normalizeLaunchOptionsInput(rawOptions);
 	// ---- options with no Chromium equivalent ------------------------------
 	if (pyTruthy(firefox_user_prefs)) {
 		throw new NotImplementedError(
@@ -2467,12 +2651,42 @@ export async function launchOptions({
 	// values in, as if the caller had set them.
 	config = { ...config };
 	addons = [...(addons ?? [])];
+	if (extension_paths !== undefined && extension_paths !== null) {
+		const extraPaths =
+			typeof extension_paths === "string"
+				? [extension_paths]
+				: [...extension_paths];
+		const seenAddons = new Set(addons.map((p) => path.resolve(p)));
+		for (const ext of extraPaths) {
+			const extStr = String(ext);
+			const resolved = path.resolve(extStr);
+			if (!seenAddons.has(resolved)) {
+				seenAddons.add(resolved);
+				addons.push(extStr);
+			}
+		}
+	}
 	args = [...(args ?? [])];
-	const [browserProxy, socks5Credentials] = splitSocks5Credentials(proxy);
+	const normalizedProxy = normalizeProxy(proxy);
+	const [browserProxy, socks5Credentials] =
+		splitSocks5Credentials(normalizedProxy);
 	readCertificatePaths(config);
 
 	headless ??= false;
 	i_know_what_im_doing ??= false;
+	if (native_gpu) {
+		if (pyTruthy(webgl_config) || block_webgl) {
+			throw new ValueError(
+				"native_gpu=True cannot be combined with webgl_config or block_webgl",
+			);
+		}
+		if (utilsDeps.osName() !== "win" && !i_know_what_im_doing) {
+			throw new ValueError(
+				"native_gpu=True is only supported on native Windows hosts. " +
+					"Pass i_know_what_im_doing=True to force native GPU passthrough on this host.",
+			);
+		}
+	}
 	normalize(humanize);
 
 	// Keep per-launch overrides isolated from the process environment and from
@@ -2480,6 +2694,7 @@ export async function launchOptions({
 	// virtual display that owns it.
 	const environ = utilsDeps.environ();
 	env = env == null ? ({ ...environ } as EnvVars) : { ...env };
+	if (license_key) env.CRIMSON_LICENSE_KEY = license_key;
 	utilsDeps.ensureBrowserProfileDir(env);
 
 	// ---- the binary --------------------------------------------------------
@@ -2597,8 +2812,10 @@ export async function launchOptions({
 		webgl_config,
 		geoip,
 		geoip_db,
-		proxy,
+		proxy: normalizedProxy,
 		block_webrtc,
+		webrtc_ip,
+		native_gpu,
 		locale,
 		fingerprint,
 		screen: screen ? toScreen(screen) : null,
@@ -2616,9 +2833,11 @@ export async function launchOptions({
 		recorded: preset?.config,
 		canvas_noise,
 		// A display the launcher owns is sized to the identity, so it cannot
-		// render the probe before the draw.
+		// render the probe before the draw. Native GPU passthrough needs no probe.
 		hostCanvas:
-			(canvas_noise !== undefined && canvas_noise !== null) || ownedDisplay
+			(canvas_noise !== undefined && canvas_noise !== null) ||
+			ownedDisplay ||
+			native_gpu
 				? null
 				: () => utilsDeps.hostGpu(browserBinary, headless === true, env, args),
 	});
@@ -2777,4 +2996,15 @@ export async function launchOptions({
 		...(pyTruthy(browserProxy) ? { proxy: browserProxy } : {}),
 		...passthrough,
 	};
+}
+
+/**
+ * Composable helper that builds Playwright-ready launch options (executablePath,
+ * args, env with CAMOU_CONFIG_n, headless, ignoreDefaultArgs, proxy) for plugging
+ * Crimson / Camouwolf into any custom Playwright setup.
+ */
+export async function buildLaunchOptions(
+	options: LaunchOptions = {},
+): Promise<Record<string, any>> {
+	return launchOptions(options);
 }

@@ -48,14 +48,20 @@ import {
 	pageFunction,
 	patchFrameFill,
 } from "./driver_defaults.js";
+import { OS_NAMES } from "./fingerprints.js";
 import {
+	asEngine,
 	CHANNELS,
 	type Channel,
 	type Engine,
+	type HumanConfig,
 	type HumanizeSetting,
+	type NormalizedHumanConfig,
 	normalize,
+	setHumanConfigReader,
+	validateHumanConfig,
 } from "./humanize.js";
-import type { OsName } from "./utils.js";
+import { launchOptionsOf, launchOs, type OsName, utilsDeps } from "./utils.js";
 import { LeakWarning, loadWarnings } from "./warnings.js";
 
 /**
@@ -68,13 +74,16 @@ import { LeakWarning, loadWarnings } from "./warnings.js";
  * Mouse.dblclick calls Mouse.click), so those calls must reach Playwright too.
  *
  * `timeout`: the action's, for the host's page reads.
+ * `humanConfig`: per-call override active for the current humanized action.
  */
 interface Scope {
 	inPart: boolean;
 	inPlaywright: boolean;
 	timeout?: number;
+	humanConfig?: NormalizedHumanConfig;
 }
 const scope = new AsyncLocalStorage<Scope>();
+setHumanConfigReader(() => scope.getStore()?.humanConfig);
 const within = <R>(change: Partial<Scope>, fn: () => R): R =>
 	scope.run(
 		{ inPart: false, inPlaywright: false, ...scope.getStore(), ...change },
@@ -101,6 +110,7 @@ type Flow = (
 	locator: any,
 	original: Original,
 	args: any[],
+	humanCfg?: NormalizedHumanConfig,
 ) => Promise<any> | null;
 
 /** The clock myuri's waits are on. */
@@ -182,8 +192,9 @@ class Setup {
 		readonly engines: Record<Channel, Engine>,
 		seed: number,
 		readonly os: OsName,
+		rng?: () => number,
 	) {
-		this.rng = makeRng(seed);
+		this.rng = rng ?? makeRng(seed);
 	}
 
 	/** Whether myuri drives the channel for the call being made. */
@@ -194,6 +205,41 @@ class Setup {
 			!current?.inPart &&
 			!current?.inPlaywright
 		);
+	}
+
+	/** Return a per-call [Setup, Actions] when `humanCfg` overrides channels,
+	 * seed, or myuri's wpm; otherwise reuse the page's existing setup & actions. */
+	override(
+		page: any,
+		baseActions: Actions<any>,
+		humanCfg?: NormalizedHumanConfig,
+	): [Setup, Actions<any>] {
+		if (!humanCfg) return [this, baseActions];
+		const hasChannel = CHANNELS.some((ch) => humanCfg[ch] !== undefined);
+		const hasSeed = humanCfg.seed !== undefined;
+		const hasMyuriWpm =
+			humanCfg.wpm !== undefined &&
+			this.engines.keyboard.engine === "myuri" &&
+			this.engines.keyboard.options.type === undefined;
+		if (!(hasChannel || hasSeed || hasMyuriWpm)) return [this, baseActions];
+
+		const engines = Object.fromEntries(
+			CHANNELS.map((ch) => [
+				ch,
+				humanCfg[ch] !== undefined
+					? asEngine(ch, humanCfg[ch])
+					: { ...this.engines[ch], options: { ...this.engines[ch].options } },
+			]),
+		) as Record<Channel, Engine>;
+		if (hasMyuriWpm && engines.keyboard.engine === "myuri") {
+			engines.keyboard = {
+				engine: "myuri",
+				options: { ...engines.keyboard.options, wpm: humanCfg.wpm },
+			};
+		}
+		const rng = hasSeed ? makeRng(humanCfg.seed as number) : this.rng;
+		const scoped = new Setup(engines, 0, this.os, rng);
+		return [scoped, scoped.actions(page)];
 	}
 
 	actions(page: any): Actions<any> {
@@ -223,8 +269,109 @@ class Setup {
 
 // ---- flows -----------------------------------------------------------------
 
-const timed = <R>(timeout: number | undefined, fn: () => Promise<R>) =>
-	within({ timeout }, fn);
+const timed = <R>(
+	timeout: number | undefined,
+	fn: () => Promise<R>,
+	humanConfig?: NormalizedHumanConfig,
+) =>
+	within(
+		humanConfig !== undefined ? { timeout, humanConfig } : { timeout },
+		fn,
+	);
+
+function extractHumanConfig(options: Options | undefined): {
+	humanConfig: HumanConfig;
+	cleanOptions: Options;
+} {
+	if (!options || typeof options !== "object") {
+		return { humanConfig: undefined, cleanOptions: options ?? {} };
+	}
+	if (!("humanConfig" in options) && !("human_config" in options)) {
+		return { humanConfig: undefined, cleanOptions: options };
+	}
+	const { humanConfig, human_config, ...rest } = options;
+	return {
+		humanConfig: (humanConfig ?? human_config) as HumanConfig,
+		cleanOptions: rest,
+	};
+}
+
+function boxesStable(
+	a: { x: number; y: number; width: number; height: number },
+	b: { x: number; y: number; width: number; height: number },
+): boolean {
+	return (
+		Math.abs(a.x - b.x) <= 0.5 &&
+		Math.abs(a.y - b.y) <= 0.5 &&
+		Math.abs(a.width - b.width) <= 0.5 &&
+		Math.abs(a.height - b.height) <= 0.5
+	);
+}
+
+/**
+ * Auto-wait for `locator` to be visible, enabled (when required), and
+ * layout-stable before humanized pointer/type/scroll actions.
+ *
+ * Skipped when `force: true` or `humanConfig: { actionability: false }`.
+ */
+async function waitForActionable(
+	locator: any,
+	name: string,
+	options: Options,
+	timeout: number | undefined,
+	requireEnabled: boolean,
+	humanCfg?: NormalizedHumanConfig,
+): Promise<void> {
+	if (options.force || humanCfg?.actionability === false) return;
+	if (typeof locator.waitFor !== "function") return;
+
+	const effectiveTimeout = timeout ?? timeoutOf(locator, options);
+	const deadline =
+		effectiveTimeout && effectiveTimeout > 0
+			? clock.now() + effectiveTimeout
+			: null;
+	const remaining = () =>
+		deadline === null ? 0 : Math.max(1, deadline - clock.now());
+	const checkDeadline = (reason: string) => {
+		if (deadline !== null && clock.now() >= deadline) {
+			throw new errors.TimeoutError(
+				`Timeout ${effectiveTimeout}ms exceeded: ${name} ${reason}`,
+			);
+		}
+	};
+
+	// 1. Visible
+	await locator.waitFor({ state: "visible", timeout: remaining() });
+
+	// 2. Enabled (for interactive click/check/fill/type actions)
+	if (requireEnabled && typeof locator.isEnabled === "function") {
+		while (!(await locator.isEnabled({ timeout: remaining() }))) {
+			checkDeadline("element is not enabled");
+			const waitMs =
+				deadline === null
+					? 25
+					: Math.min(25, Math.max(1, deadline - clock.now()));
+			await clock.sleep(waitMs);
+		}
+	}
+
+	// 3. Stable bounding box across two consecutive samples
+	const stabilityMs = humanCfg?.stabilityMs ?? 50;
+	if (stabilityMs > 0 && typeof locator.boundingBox === "function") {
+		let prev = await locator.boundingBox({ timeout: remaining() });
+		for (;;) {
+			checkDeadline("element is not stable");
+			const waitMs =
+				deadline === null
+					? stabilityMs
+					: Math.min(stabilityMs, Math.max(1, deadline - clock.now()));
+			await clock.sleep(waitMs);
+			const curr = await locator.boundingBox({ timeout: remaining() });
+			if (prev && curr && boxesStable(prev, curr)) break;
+			prev = curr;
+		}
+	}
+}
 
 function timeoutOf(locator: any, options: Options): number {
 	return options.timeout ?? locator.page()._timeoutSettings.timeout({}).timeout;
@@ -260,31 +407,44 @@ async function reach(
 
 /** click / dblclick / hover / check / uncheck. */
 function pointer(name: string): Flow {
-	return (setup, actions, locator, original, [options = {}]) => {
+	return (setup, actions, locator, original, [options = {}], humanCfg) => {
 		if (options.trial || !(setup.drives("mouse") || setup.drives("scroll")))
 			return null;
 		const timeout = timeoutOf(locator, options);
 		const mouse = setup.drives("mouse");
-		return timed(timeout, async () => {
-			if (!mouse) {
-				await actions.intoView(locator);
-				return original(locator, options);
-			}
-			const checkbox = name === "check" || name === "uncheck";
-			if (
-				checkbox &&
-				(await locator.isChecked({ timeout })) === (name === "check")
-			)
-				return;
-			await reach(actions, locator, name, options, timeout);
-			if (
-				checkbox &&
-				(await locator.isChecked({ timeout })) !== (name === "check")
-			)
-				throw new Error(
-					`Clicking the checkbox did not change its state (${name})`,
+		const requireEnabled = name !== "hover";
+		return timed(
+			timeout,
+			async () => {
+				await waitForActionable(
+					locator,
+					name,
+					options,
+					timeout,
+					requireEnabled,
+					humanCfg,
 				);
-		});
+				if (!mouse) {
+					await actions.intoView(locator);
+					return original(locator, options);
+				}
+				const checkbox = name === "check" || name === "uncheck";
+				if (
+					checkbox &&
+					(await locator.isChecked({ timeout })) === (name === "check")
+				)
+					return;
+				await reach(actions, locator, name, options, timeout);
+				if (
+					checkbox &&
+					(await locator.isChecked({ timeout })) !== (name === "check")
+				)
+					throw new Error(
+						`Clicking the checkbox did not change its state (${name})`,
+					);
+			},
+			humanCfg,
+		);
 	};
 }
 
@@ -316,21 +476,41 @@ async function clickToFocus(
 
 /** fill / type / pressSequentially / press on a locator. */
 function keys(kind: "fill" | "type" | "press"): Flow {
-	return (setup, actions, locator, original, [text, options = {}]) => {
+	return (
+		setup,
+		actions,
+		locator,
+		original,
+		[text, options = {}],
+		humanCfg,
+	) => {
 		const keyboard = setup.drives("keyboard");
 		const scroll = kind !== "press" && setup.drives("scroll");
 		const mouse = kind === "fill" && setup.drives("mouse");
 		if (!(keyboard || mouse || scroll)) return null;
-		return timed(options.timeout, async () => {
-			if (scroll) await actions.intoView(locator);
-			if (kind === "fill") await clickToFocus(setup, actions, locator, options);
-			if (!keyboard || text === "") return original(locator, text, options);
-			const { timeout, force } = options;
-			// Typing then replaces what the field held, as fill() does.
-			if (kind === "fill") await locator.selectText({ force, timeout });
-			else await locator.focus({ timeout });
-			return kind === "press" ? actions.key(text) : actions.type(text);
-		});
+		return timed(
+			options.timeout,
+			async () => {
+				await waitForActionable(
+					locator,
+					kind,
+					options,
+					options.timeout,
+					kind !== "press",
+					humanCfg,
+				);
+				if (scroll) await actions.intoView(locator);
+				if (kind === "fill")
+					await clickToFocus(setup, actions, locator, options);
+				if (!keyboard || text === "") return original(locator, text, options);
+				const { timeout, force } = options;
+				// Typing then replaces what the field held, as fill() does.
+				if (kind === "fill") await locator.selectText({ force, timeout });
+				else await locator.focus({ timeout });
+				return kind === "press" ? actions.key(text) : actions.type(text);
+			},
+			humanCfg,
+		);
 	};
 }
 
@@ -340,9 +520,24 @@ const scrollLocator: Flow = (
 	locator,
 	_original,
 	[options = {}],
+	humanCfg,
 ) =>
 	setup.drives("scroll")
-		? timed(options.timeout, () => actions.intoView(locator))
+		? timed(
+				options.timeout,
+				async () => {
+					await waitForActionable(
+						locator,
+						"scrollIntoViewIfNeeded",
+						options,
+						options.timeout,
+						false,
+						humanCfg,
+					);
+					return actions.intoView(locator);
+				},
+				humanCfg,
+			)
 		: null;
 
 const LOCATOR_FLOWS: Record<string, Flow> = {
@@ -358,6 +553,19 @@ const LOCATOR_FLOWS: Record<string, Flow> = {
 	scrollIntoViewIfNeeded: scrollLocator,
 };
 
+const LOCATOR_OPTION_INDEX: Record<string, number> = {
+	click: 0,
+	dblclick: 0,
+	hover: 0,
+	check: 0,
+	uncheck: 0,
+	fill: 1,
+	type: 1,
+	pressSequentially: 1,
+	press: 1,
+	scrollIntoViewIfNeeded: 0,
+};
+
 /** Route a Locator class's input methods through myuri on the locator's page.
  * A page with no humanize setting (any other browser) gets the original. */
 function patchLocatorClass(cls: any): void {
@@ -369,13 +577,33 @@ function patchLocatorClass(cls: any): void {
 		originals[name] = direct((locator: any, ...args: any[]) =>
 			original.apply(locator, args),
 		);
+		const optIdx = LOCATOR_OPTION_INDEX[name] ?? 0;
 		cls.prototype[name] = function (...args: any[]) {
 			const page = this.page();
 			const setup: Setup | undefined = page?.[SETUP];
-			if (!setup) return original.apply(this, args);
+			const rawOpt = args[optIdx];
+			const { humanConfig, cleanOptions } = extractHumanConfig(rawOpt);
+			const cleanArgs =
+				rawOpt !== undefined
+					? args.map((a, i) => (i === optIdx ? cleanOptions : a))
+					: args;
+			if (!setup || humanConfig === false)
+				return original.apply(this, cleanArgs);
+			const humanCfg = validateHumanConfig(humanConfig);
+			const [activeSetup, activeActions] = setup.override(
+				page,
+				page[ACTIONS],
+				humanCfg,
+			);
 			return (
-				flow(setup, page[ACTIONS], this, originals[name], args) ??
-				originals[name](this, ...args)
+				flow(
+					activeSetup,
+					activeActions,
+					this,
+					originals[name],
+					cleanArgs,
+					humanCfg,
+				) ?? originals[name](this, ...cleanArgs)
 			);
 		};
 	}
@@ -428,29 +656,97 @@ function attachPage(page: any, setup: Setup): void {
 	};
 
 	mouse.move = (x: number, y: number, options?: Options) => {
-		if (setup.drives("mouse")) return actions.move(x, y);
+		const { humanConfig, cleanOptions } = extractHumanConfig(options);
+		if (humanConfig === false) {
+			actions.moved(x, y);
+			return o.move(x, y, options ? cleanOptions : undefined);
+		}
+		const humanCfg = validateHumanConfig(humanConfig);
+		const [activeSetup, activeActions] = setup.override(
+			page,
+			actions,
+			humanCfg,
+		);
+		if (activeSetup.drives("mouse"))
+			return within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+				activeActions.move(x, y),
+			);
 		actions.moved(x, y);
-		return o.move(x, y, options);
+		return o.move(x, y, options ? cleanOptions : undefined);
 	};
 	const clicking =
 		(original: Original, double: boolean): Original =>
 		(x: number, y: number, options: Options = {}) => {
-			if (!setup.drives("mouse")) {
+			const { humanConfig, cleanOptions } = extractHumanConfig(options);
+			if (humanConfig === false) {
 				actions.moved(x, y);
-				return original(x, y, options);
+				return original(x, y, cleanOptions);
 			}
-			const count = double ? 2 : (options.clickCount ?? 1);
-			return actions.clickAt(x, y, options.button ?? "left", count);
+			const humanCfg = validateHumanConfig(humanConfig);
+			const [activeSetup, activeActions] = setup.override(
+				page,
+				actions,
+				humanCfg,
+			);
+			if (!activeSetup.drives("mouse")) {
+				actions.moved(x, y);
+				return original(x, y, cleanOptions);
+			}
+			const count = double ? 2 : (cleanOptions.clickCount ?? 1);
+			return within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+				activeActions.clickAt(x, y, cleanOptions.button ?? "left", count),
+			);
 		};
 	mouse.click = clicking(o.click, false);
 	mouse.dblclick = clicking(o.dblclick, true);
 	// A delay is myuri's to plan.
-	mouse.wheel = (dx: number, dy: number) =>
-		setup.drives("scroll") ? actions.wheel(dx, dy) : o.wheel(dx, dy);
-	keyboard.type = (text: string, options?: Options) =>
-		setup.drives("keyboard") ? actions.type(text) : o.type(text, options);
-	keyboard.press = (key: string, options?: Options) =>
-		setup.drives("keyboard") ? actions.key(key) : o.press(key, options);
+	mouse.wheel = (dx: number, dy: number, options?: Options) => {
+		const { humanConfig } = extractHumanConfig(options);
+		if (humanConfig === false) return o.wheel(dx, dy);
+		const humanCfg = validateHumanConfig(humanConfig);
+		const [activeSetup, activeActions] = setup.override(
+			page,
+			actions,
+			humanCfg,
+		);
+		return activeSetup.drives("scroll")
+			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+					activeActions.wheel(dx, dy),
+				)
+			: o.wheel(dx, dy);
+	};
+	keyboard.type = (text: string, options?: Options) => {
+		const { humanConfig, cleanOptions } = extractHumanConfig(options);
+		if (humanConfig === false)
+			return o.type(text, options ? cleanOptions : undefined);
+		const humanCfg = validateHumanConfig(humanConfig);
+		const [activeSetup, activeActions] = setup.override(
+			page,
+			actions,
+			humanCfg,
+		);
+		return activeSetup.drives("keyboard")
+			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+					activeActions.type(text),
+				)
+			: o.type(text, options ? cleanOptions : undefined);
+	};
+	keyboard.press = (key: string, options?: Options) => {
+		const { humanConfig, cleanOptions } = extractHumanConfig(options);
+		if (humanConfig === false)
+			return o.press(key, options ? cleanOptions : undefined);
+		const humanCfg = validateHumanConfig(humanConfig);
+		const [activeSetup, activeActions] = setup.override(
+			page,
+			actions,
+			humanCfg,
+		);
+		return activeSetup.drives("keyboard")
+			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+					activeActions.key(key),
+				)
+			: o.press(key, options ? cleanOptions : undefined);
+	};
 
 	// page.click(selector) and friends: the same flow as the locator's.
 	for (const [name, channels] of Object.entries(PAGE_ROUTES))
@@ -547,10 +843,60 @@ export function attach<T>(
 			return page;
 		},
 	};
-	for (const [name, attach] of Object.entries(then)) {
+	for (const [name, attachFn] of Object.entries(then)) {
 		const original = owner[name];
 		owner[name] = async (...args: any[]) =>
-			attach(await original.apply(owner, args));
+			attachFn(await original.apply(owner, args));
 	}
 	return target;
+}
+
+export interface HumanizeBrowserOptions {
+	humanize?: HumanizeSetting;
+	os?: OsName;
+	iKnowWhatImDoing?: boolean;
+	i_know_what_im_doing?: boolean;
+}
+
+/**
+ * Composable helper that attaches humanized input (actionability-aware myuri
+ * or neuromotor engines) to any Playwright `Browser` or `BrowserContext`.
+ *
+ * Automatically detects the identity OS when `target` was launched by Crimson /
+ * Camouwolf; otherwise uses `os` or the host OS.
+ */
+export function humanizeBrowser<T>(
+	target: T,
+	options: HumanizeSetting | HumanizeBrowserOptions = true,
+	os?: OsName,
+): T {
+	let setting: HumanizeSetting = true;
+	let targetOs = os;
+	let iKnow: boolean | undefined;
+
+	if (
+		options &&
+		typeof options === "object" &&
+		!Array.isArray(options) &&
+		("humanize" in options ||
+			"os" in options ||
+			"iKnowWhatImDoing" in options ||
+			"i_know_what_im_doing" in options)
+	) {
+		const opts = options as HumanizeBrowserOptions;
+		setting = opts.humanize ?? true;
+		targetOs ??= opts.os;
+		iKnow = opts.iKnowWhatImDoing ?? opts.i_know_what_im_doing;
+	} else {
+		setting = options as HumanizeSetting;
+	}
+
+	if (!targetOs) {
+		try {
+			targetOs = launchOs(launchOptionsOf(target));
+		} catch {
+			targetOs = OS_NAMES[utilsDeps.osName()] as OsName;
+		}
+	}
+	return attach(target, setting, targetOs, iKnow);
 }

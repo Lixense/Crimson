@@ -96,6 +96,126 @@ export type HumanizeSetting =
 	| null
 	| undefined;
 
+/** Per-call humanization override passed via `{ humanConfig }` / `{ human_config }`. */
+export interface HumanConfigObject {
+	overshootProb?: number;
+	overshoot_prob?: number;
+	tremorAmp?: number;
+	tremor_amp?: number;
+	targetWidth?: number;
+	target_width?: number;
+	durationScale?: number;
+	duration_scale?: number;
+	wpm?: number;
+	typoProb?: number;
+	typo_prob?: number;
+	actionability?: boolean;
+	stabilityMs?: number;
+	stability_ms?: number;
+	mouse?: Engine;
+	keyboard?: Engine;
+	scroll?: Engine;
+	seed?: number;
+}
+
+export type HumanConfig = boolean | HumanConfigObject | null | undefined;
+
+export interface NormalizedHumanConfig {
+	overshootProb?: number;
+	tremorAmp?: number;
+	targetWidth?: number;
+	durationScale?: number;
+	wpm?: number;
+	typoProb?: number;
+	actionability?: boolean;
+	stabilityMs?: number;
+	mouse?: Engine;
+	keyboard?: Engine;
+	scroll?: Engine;
+	seed?: number;
+}
+
+const HUMAN_CONFIG_ALIAS: Readonly<
+	Record<string, keyof NormalizedHumanConfig>
+> = {
+	overshootProb: "overshootProb",
+	overshoot_prob: "overshootProb",
+	tremorAmp: "tremorAmp",
+	tremor_amp: "tremorAmp",
+	targetWidth: "targetWidth",
+	target_width: "targetWidth",
+	durationScale: "durationScale",
+	duration_scale: "durationScale",
+	wpm: "wpm",
+	typoProb: "typoProb",
+	typo_prob: "typoProb",
+	actionability: "actionability",
+	stabilityMs: "stabilityMs",
+	stability_ms: "stabilityMs",
+	mouse: "mouse",
+	keyboard: "keyboard",
+	scroll: "scroll",
+	seed: "seed",
+};
+
+let humanConfigReader: () => NormalizedHumanConfig | undefined = () =>
+	undefined;
+
+/** @internal Registered by `_humanize_playwright.ts` using AsyncLocalStorage. */
+export function setHumanConfigReader(
+	reader: () => NormalizedHumanConfig | undefined,
+): void {
+	humanConfigReader = reader;
+}
+
+/** The per-call `humanConfig` active for the current humanized action, if any. */
+export function currentHumanConfig(): NormalizedHumanConfig | undefined {
+	return humanConfigReader();
+}
+
+/** Validate and normalize a per-call `humanConfig` / `human_config` override. */
+export function validateHumanConfig(
+	humanConfig: HumanConfig,
+): NormalizedHumanConfig | undefined {
+	if (
+		humanConfig === undefined ||
+		humanConfig === null ||
+		humanConfig === true ||
+		humanConfig === false
+	) {
+		return undefined;
+	}
+	if (typeof humanConfig !== "object" || Array.isArray(humanConfig)) {
+		throw new ValueError(
+			`humanConfig must be a boolean or object, got ${pyRepr(humanConfig)}`,
+		);
+	}
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(humanConfig)) {
+		const canonical = HUMAN_CONFIG_ALIAS[key];
+		if (!canonical) {
+			throw new ValueError(
+				`humanConfig has unknown key '${key}'; supported keys: ${Object.keys(HUMAN_CONFIG_ALIAS).sort().join(", ")}`,
+			);
+		}
+		if (value !== undefined) out[canonical] = value;
+	}
+	const seed = out.seed;
+	if (
+		seed !== undefined &&
+		seed !== null &&
+		(typeof seed !== "number" ||
+			!Number.isInteger(seed) ||
+			seed < 0 ||
+			seed >= 2 ** 32)
+	) {
+		throw new ValueError(
+			`humanConfig.seed must be an integer in [0, 2**32), got ${String(seed)}`,
+		);
+	}
+	return out as NormalizedHumanConfig;
+}
+
 /** Playwright's own dispatch, byte for byte. */
 export function raw(): Engine {
 	return { engine: "raw", options: {} };
@@ -167,20 +287,28 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 		move: async (page, x, y, { rng, play }) => {
 			const start = getStart(page, rng);
 			const target: readonly [number, number] = [Math.round(x), Math.round(y)];
+			const override = currentHumanConfig();
 			const { generateTrajectory } = await import("./neuromotor.js");
 			const steps = generateTrajectory(start, target, {
-				targetWidth,
+				targetWidth: override?.targetWidth ?? targetWidth,
 				rng,
-				overshootProb,
-				tremorAmp,
+				overshootProb: override?.overshootProb ?? overshootProb,
+				tremorAmp: override?.tremorAmp ?? tremorAmp,
+				durationScale: override?.durationScale ?? 1,
 			});
 			if (page && typeof page === "object") lastPos.set(page, target);
-			return play(steps.map((s) => ["move", s.x, s.y, s.dtMs] as any));
+			let t = 0;
+			return play(
+				steps.map((s) => {
+					t += s.dtMs;
+					return ["move", s.x, s.y, Number(t.toFixed(2))] as any;
+				}),
+			);
 		},
 		point: async (_page, box, _attempt, { rng }) => {
 			const { sampleTargetPoint } = await import("./neuromotor.js");
 			const pt = sampleTargetPoint(box, rng);
-			return [Math.round(pt.x), Math.round(pt.y)] as any;
+			return { x: Math.round(pt.x), y: Math.round(pt.y) };
 		},
 		press: async (page, button, clickCount, { rng, play }) => {
 			const { sampleClickDrift, sampleClickTimings } = await import(
@@ -188,26 +316,29 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			);
 			let [cx, cy] = getStart(page, rng);
 			let { settleMs, holdMs } = sampleClickTimings(rng);
-			const steps: any[] = [["sleep", Number(settleMs.toFixed(2))]];
+			let t = settleMs;
+			const steps: any[] = [];
 			const totalClicks = Math.max(1, clickCount);
 			for (let i = 0; i < totalClicks; i++) {
 				if (i > 0) {
-					const gapMs = 65 + 80 * rng();
-					steps.push(["sleep", Number(gapMs.toFixed(2))]);
+					t += 65 + 80 * rng();
 					({ holdMs } = sampleClickTimings(rng));
 				}
 				const { dx, dy } = sampleClickDrift(rng);
-				steps.push(["down", button, 0]);
+				steps.push(["down", button, Number(t.toFixed(2))]);
 				const nx = Math.round(cx + dx);
 				const ny = Math.round(cy + dy);
 				if (nx !== cx || ny !== cy) {
 					const split = 0.25 + 0.5 * rng();
-					steps.push(["move", nx, ny, Number((holdMs * split).toFixed(2))]);
-					steps.push(["up", button, Number((holdMs * (1 - split)).toFixed(2))]);
+					t += holdMs * split;
+					steps.push(["move", nx, ny, Number(t.toFixed(2))]);
+					t += holdMs * (1 - split);
+					steps.push(["up", button, Number(t.toFixed(2))]);
 					cx = nx;
 					cy = ny;
 				} else {
-					steps.push(["up", button, Number(holdMs.toFixed(2))]);
+					t += holdMs;
+					steps.push(["up", button, Number(t.toFixed(2))]);
 				}
 			}
 			if (page && typeof page === "object") lastPos.set(page, [cx, cy]);
@@ -219,13 +350,21 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 	return myuri({
 		type: async (_page, text, { rng, play }) => {
+			const override = currentHumanConfig();
 			const { generateTypingPlan } = await import("./neuromotor.js");
-			const plan = generateTypingPlan(text, wpm, typoProb, rng);
+			const plan = generateTypingPlan(
+				text,
+				override?.wpm ?? wpm,
+				override?.typoProb ?? typoProb,
+				rng,
+			);
+			let t = 0;
 			const steps: any[] = [];
 			for (const st of plan) {
-				steps.push(["sleep", st.flightMs]);
-				steps.push(["key_down", st.char, 0]);
-				steps.push(["key_up", st.char, st.holdMs]);
+				t += st.flightMs;
+				steps.push(["key", st.char, "down", Number(t.toFixed(2))]);
+				t += st.holdMs;
+				steps.push(["key", st.char, "up", Number(t.toFixed(2))]);
 			}
 			return play(steps);
 		},
@@ -235,9 +374,21 @@ export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 export function neuromotorScroll(): Engine {
 	return myuri({
 		wheel: async (_page, dx, dy, { rng, play }) => {
+			const override = currentHumanConfig();
 			const { generateScrollSteps } = await import("./neuromotor.js");
-			const ticks = generateScrollSteps(dx, dy, rng);
-			return play(ticks.map((t) => ["wheel", t.dx, t.dy, t.dtMs] as any));
+			const ticks = generateScrollSteps(
+				dx,
+				dy,
+				rng,
+				override?.durationScale ?? 1,
+			);
+			let t = 0;
+			return play(
+				ticks.map((tick) => {
+					t += tick.dtMs;
+					return ["wheel", tick.dx, tick.dy, Number(t.toFixed(2))] as any;
+				}),
+			);
 		},
 	});
 }
@@ -265,7 +416,7 @@ const IN_BROWSER =
 	"the browser does not humanize input: each Playwright call is one event. " +
 	"Pass True, or myuri() or raw() per channel (camouwolf.humanize)";
 
-function asEngine(channel: Channel, value: unknown): Engine {
+export function asEngine(channel: Channel, value: unknown): Engine {
 	const entry = value as Partial<Engine> | null;
 	if (
 		typeof entry !== "object" ||

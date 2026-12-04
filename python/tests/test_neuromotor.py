@@ -101,6 +101,8 @@ def test_short_move_snaps_to_integers():
 
 
 def test_double_click_has_inter_click_gap_and_distinct_holds():
+    from myuri.actions import validate_steps
+
     class DummyPage:
         pass
 
@@ -108,12 +110,17 @@ def test_double_click_has_inter_click_gap_and_distinct_holds():
     page = DummyPage()
     recorded = []
     eng['options']['press'](page, 'left', 2, default=None, rng=random.Random(7).random, play=recorded.extend)
-    sleeps = [s[1] for s in recorded if s[0] == 'sleep']
-    assert len(sleeps) == 2
-    assert 65.0 <= sleeps[1] <= 145.0
+    # Must be a valid myuri timeline with non-decreasing cumulative timestamps.
+    validate_steps(recorded)
+    downs = [s[2] for s in recorded if s[0] == 'down']
     ups = [s[2] for s in recorded if s[0] == 'up']
-    assert len(ups) == 2
-    assert ups[0] != ups[1]
+    assert len(downs) == 2 and len(ups) == 2
+    assert 25.0 <= downs[0] <= 180.0
+    gap = downs[1] - ups[0]
+    assert 65.0 <= gap <= 145.0
+    hold0 = ups[0] - downs[0]
+    hold1 = ups[1] - downs[1]
+    assert hold0 != hold1
 
 
 def test_typing_plan_handles_digraphs_and_typos():

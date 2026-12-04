@@ -13,6 +13,7 @@ from camoucore.virtdisplay import VirtualDisplay
 
 from . import _humanize_playwright, driver_defaults
 from .utils import (
+    ProxyInput,
     attach_context_defaults,
     launch_options,
     launch_os,
@@ -175,7 +176,7 @@ def _launch(
 def NewContext(
     browser: Browser,
     *,
-    proxy: Optional[Dict[str, str]] = None,
+    proxy: Optional[ProxyInput] = None,
     geolocation: Optional[Dict[str, float]] = None,
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,

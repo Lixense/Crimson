@@ -51,7 +51,14 @@ from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 
 from ._warnings import WARNINGS_DATA, LeakWarning
 from .driver_defaults import FILL_NEEDS_CLICK
-from .humanize import normalize
+from .humanize import (
+    _ACTIVE_HUMAN_CONFIG,
+    CHANNELS,
+    HumanConfig,
+    _as_engine,
+    normalize,
+    validate_human_config,
+)
 
 Flow = Generator[Any, Any, Any]
 
@@ -178,16 +185,59 @@ def _callers_part(fn: Callable[..., Any], page: Any, is_async: bool) -> Callable
 class _Setup:
     """The humanize setting of one browser: its engines, its stream, and its API."""
 
-    def __init__(self, engines: Mapping[str, Any], seed: int, os: str, is_async: bool) -> None:
+    def __init__(
+        self,
+        engines: Mapping[str, Any],
+        seed: int,
+        os: str,
+        is_async: bool,
+        *,
+        rng: Optional[Callable[[], float]] = None,
+    ) -> None:
         self.engines = dict(engines)
         self.os = os
         self.is_async = is_async
         # One stream for every page, so two pages never replay the same draws.
-        self.rng = make_rng(seed)
+        self.rng = make_rng(seed) if rng is None else rng
 
     def drives(self, channel: str) -> bool:
         """Whether myuri drives the channel for the call being made."""
         return self.engines[channel]['engine'] == 'myuri' and not _IN_PART.get()
+
+    def override(self, page: Any, actions: Actions, human_cfg: Optional[Mapping[str, Any]]) -> Tuple['_Setup', Actions]:
+        """Return a per-call (_Setup, Actions) when `human_cfg` overrides channels,
+        seed, or myuri's wpm; otherwise reuse the page's existing setup & actions."""
+        if not human_cfg:
+            return self, actions
+        has_channel = any(ch in human_cfg for ch in CHANNELS)
+        has_seed = human_cfg.get('seed') is not None
+        has_myuri_wpm = (
+            'wpm' in human_cfg
+            and self.engines['keyboard']['engine'] == 'myuri'
+            and 'type' not in self.engines['keyboard']['options']
+        )
+        if not (has_channel or has_seed or has_myuri_wpm):
+            return self, actions
+        engines = {
+            ch: (_as_engine(ch, human_cfg[ch]) if ch in human_cfg else dict(self.engines[ch]))
+            for ch in CHANNELS
+        }
+        if not self.is_async:
+            for ch, eng in engines.items():
+                for part_name, fn in (eng.get('options') or {}).items():
+                    if inspect.iscoroutinefunction(fn):
+                        raise ValueError(
+                            f'human_config["{ch}"]: myuri({part_name}={getattr(fn, "__name__", fn)}) is async, '
+                            'but this is the sync API.'
+                        )
+        if has_myuri_wpm and engines['keyboard']['engine'] == 'myuri':
+            engines['keyboard'] = {
+                'engine': 'myuri',
+                'options': {**engines['keyboard']['options'], 'wpm': human_cfg['wpm']},
+            }
+        rng = make_rng(int(human_cfg['seed'])) if has_seed else self.rng
+        scoped = _Setup(engines, 0, self.os, self.is_async, rng=rng)
+        return scoped, scoped.actions(page)
 
     def actions(self, page: Any) -> Actions:
         parts: Dict[str, Callable[..., Any]] = {}
@@ -207,12 +257,93 @@ class _Setup:
 
 # ---- flows -------------------------------------------------------------------
 
-def _timed(timeout: Optional[float], flow: Flow) -> Flow:
-    token = _TIMEOUT.set(timeout)
+def _timed(timeout: Optional[float], flow: Flow, human_cfg: Optional[Mapping[str, Any]] = None) -> Flow:
+    timeout_token = _TIMEOUT.set(timeout)
+    cfg_token = _ACTIVE_HUMAN_CONFIG.set(human_cfg) if human_cfg is not None else None
     try:
         return (yield from flow)
     finally:
-        _TIMEOUT.reset(token)
+        if cfg_token is not None:
+            _ACTIVE_HUMAN_CONFIG.reset(cfg_token)
+        _TIMEOUT.reset(timeout_token)
+
+
+def _with_human_config(human_cfg: Optional[Mapping[str, Any]], flow: Flow) -> Flow:
+    if human_cfg is None:
+        return (yield from flow)
+    token = _ACTIVE_HUMAN_CONFIG.set(human_cfg)
+    try:
+        return (yield from flow)
+    finally:
+        _ACTIVE_HUMAN_CONFIG.reset(token)
+
+
+def _boxes_stable(a: Mapping[str, float], b: Mapping[str, float]) -> bool:
+    return (
+        abs(a['x'] - b['x']) <= 0.5
+        and abs(a['y'] - b['y']) <= 0.5
+        and abs(a['width'] - b['width']) <= 0.5
+        and abs(a['height'] - b['height']) <= 0.5
+    )
+
+
+def _wait_for_actionable(
+    host: _Host,
+    locator: Any,
+    name: str,
+    params: Mapping[str, Any],
+    timeout: Optional[float],
+    *,
+    require_enabled: bool,
+    human_cfg: Optional[Mapping[str, Any]] = None,
+) -> Flow:
+    """Auto-wait for `locator` to be visible, enabled (when required), and
+    layout-stable before humanized pointer/type/scroll actions.
+
+    Skipped when `force=True` or `human_config={"actionability": False}`.
+    """
+    if params.get('force') or (human_cfg is not None and human_cfg.get('actionability') is False):
+        return
+    wait_for = getattr(locator, 'wait_for', None)
+    if not callable(wait_for):
+        return
+    effective_timeout = _timeout_of(locator, params) if timeout is None else timeout
+    deadline = (host.now() + effective_timeout) if effective_timeout and effective_timeout > 0 else None
+
+    def remaining() -> float:
+        if deadline is None:
+            return 0
+        return max(1.0, deadline - host.now())
+
+    def check_deadline(reason: str) -> None:
+        if deadline is not None and host.now() >= deadline:
+            raise PlaywrightTimeoutError(f'Timeout {effective_timeout:g}ms exceeded: {name} {reason}')
+
+    # 1. Visible
+    yield wait_for(state='visible', timeout=remaining())
+
+    # 2. Enabled (for interactive click/check/fill/type actions)
+    if require_enabled:
+        is_enabled = getattr(locator, 'is_enabled', None)
+        if callable(is_enabled):
+            while not (yield is_enabled(timeout=remaining())):
+                check_deadline('element is not enabled')
+                wait_ms = 25.0 if deadline is None else min(25.0, max(1.0, deadline - host.now()))
+                yield host.sleep(wait_ms)
+
+    # 3. Stable bounding box across two consecutive samples
+    stability_ms = float((human_cfg or {}).get('stability_ms', 50.0))
+    bounding_box = getattr(locator, 'bounding_box', None)
+    if stability_ms > 0 and callable(bounding_box):
+        prev = yield bounding_box(timeout=remaining())
+        while True:
+            check_deadline('element is not stable')
+            wait_ms = stability_ms if deadline is None else min(stability_ms, max(1.0, deadline - host.now()))
+            yield host.sleep(wait_ms)
+            curr = yield bounding_box(timeout=remaining())
+            if prev is not None and curr is not None and _boxes_stable(prev, curr):
+                break
+            prev = curr
 
 
 def _locator_original(locator: Any, name: str) -> Callable[..., Any]:
@@ -244,13 +375,19 @@ def _reach(actions: Actions, locator: Any, name: str, params: Mapping[str, Any],
 
 
 def _pointer(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
-             params: Dict[str, Any], name: str) -> Optional[Flow]:
+             params: Dict[str, Any], name: str,
+             human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
     """click / dblclick / hover / check / uncheck."""
     if params.get('trial') or not (setup.drives('mouse') or setup.drives('scroll')):
         return None
     timeout = _timeout_of(locator, params)
+    require_enabled = name != 'hover'
 
     def flow() -> Flow:
+        yield from _wait_for_actionable(
+            actions.host, locator, name, params, timeout,
+            require_enabled=require_enabled, human_cfg=human_cfg,
+        )
         if not setup.drives('mouse'):
             yield from actions.into_view(locator)
             return (yield original(locator, **params))
@@ -262,7 +399,7 @@ def _pointer(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
             raise RuntimeError(f'Clicking the checkbox did not change its state ({name})')
         return None
 
-    return _timed(timeout, flow())
+    return _timed(timeout, flow(), human_cfg)
 
 
 def _click_to_focus(setup: _Setup, actions: Actions, locator: Any, params: Mapping[str, Any]) -> Flow:
@@ -284,7 +421,7 @@ def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
     """fill / type / press_sequentially / press on a locator."""
 
     def make(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
-             params: Dict[str, Any]) -> Optional[Flow]:
+             params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
         keyboard, scroll = setup.drives('keyboard'), setup.drives('scroll') and kind != 'press'
         mouse = setup.drives('mouse') and kind == 'fill'
         if not (keyboard or mouse or scroll):
@@ -292,6 +429,10 @@ def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
         text = params[text_param]
 
         def flow() -> Flow:
+            yield from _wait_for_actionable(
+                actions.host, locator, kind, params, params.get('timeout'),
+                require_enabled=kind != 'press', human_cfg=human_cfg,
+            )
             if scroll:
                 yield from actions.into_view(locator)
             if kind == 'fill':
@@ -306,20 +447,30 @@ def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
                 yield locator.focus(timeout=timeout)
             return (yield from (actions.key(text) if kind == 'press' else actions.type(text)))
 
-        return _timed(params.get('timeout'), flow())
+        return _timed(params.get('timeout'), flow(), human_cfg)
 
     return make
 
 
 def _scroll_locator(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
-                    params: Dict[str, Any]) -> Optional[Flow]:
+                    params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
     if not setup.drives('scroll'):
         return None
-    return _timed(params.get('timeout'), actions.into_view(locator))
+
+    def flow() -> Flow:
+        yield from _wait_for_actionable(
+            actions.host, locator, 'scroll_into_view_if_needed', params, params.get('timeout'),
+            require_enabled=False, human_cfg=human_cfg,
+        )
+        return (yield from actions.into_view(locator))
+
+    return _timed(params.get('timeout'), flow(), human_cfg)
 
 
 def _pointing(name: str) -> Callable[..., Optional[Flow]]:
-    return lambda setup, actions, locator, original, params: _pointer(setup, actions, locator, original, params, name)
+    return lambda setup, actions, locator, original, params, human_cfg=None: _pointer(
+        setup, actions, locator, original, params, name, human_cfg
+    )
 
 
 _LOCATOR_FLOWS: Dict[str, Callable[..., Optional[Flow]]] = {
@@ -348,14 +499,17 @@ def _patch_locator_class(cls: type) -> None:
         def make(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
             @wraps(original)
             def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+                human_config: HumanConfig = kwargs.pop('human_config', None)
                 setup: Optional[_Setup] = getattr(self.page, _SETUP, None)
-                if setup is None:
+                if setup is None or human_config is False:
                     return original(self, *args, **kwargs)
+                human_cfg = validate_human_config(human_config)
                 params = dict(inspect.signature(original).bind(self, *args, **kwargs).arguments)
                 params.pop('self', None)
-                actions: Actions = getattr(self.page, _ACTIONS)
-                flow = _LOCATOR_FLOWS[name](setup, actions, self, original, params)
-                return original(self, **params) if flow is None else actions.run(flow)
+                base_actions: Actions = getattr(self.page, _ACTIONS)
+                active_setup, active_actions = setup.override(self.page, base_actions, human_cfg)
+                flow = _LOCATOR_FLOWS[name](active_setup, active_actions, self, original, params, human_cfg)
+                return original(self, **params) if flow is None else active_actions.run(flow)
 
             return method
 
@@ -393,26 +547,47 @@ def _attach_page(page: Any, setup: _Setup) -> None:
 
     @wraps(host.raw_move)
     def move(x: float, y: float, **kwargs: Any) -> Any:
-        if setup.drives('mouse'):
-            return actions.run(actions.move(x, y))
+        human_config: HumanConfig = kwargs.pop('human_config', None)
+        if human_config is False:
+            actions.moved(x, y)
+            return host.raw_move(x, y, **kwargs)
+        human_cfg = validate_human_config(human_config)
+        active_setup, active_actions = setup.override(page, actions, human_cfg)
+        if active_setup.drives('mouse'):
+            return active_actions.run(_with_human_config(human_cfg, active_actions.move(x, y)))
         actions.moved(x, y)
         return host.raw_move(x, y, **kwargs)
 
     def clicking(original: Callable[..., Any], double: bool) -> Callable[..., Any]:
         @wraps(original)
         def click(x: float, y: float, **kwargs: Any) -> Any:
-            if not setup.drives('mouse'):
+            human_config: HumanConfig = kwargs.pop('human_config', None)
+            if human_config is False:
+                actions.moved(x, y)
+                return original(x, y, **kwargs)
+            human_cfg = validate_human_config(human_config)
+            active_setup, active_actions = setup.override(page, actions, human_cfg)
+            if not active_setup.drives('mouse'):
                 actions.moved(x, y)
                 return original(x, y, **kwargs)
             count = 2 if double else kwargs.get('click_count') or 1
-            return actions.run(actions.click_at(x, y, kwargs.get('button') or 'left', count))
+            return active_actions.run(
+                _with_human_config(human_cfg, active_actions.click_at(x, y, kwargs.get('button') or 'left', count))
+            )
 
         return click
 
     def driven(channel: str, original: Callable[..., Any], flow: Callable[..., Flow]) -> Callable[..., Any]:
         @wraps(original)
         def method(*args: Any, **kwargs: Any) -> Any:
-            return actions.run(flow(*args, **kwargs)) if setup.drives(channel) else original(*args, **kwargs)
+            human_config: HumanConfig = kwargs.pop('human_config', None)
+            if human_config is False:
+                return original(*args, **kwargs)
+            human_cfg = validate_human_config(human_config)
+            active_setup, active_actions = setup.override(page, actions, human_cfg)
+            if active_setup.drives(channel):
+                return active_actions.run(_with_human_config(human_cfg, flow(active_actions, *args, **kwargs)))
+            return original(*args, **kwargs)
 
         return method
 
@@ -420,9 +595,9 @@ def _attach_page(page: Any, setup: _Setup) -> None:
     mouse.click = clicking(raw_click, False)
     mouse.dblclick = clicking(raw_dblclick, True)
     # A delay is myuri's to plan.
-    mouse.wheel = driven('scroll', host._wheel, lambda delta_x, delta_y: actions.wheel(delta_x, delta_y))
-    keyboard.type = driven('keyboard', raw_type, lambda text, delay=None: actions.type(text))
-    keyboard.press = driven('keyboard', raw_press, lambda key, delay=None: actions.key(key))
+    mouse.wheel = driven('scroll', host._wheel, lambda act, delta_x, delta_y: act.wheel(delta_x, delta_y))
+    keyboard.type = driven('keyboard', raw_type, lambda act, text, delay=None: act.type(text))
+    keyboard.press = driven('keyboard', raw_press, lambda act, key, delay=None: act.key(key))
 
     # page.click(selector) and friends: the same flow as the locator's.
     for name, channels in _PAGE_ROUTES.items():
@@ -434,9 +609,12 @@ def _attach_page(page: Any, setup: _Setup) -> None:
 def _routed(original: Callable[..., Any], owner: Any, name: str) -> Callable[..., Any]:
     @wraps(original)
     def method(selector: str, *args: Any, **kwargs: Any) -> Any:
+        human_config: HumanConfig = kwargs.pop('human_config', None)
         params = dict(inspect.signature(original).bind(selector, *args, **kwargs).arguments)
         params.pop('selector')
         strict = params.pop('strict', None)
+        if human_config is not None:
+            params['human_config'] = human_config
         locator = owner.locator(selector)
         # Without strict, Page and Frame methods act on the first match.
         return getattr(locator if strict else locator.first, name)(**params)

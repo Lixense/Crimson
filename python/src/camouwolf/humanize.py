@@ -32,6 +32,7 @@ or a dict per channel plus an optional "seed"; an omitted channel is myuri.
 Nothing about it reaches the browser's config.
 """
 
+from contextvars import ContextVar
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 import weakref
 
@@ -46,6 +47,53 @@ CHANNEL_PARTS = {
 
 Engine = Dict[str, Any]
 HumanizeSetting = Union[None, bool, Mapping[str, Any]]
+HumanConfig = Union[None, bool, Mapping[str, Any]]
+
+# Allowed keys in a per-call `human_config={...}` override.
+HUMAN_CONFIG_KEYS = frozenset({
+    'overshoot_prob',
+    'tremor_amp',
+    'target_width',
+    'duration_scale',
+    'wpm',
+    'typo_prob',
+    'actionability',
+    'stability_ms',
+    'mouse',
+    'keyboard',
+    'scroll',
+    'seed',
+})
+
+_ACTIVE_HUMAN_CONFIG: ContextVar[Optional[Mapping[str, Any]]] = ContextVar(
+    'camouwolf_active_human_config', default=None
+)
+
+
+def current_human_config() -> Optional[Mapping[str, Any]]:
+    """The per-call `human_config` active for the current humanized action, or None."""
+    return _ACTIVE_HUMAN_CONFIG.get()
+
+
+def validate_human_config(human_config: HumanConfig) -> Optional[Dict[str, Any]]:
+    """Validate and normalize a per-call `human_config` override.
+
+    Returns None when omitted/True (use defaults), or a dict when a mapping is
+    passed. False is handled by callers to bypass humanization for that call.
+    """
+    if human_config is None or human_config is True or human_config is False:
+        return None
+    if not isinstance(human_config, Mapping):
+        raise ValueError(f'human_config must be a bool or mapping, got {human_config!r}')
+    unknown = sorted(set(human_config) - HUMAN_CONFIG_KEYS)
+    if unknown:
+        raise ValueError(
+            f'human_config has unknown key {unknown[0]!r}; supported keys: {sorted(HUMAN_CONFIG_KEYS)}'
+        )
+    seed = human_config.get('seed')
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32):
+        raise ValueError(f'human_config["seed"] must be an integer in [0, 2**32), got {seed!r}')
+    return dict(human_config)
 
 
 def raw() -> Engine:
@@ -123,16 +171,23 @@ def neuromotor(
     def _move(page: Any, x: float, y: float, *, default: Any, rng: Any, play: Any) -> Any:
         start = _get_pos(page, rng)
         target = (float(round(x)), float(round(y)))
+        override = current_human_config() or {}
         steps = generate_trajectory(
             start,
             target,
-            target_width=target_width,
+            target_width=float(override.get('target_width', target_width)),
             rng=rng,
-            overshoot_prob=overshoot_prob,
-            tremor_amp=tremor_amp,
+            overshoot_prob=float(override.get('overshoot_prob', overshoot_prob)),
+            tremor_amp=float(override.get('tremor_amp', tremor_amp)),
+            duration_scale=float(override.get('duration_scale', 1.0)),
         )
         _set_pos(page, target)
-        return play([('move', s.x, s.y, s.dt_ms) for s in steps])
+        t = 0.0
+        timeline = []
+        for s in steps:
+            t += s.dt_ms
+            timeline.append(('move', s.x, s.y, round(t, 2)))
+        return play(timeline)
 
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
         px, py = sample_target_point(box, rng=rng)
@@ -141,24 +196,27 @@ def neuromotor(
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
         cx, cy = _get_pos(page, rng)
         settle_ms, hold_ms = sample_click_timings(rng=rng)
-        steps: list[Any] = [('sleep', round(settle_ms, 2))]
+        t = float(settle_ms)
+        steps: list[Any] = []
         total_clicks = max(1, int(click_count))
         for i in range(total_clicks):
             if i > 0:
                 # Fresh inter-click gap and hold/drift per click in double/triple clicks.
-                gap_ms = 65.0 + 80.0 * rng()
-                steps.append(('sleep', round(gap_ms, 2)))
+                t += 65.0 + 80.0 * rng()
                 _, hold_ms = sample_click_timings(rng=rng)
             dx, dy = sample_click_drift(rng=rng)
-            steps.append(('down', button, 0))
+            steps.append(('down', button, round(t, 2)))
             nx, ny = float(round(cx + dx)), float(round(cy + dy))
             if nx != cx or ny != cy:
                 split = 0.25 + 0.50 * rng()
-                steps.append(('move', nx, ny, round(hold_ms * split, 2)))
-                steps.append(('up', button, round(hold_ms * (1.0 - split), 2)))
+                t += hold_ms * split
+                steps.append(('move', nx, ny, round(t, 2)))
+                t += hold_ms * (1.0 - split)
+                steps.append(('up', button, round(t, 2)))
                 cx, cy = nx, ny
             else:
-                steps.append(('up', button, round(hold_ms, 2)))
+                t += hold_ms
+                steps.append(('up', button, round(t, 2)))
         _set_pos(page, (cx, cy))
         return play(steps)
 
@@ -170,12 +228,20 @@ def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015) -> Engin
     from .neuromotor import generate_typing_plan
 
     def _type(page: Any, text: str, *, default: Any, rng: Any, play: Any) -> Any:
-        plan = generate_typing_plan(text, wpm=wpm, typo_prob=typo_prob, rng=rng)
+        override = current_human_config() or {}
+        plan = generate_typing_plan(
+            text,
+            wpm=float(override.get('wpm', wpm)),
+            typo_prob=float(override.get('typo_prob', typo_prob)),
+            rng=rng,
+        )
+        t = 0.0
         steps: list[Any] = []
         for st in plan:
-            steps.append(('sleep', st.flight_ms))
-            steps.append(('key_down', st.char, 0))
-            steps.append(('key_up', st.char, st.hold_ms))
+            t += st.flight_ms
+            steps.append(('key', st.char, 'down', round(t, 2)))
+            t += st.hold_ms
+            steps.append(('key', st.char, 'up', round(t, 2)))
         return play(steps)
 
     return myuri(type=_type)
@@ -186,8 +252,19 @@ def neuromotor_scroll() -> Engine:
     from .neuromotor import generate_scroll_steps
 
     def _wheel(page: Any, dx: float, dy: float, *, default: Any, rng: Any, play: Any) -> Any:
-        ticks = generate_scroll_steps(float(dx), float(dy), rng=rng)
-        return play([('wheel', t.dx, t.dy, t.dt_ms) for t in ticks])
+        override = current_human_config() or {}
+        ticks = generate_scroll_steps(
+            float(dx),
+            float(dy),
+            rng=rng,
+            duration_scale=float(override.get('duration_scale', 1.0)),
+        )
+        t = 0.0
+        timeline = []
+        for tick in ticks:
+            t += tick.dt_ms
+            timeline.append(('wheel', tick.dx, tick.dy, round(t, 2)))
+        return play(timeline)
 
     return myuri(wheel=_wheel)
 

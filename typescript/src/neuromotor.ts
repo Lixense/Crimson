@@ -28,6 +28,7 @@ export interface TrajectoryOptions {
 	rng?: () => number;
 	overshootProb?: number;
 	tremorAmp?: number;
+	durationScale?: number;
 }
 
 function gauss(u: () => number, mean = 0, std = 1): number {
@@ -53,12 +54,17 @@ export function fittsDurationMs(
 	distance: number,
 	targetWidth = 40,
 	rng: () => number = Math.random,
+	durationScale = 1,
 ): number {
-	if (distance < 1) return Math.max(35, 55 + gauss(rng, 0, 10));
+	const scale = Math.max(0.1, durationScale);
+	if (distance < 1) return Math.max(35, (55 + gauss(rng, 0, 10)) * scale);
 	const id = Math.log2(distance / Math.max(4, targetWidth) + 1);
 	const base = 115 + 125 * id;
-	const noisy = base * (1 + gauss(rng, 0, 0.11));
-	return Math.max(85, Math.min(1450, noisy));
+	const noisy = base * (1 + gauss(rng, 0, 0.11)) * scale;
+	return Math.max(
+		85 * Math.min(1, scale),
+		Math.min(1450 * Math.max(1, scale), noisy),
+	);
 }
 
 export function sampleTargetPoint(
@@ -99,6 +105,7 @@ export function generateTrajectory(
 	const targetWidth = options.targetWidth ?? 40;
 	const overshootProb = options.overshootProb ?? 0.24;
 	const tremorAmp = options.tremorAmp ?? 0.65;
+	const durationScale = options.durationScale ?? 1;
 
 	const [x0, y0] = start;
 	const [x1, y1] = end;
@@ -116,7 +123,7 @@ export function generateTrajectory(
 		];
 	}
 
-	const durationMs = fittsDurationMs(dist, targetWidth, u);
+	const durationMs = fittsDurationMs(dist, targetWidth, u, durationScale);
 	const durationS = durationMs / 1000;
 	const ux = dx / dist;
 	const uy = dy / dist;
@@ -400,10 +407,18 @@ export function generateScrollSteps(
 	dx: number,
 	dy: number,
 	rng: () => number = Math.random,
+	durationScale = 1,
 ): ScrollStep[] {
+	const scale = Math.max(0.1, durationScale);
 	const total = Math.hypot(dx, dy);
 	if (total < 1) {
-		return [{ dx: Number(dx.toFixed(2)), dy: Number(dy.toFixed(2)), dtMs: 16 }];
+		return [
+			{
+				dx: Number(dx.toFixed(2)),
+				dy: Number(dy.toFixed(2)),
+				dtMs: Number((16 * scale).toFixed(2)),
+			},
+		];
 	}
 	const nTicks = Math.max(
 		3,
@@ -433,9 +448,9 @@ export function generateScrollSteps(
 			accY += sy;
 		}
 		const dt =
-			i > 0 && i % burstLen === 0
+			(i > 0 && i % burstLen === 0
 				? Math.max(120, Math.min(420, 210 + gauss(rng, 0, 55)))
-				: Math.max(14, Math.min(68, 28 + gauss(rng, 0, 9)));
+				: Math.max(14, Math.min(68, 28 + gauss(rng, 0, 9)))) * scale;
 		steps.push({ dx: sx, dy: sy, dtMs: Number(dt.toFixed(2)) });
 	}
 	return steps;

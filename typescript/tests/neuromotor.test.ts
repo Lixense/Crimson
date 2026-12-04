@@ -118,13 +118,16 @@ describe("neuromotor", () => {
 				recorded.push(...steps);
 			},
 		} as any);
-		const sleeps = recorded.filter((s) => s[0] === "sleep").map((s) => s[1]);
-		expect(sleeps).toHaveLength(2);
-		expect(sleeps[1]).toBeGreaterThanOrEqual(65);
-		expect(sleeps[1]).toBeLessThanOrEqual(145);
+		const downs = recorded.filter((s) => s[0] === "down").map((s) => s[2]);
 		const ups = recorded.filter((s) => s[0] === "up").map((s) => s[2]);
+		expect(downs).toHaveLength(2);
 		expect(ups).toHaveLength(2);
-		expect(ups[0]).not.toBe(ups[1]);
+		expect(downs[0]).toBeGreaterThanOrEqual(25);
+		expect(downs[0]).toBeLessThanOrEqual(180);
+		const gap = downs[1] - ups[0];
+		expect(gap).toBeGreaterThanOrEqual(65);
+		expect(gap).toBeLessThanOrEqual(145);
+		expect(ups[0] - downs[0]).not.toBe(ups[1] - downs[1]);
 	});
 
 	it("handles digraphs, typos, and scroll totals", () => {

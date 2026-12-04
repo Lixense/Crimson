@@ -14,6 +14,7 @@ from camoucore.virtdisplay import VirtualDisplay
 
 from . import _humanize_playwright, driver_defaults
 from .utils import (
+    ProxyInput,
     async_attach_vd,
     attach_context_defaults,
     launch_options,
@@ -203,7 +204,7 @@ async def _launch(
 async def AsyncNewContext(
     browser: Browser,
     *,
-    proxy: Optional[Dict[str, str]] = None,
+    proxy: Optional[ProxyInput] = None,
     geolocation: Optional[Dict[str, float]] = None,
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,

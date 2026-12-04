@@ -61,35 +61,44 @@ def fitts_duration_ms(
     distance: float,
     target_width: float = 40.0,
     rng: Optional[Any] = None,
+    *,
+    duration_scale: float = 1.0,
 ) -> float:
     """Human movement duration in milliseconds following Fitts's Law."""
     u = _as_rng(rng)
+    scale = max(0.1, float(duration_scale))
     if distance < 1.0:
-        return max(35.0, 55.0 + _gauss(u, 0.0, 10.0))
+        return max(35.0, (55.0 + _gauss(u, 0.0, 10.0)) * scale)
     index_of_difficulty = math.log2(distance / max(4.0, target_width) + 1.0)
     # Empirical desktop mouse constants: ~115 ms base + ~125 ms/bit
     base = 115.0 + 125.0 * index_of_difficulty
-    noisy = base * (1.0 + _gauss(u, 0.0, 0.11))
-    return max(85.0, min(1450.0, noisy))
+    noisy = base * (1.0 + _gauss(u, 0.0, 0.11)) * scale
+    return max(85.0 * min(1.0, scale), min(1450.0 * max(1.0, scale), noisy))
 
 
 def sample_target_point(
-    box: Mapping[str, float],
+    box: Any,
     rng: Optional[Any] = None,
 ) -> Point:
     """Sample a realistic landing point inside an element's bounding box.
 
     Uses a truncated 2D Gaussian slightly biased toward center, avoiding exact
-    mathematical center (0.5, 0.5) and outer 15% borders.
+    mathematical center (0.5, 0.5) and outer 15% borders. Accepts either a
+    mapping (``{"x", "y", "width", "height"}``) or an object with attributes
+    (such as ``myuri.BoundingBox``).
     """
     u = _as_rng(rng)
-    w = max(1.0, float(box['width']))
-    h = max(1.0, float(box['height']))
+    if isinstance(box, Mapping):
+        bx, by, bw, bh = box['x'], box['y'], box['width'], box['height']
+    else:
+        bx, by, bw, bh = box.x, box.y, box.width, box.height
+    w = max(1.0, float(bw))
+    h = max(1.0, float(bh))
     rx = max(0.15, min(0.85, _gauss(u, 0.5, 0.16)))
     ry = max(0.15, min(0.85, _gauss(u, 0.5, 0.16)))
     if abs(rx - 0.5) < 0.015 and abs(ry - 0.5) < 0.015:
         rx = min(0.85, rx + (0.04 if u() < 0.5 else -0.04))
-    return (float(box['x']) + w * rx, float(box['y']) + h * ry)
+    return (float(bx) + w * rx, float(by) + h * ry)
 
 
 def sample_click_timings(rng: Optional[Any] = None) -> Tuple[float, float]:
@@ -108,6 +117,7 @@ def generate_trajectory(
     rng: Optional[Any] = None,
     overshoot_prob: float = 0.24,
     tremor_amp: float = 0.65,
+    duration_scale: float = 1.0,
 ) -> List[TrajectoryStep]:
     """Generate a Sigma-Lognormal + physiological tremor cursor trajectory.
 
@@ -122,7 +132,7 @@ def generate_trajectory(
     if dist < 1.5:
         return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=round(8.0 + 4.0 * u(), 2))]
 
-    duration_ms = fitts_duration_ms(dist, target_width=target_width, rng=u)
+    duration_ms = fitts_duration_ms(dist, target_width=target_width, rng=u, duration_scale=duration_scale)
     duration_s = duration_ms / 1000.0
 
     # Unit travel and perpendicular vectors for natural arc and tremor.
@@ -357,12 +367,14 @@ def generate_scroll_steps(
     dy: float,
     *,
     rng: Optional[Any] = None,
+    duration_scale: float = 1.0,
 ) -> List[ScrollStep]:
     """Momentum-based wheel scroll ticks with burst acceleration and decay."""
     u = _as_rng(rng)
+    scale = max(0.1, float(duration_scale))
     total = math.hypot(dx, dy)
     if total < 1.0:
-        return [ScrollStep(dx=round(dx, 2), dy=round(dy, 2), dt_ms=16.0)]
+        return [ScrollStep(dx=round(dx, 2), dy=round(dy, 2), dt_ms=round(16.0 * scale, 2))]
 
     n_ticks = max(3, min(28, int(round(total / (55.0 + 30.0 * u()))) + 2))
     # Bell-shaped burst weights with exponential tail decay.
@@ -384,9 +396,9 @@ def generate_scroll_steps(
             acc_x += sx
             acc_y += sy
         if i > 0 and i % burst_len == 0:
-            dt = max(120.0, min(420.0, 210.0 + _gauss(u, 0.0, 55.0)))
+            dt = max(120.0, min(420.0, 210.0 + _gauss(u, 0.0, 55.0))) * scale
         else:
-            dt = max(14.0, min(68.0, 28.0 + _gauss(u, 0.0, 9.0)))
+            dt = max(14.0, min(68.0, 28.0 + _gauss(u, 0.0, 9.0))) * scale
         steps.append(ScrollStep(dx=sx, dy=sy, dt_ms=round(dt, 2)))
 
     return steps

@@ -6,7 +6,11 @@
 import "./node-floor.js";
 
 export { VirtualDisplay } from "camoucore/virtdisplay.js";
-export { attach } from "./_humanize_playwright.js";
+export {
+	attach,
+	type HumanizeBrowserOptions,
+	humanizeBrowser,
+} from "./_humanize_playwright.js";
 export type { DefaultAddon } from "./addons.js";
 export { DefaultAddons } from "./addons.js";
 export {
@@ -17,16 +21,21 @@ export {
 export * from "./exceptions.js";
 export { Screen } from "./fingerprints.js";
 export {
+	currentHumanConfig,
 	cursory,
+	type HumanConfig,
+	type HumanConfigObject,
 	type HumanizeSetting,
 	type MyuriOptions,
 	myuri,
 	type NeuromotorOptions,
+	type NormalizedHumanConfig,
 	neuromotor,
 	neuromotorAll,
 	neuromotorKeyboard,
 	neuromotorScroll,
 	raw,
+	validateHumanConfig,
 } from "./humanize.js";
 export {
 	findInstalledVersion,
@@ -36,6 +45,14 @@ export {
 export { INSTALL_DIR, OS_NAME } from "./paths.js";
 export { CamouwolfFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
 export { PRODUCT } from "./product.js";
+export {
+	attachPuppeteerProxyAuth,
+	buildPuppeteerLaunchOptions,
+	launchPuppeteer,
+	type PuppeteerLaunchOptions,
+	type PuppeteerLike,
+	type PuppeteerOptions,
+} from "./puppeteer.js";
 export { type LaunchServerOptions, launchServer } from "./server.js";
 export {
 	Camouwolf,
@@ -46,8 +63,12 @@ export {
 	type NewContextOptions,
 } from "./sync_api.js";
 export {
+	buildLaunchOptions,
+	type ExtensionPathsInput,
 	type LaunchOptions,
 	launchOptions,
 	launchOptions as launch_options,
+	normalizeProxy,
+	type ProxyInput,
 } from "./utils.js";
 export { FallbackWarning, LeakWarning } from "./warnings.js";

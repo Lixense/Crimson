@@ -24,15 +24,16 @@ sudo apt-get install -y -qq xvfb unzip curl wget ca-certificates libnss3 libatk1
 
 echo "==> 2. Downloading Crimson linux x86_64 build (run $RUN_ID)"
 mkdir -p "$INSTALL_DIR/dl"
-gh run download "$RUN_ID" -R Lixense/Crimson -n CamouwolfBuilds-linux-x86_64 -D "$INSTALL_DIR/dl"
+gh run download "$RUN_ID" -R Lixense/Crimson -n Crimson-linux-x86_64 -D "$INSTALL_DIR/dl" || \
+  gh run download "$RUN_ID" -R Lixense/Crimson -n CamouwolfBuilds-linux-x86_64 -D "$INSTALL_DIR/dl"
 ZIP_FILE="$(find "$INSTALL_DIR/dl" -maxdepth 2 -name '*.zip' | head -n 1)"
 [ -n "$ZIP_FILE" ] || { echo "!! No zip found in $INSTALL_DIR/dl" >&2; exit 1; }
 
 rm -rf "$INSTALL_DIR/app"
 mkdir -p "$INSTALL_DIR/app"
 unzip -q "$ZIP_FILE" -d "$INSTALL_DIR/app"
-BIN_PATH="$(find "$INSTALL_DIR/app" -maxdepth 2 -type f -name 'camouwolf' | head -n 1)"
-[ -n "$BIN_PATH" ] || { echo "!! camouwolf binary not found after unzip" >&2; exit 1; }
+BIN_PATH="$(find "$INSTALL_DIR/app" -maxdepth 2 -type f \( -name 'crimson' -o -name 'camouwolf' \) | head -n 1)"
+[ -n "$BIN_PATH" ] || { echo "!! crimson binary not found after unzip" >&2; exit 1; }
 BIN_DIR="$(dirname "$BIN_PATH")"
 chmod +x "$BIN_PATH"
 echo "    Binary: $BIN_PATH"

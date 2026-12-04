@@ -154,6 +154,45 @@ if [ "$TARGET" = linux ]; then
   chmod +x "$PKG/linux-desktop/install-desktop.sh"
 fi
 
+# -------------------------------------------------------- 2b. slim Crimson zip
+# Clean native binary (~200 MB compressed) with Crimson branding only and NO
+# 2.1 GB cross-OS font packs. Placed under browser/dist/crimson/ so CI gates
+# that expect $DIST/$ARCHIVE stay untouched while builds also ship a clean,
+# standalone Crimson binary for Linux, Windows, and macOS.
+CRIMSON_DIST="$DIST/crimson"
+mkdir -p "$CRIMSON_DIST"
+CRIMSON_PREFIX="crimson-${version}-${release}"
+CRIMSON_ARCHIVE="${CRIMSON_PREFIX}-${OS_SHORT}.${ARCH}.zip"
+CRIMSON_PKG="$STAGE/$CRIMSON_PREFIX"
+cp -a "$PKG" "$CRIMSON_PKG"
+case "$TARGET" in
+  linux)
+    mv "$CRIMSON_PKG/camouwolf" "$CRIMSON_PKG/crimson"
+    rm -rf "$CRIMSON_PKG/linux-desktop"
+    ;;
+  windows)
+    mv "$CRIMSON_PKG/camouwolf.exe" "$CRIMSON_PKG/crimson.exe"
+    ;;
+  macos)
+    mv "$CRIMSON_PKG/Camouwolf.app" "$CRIMSON_PKG/Crimson.app"
+    mv "$CRIMSON_PKG/Crimson.app/Contents/MacOS/camouwolf" "$CRIMSON_PKG/Crimson.app/Contents/MacOS/crimson"
+    python3 - "$CRIMSON_PKG/Crimson.app/Contents/Info.plist" <<'PY'
+import plistlib, sys
+path = sys.argv[1]
+with open(path, "rb") as fh:
+    info = plistlib.load(fh)
+info["CFBundleExecutable"] = "crimson"
+info["CFBundleName"] = "Crimson"
+info["CFBundleDisplayName"] = "Crimson"
+with open(path, "wb") as fh:
+    plistlib.dump(info, fh)
+PY
+    ;;
+esac
+( cd "$STAGE" && zip -qry "$CRIMSON_DIST/$CRIMSON_ARCHIVE" "$CRIMSON_PREFIX" )
+( cd "$CRIMSON_DIST" && sha256sum "$CRIMSON_ARCHIVE" > "$CRIMSON_ARCHIVE.sha256" )
+echo "--> $CRIMSON_DIST/$CRIMSON_ARCHIVE ($(du -h "$CRIMSON_DIST/$CRIMSON_ARCHIVE" | cut -f1))"
+
 # Font bundle + fontconfig. Required: the launcher claims fonts on the
 # understanding that this exact bundle ships beside the binary, so a package
 # without it would claim fonts it cannot render.

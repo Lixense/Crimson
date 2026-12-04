@@ -536,6 +536,13 @@ jobs:
         run: python3 -m ci.run_build --target "${{ inputs.target }}" --arch "${{ inputs.arch }}" --package-only
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          name: Crimson-${{ inputs.target }}-${{ inputs.arch }}
+          path: browser/dist/crimson/*
+          compression-level: 0 # already a zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
           name: CamouwolfBuilds-${{ inputs.target }}-${{ inputs.arch }}
-          path: browser/dist/*
+          path: |
+            browser/dist/*.zip
+            browser/dist/*.sha256
           compression-level: 0 # already a zip

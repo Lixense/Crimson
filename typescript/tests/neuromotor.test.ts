@@ -91,12 +91,40 @@ describe("neuromotor", () => {
 			const { dx, dy } = sampleClickDrift(rng);
 			expect(Math.hypot(dx, dy)).toBeLessThanOrEqual(1.55);
 		}
-		const drift = generateIdleDrift([100, 200], 400, 2.5, seededRng(55));
-		expect(drift.length).toBeGreaterThanOrEqual(4);
+		const drift = generateIdleDrift([100.3, 200.7], 400, 2.5, seededRng(55));
+		expect(drift.length).toBeGreaterThanOrEqual(1);
 		for (const s of drift) {
+			expect(Number.isInteger(s.x)).toBe(true);
+			expect(Number.isInteger(s.y)).toBe(true);
 			expect(Math.abs(s.x - 100)).toBeLessThanOrEqual(5);
-			expect(Math.abs(s.y - 200)).toBeLessThanOrEqual(5);
+			expect(Math.abs(s.y - 201)).toBeLessThanOrEqual(5);
 		}
+		const shortMove = generateTrajectory([100.2, 100.3], [100.6, 100.9], {
+			rng: seededRng(3),
+		});
+		expect(shortMove).toHaveLength(1);
+		expect(shortMove[0].x).toBe(101);
+		expect(shortMove[0].y).toBe(101);
+	});
+
+	it("emits inter-click gap and distinct holds on double-click", async () => {
+		const eng = neuromotor();
+		const recorded: any[] = [];
+		const page = {};
+		await eng.options.press?.(page, "left", 2, {
+			default: async () => {},
+			rng: seededRng(7),
+			play: async (steps: any[]) => {
+				recorded.push(...steps);
+			},
+		} as any);
+		const sleeps = recorded.filter((s) => s[0] === "sleep").map((s) => s[1]);
+		expect(sleeps).toHaveLength(2);
+		expect(sleeps[1]).toBeGreaterThanOrEqual(65);
+		expect(sleeps[1]).toBeLessThanOrEqual(145);
+		const ups = recorded.filter((s) => s[0] === "up").map((s) => s[2]);
+		expect(ups).toHaveLength(2);
+		expect(ups[0]).not.toBe(ups[1]);
 	});
 
 	it("handles digraphs, typos, and scroll totals", () => {

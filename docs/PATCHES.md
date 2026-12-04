@@ -1,6 +1,6 @@
 # The patch series
 
-45 diffs in `browser/patches/`, applied in `series` order against the Chromium
+46 diffs in `browser/patches/`, applied in `series` order against the Chromium
 tag pinned in `browser/upstream.sh`.
 
 Two rules govern all of them:
@@ -1073,7 +1073,10 @@ behaviors that never happen when DevTools is closed:
 
 During `V8ConsoleMessage::wrapArguments()` only (scoped via a thread-local RAII
 guard), `getErrorProperty()` walks own and prototype descriptors reading pure
-data properties without invoking getters or proxies, and `kTable` skips
+data properties without invoking getters or proxies, `ValueMirror::getProperties()`
+skips builtin getter evaluation (closing `Object.create(new Error())` preview
+probes while keeping data-property previews like `console.log({foo: "bar"})`),
+`clientMirror()` skips array `length` getters, and `kTable` skips
 `wrapTable()` / object preview generation. Uncaught exceptions
 (`Runtime.exceptionThrown` / `page.on("pageerror")`) and explicit
 `Runtime.evaluate` calls run outside `wrapArguments()` and retain full stack

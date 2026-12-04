@@ -120,7 +120,7 @@ def generate_trajectory(
     dist = math.hypot(dx, dy)
 
     if dist < 1.5:
-        return [TrajectoryStep(x=x1, y=y1, dt_ms=round(8.0 + 4.0 * u(), 2))]
+        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=round(8.0 + 4.0 * u(), 2))]
 
     duration_ms = fitts_duration_ms(dist, target_width=target_width, rng=u)
     duration_s = duration_ms / 1000.0
@@ -159,7 +159,7 @@ def generate_trajectory(
             dts.append(dt)
 
     if not timestamps:
-        return [TrajectoryStep(x=x1, y=y1, dt_ms=8.0)]
+        return [TrajectoryStep(x=float(round(x1)), y=float(round(y1)), dt_ms=8.0)]
 
     # Integrate primary and corrective lognormal speed profiles.
     v1_vals = [_lognormal_pdf(t, 0.0, mu1, sigma1) for t in timestamps]
@@ -278,16 +278,24 @@ def generate_idle_drift(
     x, y = float(pos[0]), float(pos[1])
     steps: List[TrajectoryStep] = []
     elapsed = 0.0
-    freq = 1.4 + 1.8 * u()
-    phase_x = 2.0 * math.pi * u()
-    phase_y = 2.0 * math.pi * u()
+    ou_x = 0.0
+    ou_y = 0.0
+    prev_ix, prev_iy = round(x), round(y)
+    pending_dt = 0.0
+    sigma = max(0.35, amplitude * 0.35)
     while elapsed < duration_ms:
         dt = max(25.0, min(95.0, 52.0 + _gauss(u, 0.0, 14.0)))
         elapsed += dt
-        t = elapsed / 1000.0
-        ox = amplitude * 0.5 * math.sin(2.0 * math.pi * freq * t + phase_x) + _gauss(u, 0.0, 0.25)
-        oy = amplitude * 0.5 * math.cos(2.0 * math.pi * freq * 0.8 * t + phase_y) + _gauss(u, 0.0, 0.25)
-        steps.append(TrajectoryStep(x=round(x + ox, 2), y=round(y + oy, 2), dt_ms=round(dt, 2)))
+        pending_dt += dt
+        # Mean-reverting OU walk (avoids pure sinusoidal FFT peaks) clamped to amplitude.
+        ou_x = max(-amplitude, min(amplitude, 0.78 * ou_x + _gauss(u, 0.0, sigma)))
+        ou_y = max(-amplitude, min(amplitude, 0.78 * ou_y + _gauss(u, 0.0, sigma)))
+        ix, iy = round(x + ou_x), round(y + ou_y)
+        if ix == prev_ix and iy == prev_iy and elapsed < duration_ms:
+            continue
+        prev_ix, prev_iy = ix, iy
+        steps.append(TrajectoryStep(x=float(ix), y=float(iy), dt_ms=round(pending_dt, 2)))
+        pending_dt = 0.0
     return steps
 
 

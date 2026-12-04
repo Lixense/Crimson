@@ -88,9 +88,32 @@ def test_click_drift_and_idle_drift():
     for _ in range(30):
         dx, dy = sample_click_drift(rng=rng)
         assert math.hypot(dx, dy) <= 1.55
-    drift = generate_idle_drift((100.0, 200.0), duration_ms=400.0, rng=random.Random(55))
-    assert len(drift) >= 4
-    assert all(abs(s.x - 100.0) <= 5.0 and abs(s.y - 200.0) <= 5.0 for s in drift)
+    drift = generate_idle_drift((100.3, 200.7), duration_ms=400.0, rng=random.Random(55))
+    assert len(drift) >= 1
+    assert all(s.x == round(s.x) and s.y == round(s.y) for s in drift)
+    assert all(abs(s.x - 100.0) <= 5.0 and abs(s.y - 201.0) <= 5.0 for s in drift)
+
+
+def test_short_move_snaps_to_integers():
+    steps = generate_trajectory((100.2, 100.3), (100.6, 100.9), rng=random.Random(3))
+    assert len(steps) == 1
+    assert steps[0].x == 101.0 and steps[0].y == 101.0
+
+
+def test_double_click_has_inter_click_gap_and_distinct_holds():
+    class DummyPage:
+        pass
+
+    eng = neuromotor()
+    page = DummyPage()
+    recorded = []
+    eng['options']['press'](page, 'left', 2, default=None, rng=random.Random(7).random, play=recorded.extend)
+    sleeps = [s[1] for s in recorded if s[0] == 'sleep']
+    assert len(sleeps) == 2
+    assert 65.0 <= sleeps[1] <= 145.0
+    ups = [s[2] for s in recorded if s[0] == 'up']
+    assert len(ups) == 2
+    assert ups[0] != ups[1]
 
 
 def test_typing_plan_handles_digraphs_and_typos():

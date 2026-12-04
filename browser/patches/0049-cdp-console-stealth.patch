@@ -88,7 +88,15 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
    v8::Local<v8::Value> descriptor;
    if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
      return v8::MaybeLocal<v8::Value>();
-@@ -1959,7 +2007,8 @@
+@@ -1779,6 +1827,7 @@
+           isAccessorProperty = getterMirror || setterMirror;
+           if (name != "__proto__" && !getterFunction.IsEmpty() &&
+               isBuiltinGetter(getterFunction) &&
++              !ScopedConsoleWrap::IsActive() &&
+               !doesAttributeHaveObservableSideEffectOnGet(context, object,
+                                                           v8Name)) {
+             v8::TryCatch tryCatchFunction(isolate);
+@@ -1959,7 +2008,8 @@
      return std::make_unique<ObjectMirror>(
          value, RemoteObject::SubtypeEnum::Error, description);
    }

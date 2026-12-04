@@ -187,10 +187,16 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 				"./neuromotor.js"
 			);
 			let [cx, cy] = getStart(page, rng);
-			const { settleMs, holdMs } = sampleClickTimings(rng);
-			const { dx, dy } = sampleClickDrift(rng);
+			let { settleMs, holdMs } = sampleClickTimings(rng);
 			const steps: any[] = [["sleep", Number(settleMs.toFixed(2))]];
-			for (let i = 0; i < Math.max(1, clickCount); i++) {
+			const totalClicks = Math.max(1, clickCount);
+			for (let i = 0; i < totalClicks; i++) {
+				if (i > 0) {
+					const gapMs = 65 + 80 * rng();
+					steps.push(["sleep", Number(gapMs.toFixed(2))]);
+					({ holdMs } = sampleClickTimings(rng));
+				}
+				const { dx, dy } = sampleClickDrift(rng);
 				steps.push(["down", button, 0]);
 				const nx = Math.round(cx + dx);
 				const ny = Math.round(cy + dy);

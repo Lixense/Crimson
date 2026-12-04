@@ -107,7 +107,13 @@ export function generateTrajectory(
 	const dist = Math.hypot(dx, dy);
 
 	if (dist < 1.5) {
-		return [{ x: x1, y: y1, dtMs: Number((8 + 4 * u()).toFixed(2)) }];
+		return [
+			{
+				x: Math.round(x1),
+				y: Math.round(y1),
+				dtMs: Number((8 + 4 * u()).toFixed(2)),
+			},
+		];
 	}
 
 	const durationMs = fittsDurationMs(dist, targetWidth, u);
@@ -148,7 +154,7 @@ export function generateTrajectory(
 	}
 
 	if (!timestamps.length) {
-		return [{ x: x1, y: y1, dtMs: 8 }];
+		return [{ x: Math.round(x1), y: Math.round(y1), dtMs: 8 }];
 	}
 
 	const v1Vals = timestamps.map((t) => lognormalPdf(t, 0, mu1, sigma1));
@@ -286,24 +292,37 @@ export function generateIdleDrift(
 	const [x, y] = pos;
 	const steps: TrajectoryStep[] = [];
 	let elapsed = 0;
-	const freq = 1.4 + 1.8 * rng();
-	const phaseX = 2 * Math.PI * rng();
-	const phaseY = 2 * Math.PI * rng();
+	let ouX = 0;
+	let ouY = 0;
+	let prevIx = Math.round(x);
+	let prevIy = Math.round(y);
+	let pendingDt = 0;
+	const sigma = Math.max(0.35, amplitude * 0.35);
 	while (elapsed < durationMs) {
 		const dt = Math.max(25, Math.min(95, 52 + gauss(rng, 0, 14)));
 		elapsed += dt;
-		const t = elapsed / 1000;
-		const ox =
-			amplitude * 0.5 * Math.sin(2 * Math.PI * freq * t + phaseX) +
-			gauss(rng, 0, 0.25);
-		const oy =
-			amplitude * 0.5 * Math.cos(2 * Math.PI * freq * 0.8 * t + phaseY) +
-			gauss(rng, 0, 0.25);
+		pendingDt += dt;
+		ouX = Math.max(
+			-amplitude,
+			Math.min(amplitude, 0.78 * ouX + gauss(rng, 0, sigma)),
+		);
+		ouY = Math.max(
+			-amplitude,
+			Math.min(amplitude, 0.78 * ouY + gauss(rng, 0, sigma)),
+		);
+		const ix = Math.round(x + ouX);
+		const iy = Math.round(y + ouY);
+		if (ix === prevIx && iy === prevIy && elapsed < durationMs) {
+			continue;
+		}
+		prevIx = ix;
+		prevIy = iy;
 		steps.push({
-			x: Number((x + ox).toFixed(2)),
-			y: Number((y + oy).toFixed(2)),
-			dtMs: Number(dt.toFixed(2)),
+			x: ix,
+			y: iy,
+			dtMs: Number(pendingDt.toFixed(2)),
 		});
+		pendingDt = 0;
 	}
 	return steps;
 }

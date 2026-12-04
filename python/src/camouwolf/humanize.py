@@ -141,9 +141,15 @@ def neuromotor(
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
         cx, cy = _get_pos(page, rng)
         settle_ms, hold_ms = sample_click_timings(rng=rng)
-        dx, dy = sample_click_drift(rng=rng)
         steps: list[Any] = [('sleep', round(settle_ms, 2))]
-        for _ in range(max(1, int(click_count))):
+        total_clicks = max(1, int(click_count))
+        for i in range(total_clicks):
+            if i > 0:
+                # Fresh inter-click gap and hold/drift per click in double/triple clicks.
+                gap_ms = 65.0 + 80.0 * rng()
+                steps.append(('sleep', round(gap_ms, 2)))
+                _, hold_ms = sample_click_timings(rng=rng)
+            dx, dy = sample_click_drift(rng=rng)
             steps.append(('down', button, 0))
             nx, ny = float(round(cx + dx)), float(round(cy + dy))
             if nx != cx or ny != cy:

@@ -1,14 +1,16 @@
-/* Crimson Browser — Interactive Workbench & Engine Inspector
- * Zero build step, zero external dependencies, works over file:// or HTTP.
+/* Crimson Browser — Interactive Product Preview, Quickstart, RAM Calculator & Tech Drawer
+ * Zero build step, zero external dependencies, works cleanly over file:// or HTTP.
  */
 (function () {
   "use strict";
 
   /* ------------------------------------------------------------------
-   * 1. Mobile Navigation Toggle
+   * 1. Mobile Navigation & Engineering Drawer Deep-Link
    * ------------------------------------------------------------------ */
   var navToggle = document.getElementById("nav-toggle");
   var siteNav = document.getElementById("site-nav");
+  var techDrawer = document.getElementById("tech-drawer");
+
   if (navToggle && siteNav) {
     navToggle.addEventListener("click", function () {
       var open = siteNav.classList.toggle("is-open");
@@ -22,479 +24,357 @@
     });
   }
 
+  document.querySelectorAll('[data-open-drawer="true"]').forEach(function (link) {
+    link.addEventListener("click", function () {
+      if (techDrawer) techDrawer.open = true;
+    });
+  });
+
+  if (window.location.hash === "#engineering-notes" && techDrawer) {
+    techDrawer.open = true;
+  }
+
   /* ------------------------------------------------------------------
-   * 2. First-Viewport Interactive Engine Signal Inspector
+   * 2. Hero Live Session Preview (Plain-English Buyer Comparison)
    * ------------------------------------------------------------------ */
-  var INSPECTOR_DATA = {
-    identity: {
-      title: "Window, Worker & HTTP Client Hints",
+  var PREVIEW_DATA = {
+    stealth: {
       crimson: {
-        verdict: "C++ UNIFIED",
-        clean: true,
-        patch: "Patches 0001–0005",
-        copy: "Identity JSON is inherited via process environment at spawn before V8 or the sandbox initializes. Main frames, Web Workers, Service Workers, and server-side Sec-CH-UA-* headers read the exact same C++ struct with zero prototype mutations.",
-        code: "navigator.webdriver === false // compiled C++ return; Function.prototype.toString intact"
+        pill: "Ready Out of Box",
+        sub: "Real Chrome headers, GPU, audio & OS fonts",
+        ok: true,
+        summary:
+          "Every browser check—window, background workers, WebGL hardware, and HTTP headers—agrees automatically with zero startup flags or JavaScript shims.",
+        snippet: 'with Crimson(proxy="socks5://user:pass@us.proxy:1080", geoip=True) as browser:'
       },
-      "js-shim": {
-        verdict: "WORKER DRIFT",
-        clean: false,
-        patch: "addInitScript() shim",
-        copy: "JavaScript overrides run after document creation inside page frames only. Dedicated Workers, Service Workers, and initial HTTP Sec-CH-UA-Platform headers still report the real host OS and hardware.",
-        code: "window.navigator.platform !== worker.navigator.platform // detectable cross-context mismatch"
+      standard: {
+        pill: "Flags Exposed",
+        sub: "Headless & webdriver signals visible to sites",
+        ok: false,
+        summary:
+          "Standard headless Chrome exposes automation flags on startup, and injected JS stealth plugins leave mismatches inside Web Workers and HTTP headers.",
+        snippet: "// JS stealth plugins run too late to fix initial HTTP hints or Workers"
       }
     },
-    cdp: {
-      title: "CDP Runtime.enable Console Serialization",
+    proxy: {
       crimson: {
-        verdict: "GUARDED",
-        clean: true,
-        patch: "Patch 0049 · V8 Inspector",
-        copy: "A thread-local RAII guard inside V8ConsoleMessage::wrapArguments() skips getter invocation on Error prototypes and bypasses deep console.table() preview generation while preserving full pageerror stacks.",
-        code: "console.table(rows50x10) // ~1.1 ms (matches stock Chrome with DevTools closed)"
+        pill: "Zero IP Leaks",
+        sub: "1-line login; timezone & WebRTC auto-synced",
+        ok: true,
+        summary:
+          "Pass authenticated SOCKS5 or HTTP proxies directly in one URL. With geoip=True, Crimson matches timezone, locale, and WebRTC exit IP automatically.",
+        snippet: 'Crimson(proxy="socks5://user:pass@de.proxy:1080", geoip=True)'
       },
-      "js-shim": {
-        verdict: "GETTER TRAP",
-        clean: false,
-        patch: "Unpatched V8 Inspector",
-        copy: "Enabling CDP Runtime.enable invokes Error.prepareStackTrace and prototype name getters whenever a page logs an Error, and stalls console.table() for 1,000–6,000 ms building preview trees.",
-        code: "console.log(Object.create(new Error())) // triggers getter side-effect under CDP"
+      standard: {
+        pill: "Needs Relay",
+        sub: "No SOCKS5 login; host WebRTC & timezone drift",
+        ok: false,
+        summary:
+          "Stock Chrome rejects inline SOCKS5 username/password proxies without a local forwarder script and can leak host timezone or UDP addresses.",
+        snippet: "ERR_NO_SUPPORTED_PROXIES // stock Chrome rejects SOCKS5 auth"
       }
     },
-    webrtc: {
-      title: "WebRTC Candidates & SOCKS5 UDP Relay",
+    human: {
       crimson: {
-        verdict: "EXIT-IP BOUND",
-        clean: true,
-        patch: "Patches 0030 · 0031 · 0041",
-        copy: "Full RFC 1929 SOCKS5 username/password auth operates natively on both TCP and UDP ASSOCIATE sockets. With geoip=True, the resolved exit IP binds directly into WebRTC candidates without an extra network call.",
-        code: "proxy=\"socks5://user:pass@exit.example:1080\", geoip=True // TCP + UDP exit aligned"
+        pill: "Built-In",
+        sub: "Natural curves, target settle pause & cadence",
+        ok: true,
+        summary:
+          "Set humanize=True once. Clicks, scrolls, and typing follow realistic human motion curves, auto-wait for buttons to stabilize, and pause naturally before pressing.",
+        snippet: 'page.click("#checkout", human_config={"wpm": 72})'
       },
-      "js-shim": {
-        verdict: "STUN / AUTH GAP",
-        clean: false,
-        patch: "Stock Chromium Net",
-        copy: "Stock Chromium cannot authenticate to SOCKS5 proxies natively and requires local sidecar relays; misconfigured ICE handling leaks host LAN or public IPv6 candidates directly over UDP.",
-        code: "ERR_NO_SUPPORTED_PROXIES // Chromium rejects inline SOCKS5 credentials by default"
+      standard: {
+        pill: "Robotic 0 ms",
+        sub: "Instant teleport clicks & uniform keystrokes",
+        ok: false,
+        summary:
+          "Default automation drivers teleport the cursor straight to element centers and click in 0 milliseconds with machine-uniform timing.",
+        snippet: "element.click() // instant 0 ms jump with zero pointer trajectory"
       }
     },
-    context: {
-      title: "Per-Context Identity Isolation",
+    memory: {
       crimson: {
-        verdict: "1 PROCESS",
-        clean: true,
-        patch: "Patch 0034 · Target CDP",
-        copy: "NewContext() assigns an independent GPU, font list, locale, timezone, header set, and WebRTC address via Target.setBrowserContextIdentity before the context's first renderer process spawns.",
-        code: "ctx_b = NewContext(browser, proxy=eu_proxy) // isolated identity, shared browser RAM"
+        pill: "~1.0 GB RAM",
+        sub: "Shared ContextPool inside one browser process",
+        ok: true,
+        summary:
+          "ContextPool runs 25 completely isolated identities—separate cookies, proxies, GPUs, and timezones—inside a single shared Chrome engine.",
+        snippet: "pool = ContextPool(browser, max_size=25, max_uses=50)"
       },
-      "js-shim": {
-        verdict: "HEAVY / LEAKY",
-        clean: false,
-        patch: "Emulation overrides",
-        copy: "Playwright emulation overrides patch page values without changing GPU/font/worker identity, forcing teams to launch a full standalone browser process per concurrent session.",
-        code: "10 identities = 10 browser + 10 GPU + 10 network processes (~2+ GB base overhead)"
+      standard: {
+        pill: "~7.5 GB RAM",
+        sub: "25 separate full browser processes spawned",
+        ok: false,
+        summary:
+          "Without engine-level context isolation, running 25 clean profiles forces you to spawn 25 full browsers—multiplying your monthly cloud VPS bill.",
+        snippet: "25 profiles x ~300 MB = ~7.5 GB RAM (requires 16 GB VPS)"
       }
     },
-    startup: {
-      title: "Zero-Flag Process Launch & Proxy Hygiene",
+    updates: {
       crimson: {
-        verdict: "SILENT BOOT",
-        clean: true,
-        patch: "Patches 0017 · 0051",
-        copy: "Launching the Crimson binary directly with zero CLI flags activates safe stealth defaults automatically. When proxied, patch 0051 strips leaked Proxy-Connection headers and normalizes proxy timing tells.",
-        code: "./crimson https://example.com // zero automation flags, zero Proxy-Connection leaks"
+        pill: "Always Current",
+        sub: "Rebased onto official Chrome every 2 weeks",
+        ok: true,
+        summary:
+          "Crimson rebases onto official Chrome Stable every two weeks with 20-minute warm CI builds, keeping your browser version indistinguishable from everyday users.",
+        snippet: "crimson fetch  # pulls latest ~200 MB Chrome Stable build"
       },
-      "js-shim": {
-        verdict: "FLAG TELLS",
-        clean: false,
-        patch: "Default driver switches",
-        copy: "Standard automation launches pass --enable-automation and expose proxy-induced header artifacts unless every caller manually maintains fragile flag blacklists across Chromium versions.",
-        code: "--enable-automation // sets navigator.webdriver=true and alters browser infobar state"
+      standard: {
+        pill: "Lags Months",
+        sub: "Antidetect forks & plugins fall behind Chrome",
+        ok: false,
+        summary:
+          "Heavy antidetect desktop apps often trail official Chrome by months, turning an outdated browser version string into an easy signal.",
+        snippet: "User-Agent: Chrome/130.0.0.0 // outdated milestone stands out"
       }
     }
   };
 
-  var inspectorMode = "crimson";
-  var activePlane = "identity";
+  var previewMode = "crimson";
+  var activeCheck = "stealth";
+  var previewModeBtns = document.querySelectorAll("[data-preview-mode]");
+  var previewRows = document.querySelectorAll("[data-check]");
+  var previewSummary = document.getElementById("preview-summary");
+  var previewSnippet = document.getElementById("preview-snippet");
 
-  var modeButtons = document.querySelectorAll("[data-inspector-mode]");
-  var planeRows = document.querySelectorAll("[data-plane]");
-  var detailTitle = document.getElementById("inspector-detail-title");
-  var detailPatch = document.getElementById("inspector-patch-id");
-  var detailCopy = document.getElementById("inspector-detail-copy");
-  var detailCode = document.getElementById("inspector-code-line");
-
-  function renderInspector() {
-    modeButtons.forEach(function (btn) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.inspectorMode === inspectorMode));
+  function renderPreview() {
+    previewModeBtns.forEach(function (btn) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.previewMode === previewMode));
     });
 
-    Object.keys(INSPECTOR_DATA).forEach(function (key) {
-      var badge = document.querySelector('[data-verdict="' + key + '"]');
-      if (!badge) return;
-      var entry = INSPECTOR_DATA[key][inspectorMode];
-      badge.textContent = entry.verdict;
-      badge.classList.toggle("is-clean", entry.clean);
-      badge.classList.toggle("is-exposed", !entry.clean);
+    Object.keys(PREVIEW_DATA).forEach(function (key) {
+      var pill = document.querySelector('[data-pill="' + key + '"]');
+      var sub = document.querySelector('[data-sub="' + key + '"]');
+      var state = PREVIEW_DATA[key][previewMode];
+      if (pill) {
+        pill.textContent = state.pill;
+        pill.classList.toggle("is-ok", state.ok);
+        pill.classList.toggle("is-bad", !state.ok);
+      }
+      if (sub) {
+        sub.textContent = state.sub;
+      }
     });
 
-    planeRows.forEach(function (row) {
-      row.setAttribute("aria-selected", String(row.dataset.plane === activePlane));
+    previewRows.forEach(function (row) {
+      row.setAttribute("aria-selected", String(row.dataset.check === activeCheck));
     });
 
-    var current = INSPECTOR_DATA[activePlane];
-    var view = current[inspectorMode];
-    if (detailTitle) detailTitle.textContent = current.title;
-    if (detailPatch) detailPatch.textContent = view.patch;
-    if (detailCopy) detailCopy.textContent = view.copy;
-    if (detailCode) detailCode.textContent = view.code;
+    var activeState = PREVIEW_DATA[activeCheck][previewMode];
+    if (previewSummary) previewSummary.textContent = activeState.summary;
+    if (previewSnippet) previewSnippet.textContent = activeState.snippet;
   }
 
-  modeButtons.forEach(function (btn) {
+  previewModeBtns.forEach(function (btn) {
     btn.addEventListener("click", function () {
-      inspectorMode = btn.dataset.inspectorMode;
-      renderInspector();
+      previewMode = btn.dataset.previewMode;
+      renderPreview();
     });
   });
 
-  planeRows.forEach(function (row) {
+  previewRows.forEach(function (row) {
     row.addEventListener("click", function () {
-      activePlane = row.dataset.plane;
-      renderInspector();
+      activeCheck = row.dataset.check;
+      renderPreview();
     });
   });
 
-  renderInspector();
+  renderPreview();
 
   /* ------------------------------------------------------------------
-   * 3. Interactive Multi-SDK Code Switcher
+   * 3. Concise 6-12 Line Quickstart Switcher
    * ------------------------------------------------------------------ */
   var SDK_SNIPPETS = {
     python: {
-      filename: "session.py",
-      runtime: "Python 3.11+ · Playwright < 1.63",
-      title: "Playwright (Python) — Multi-Context & Persistent Profiles",
-      desc: "Draw coherent Chromium 158 identities with zero-extra-call GeoIP WebRTC binding, RFC 1929 SOCKS5 auth, unpacked extensions, and actionability-aware neuromotor input.",
+      filename: "quickstart.py",
+      runtime: "Python 3.11+ · Playwright",
+      title: "Python Quickstart",
+      desc: "One import gives you a stealth Chrome session with inline SOCKS5 auth, automatic GeoIP timezone & WebRTC matching, and humanized clicks.",
       install: 'pip install -U "crimson-browser[geoip]" && crimson fetch',
       highlights: [
-        "NewContext() isolates GPU, fonts, headers & WebRTC inside one process",
-        "humanize=True auto-waits for visibility, enabled & stability + per-call human_config",
-        "launch_persistent_context() loads unpacked extension_paths cleanly"
+        "Zero startup flags—coherent identity works out of the box",
+        "Scale to dozens of isolated sessions with ContextPool",
+        "Supports unpacked Chrome extensions via extension_paths"
       ],
       raw: [
-        'from crimson.sync_api import Crimson, NewContext, launch_persistent_context',
-        '',
-        '# 1. Single browser process, multiple isolated identities via NewContext()',
-        'with Crimson(',
-        '    os="windows",',
-        '    proxy="socks5://user:pass@us-exit.proxy.example:1080",',
-        '    geoip=True,          # resolves TZ/locale + injects WebRTC exit IP (0 extra calls)',
-        '    humanize=True,       # Sigma-Lognormal cursor + auto-wait actionability',
-        ') as browser:',
-        '    page = browser.new_page()',
-        '    page.goto("https://example.com/checkout")',
-        '    # Auto-waits until visible/enabled/stable; accepts per-call human_config',
-        '    page.click("#submit-order", human_config={"overshoot_prob": 0.18, "wpm": 68})',
-        '',
-        '    # Spawn a second coherent identity inside the same Chromium process',
-        '    eu_ctx = NewContext(browser, proxy="socks5://user:pass@de-exit.proxy.example:1080")',
-        '    eu_page = eu_ctx.new_page()',
-        '    eu_page.goto("https://example.com/pricing")',
-        '',
-        '# 2. Persistent profile with unpacked Chrome extensions',
-        'with launch_persistent_context(',
-        '    user_data_dir="./profiles/work-01",',
-        '    extension_paths=["./extensions/privacy-guard"],',
-        '    proxy="socks5://user:pass@us-exit.proxy.example:1080",',
-        '    geoip=True,',
-        '    humanize=True,',
-        ') as context:',
-        '    context.pages[0].goto("https://example.com/dashboard")'
+        "from crimson import Crimson",
+        "",
+        "with Crimson(",
+        '    proxy="socks5://user:pass@us.proxy.example:1080",',
+        "    geoip=True,      # syncs timezone, locale & WebRTC IP",
+        "    humanize=True,   # natural mouse curves & typing",
+        ") as browser:",
+        "    page = browser.new_page()",
+        '    page.goto("https://example.com")',
+        '    page.click("button[type=submit]")'
       ].join("\n"),
       html: [
-        '<span class="tok-kw">from</span> crimson.sync_api <span class="tok-kw">import</span> <span class="tok-type">Crimson</span>, <span class="tok-fn">NewContext</span>, <span class="tok-fn">launch_persistent_context</span>',
-        '',
-        '<span class="tok-cm"># 1. Single browser process, multiple isolated identities via NewContext()</span>',
+        '<span class="tok-kw">from</span> crimson <span class="tok-kw">import</span> <span class="tok-type">Crimson</span>',
+        "",
         '<span class="tok-kw">with</span> <span class="tok-type">Crimson</span>(',
-        '    os=<span class="tok-str">"windows"</span>,',
-        '    proxy=<span class="tok-str">"socks5://user:pass@us-exit.proxy.example:1080"</span>,',
-        '    geoip=<span class="tok-kw">True</span>,          <span class="tok-cm"># resolves TZ/locale + injects WebRTC exit IP (0 extra calls)</span>',
-        '    humanize=<span class="tok-kw">True</span>,       <span class="tok-cm"># Sigma-Lognormal cursor + auto-wait actionability</span>',
+        '    proxy=<span class="tok-str">"socks5://user:pass@us.proxy.example:1080"</span>,',
+        '    geoip=<span class="tok-kw">True</span>,      <span class="tok-cm"># syncs timezone, locale &amp; WebRTC IP</span>',
+        '    humanize=<span class="tok-kw">True</span>,   <span class="tok-cm"># natural mouse curves &amp; typing</span>',
         ') <span class="tok-kw">as</span> browser:',
         '    page = browser.<span class="tok-fn">new_page</span>()',
-        '    page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/checkout"</span>)',
-        '    <span class="tok-cm"># Auto-waits until visible/enabled/stable; accepts per-call human_config</span>',
-        '    page.<span class="tok-fn">click</span>(<span class="tok-str">"#submit-order"</span>, human_config={<span class="tok-str">"overshoot_prob"</span>: <span class="tok-num">0.18</span>, <span class="tok-str">"wpm"</span>: <span class="tok-num">68</span>})',
-        '',
-        '    <span class="tok-cm"># Spawn a second coherent identity inside the same Chromium process</span>',
-        '    eu_ctx = <span class="tok-fn">NewContext</span>(browser, proxy=<span class="tok-str">"socks5://user:pass@de-exit.proxy.example:1080"</span>)',
-        '    eu_page = eu_ctx.<span class="tok-fn">new_page</span>()',
-        '    eu_page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/pricing"</span>)',
-        '',
-        '<span class="tok-cm"># 2. Persistent profile with unpacked Chrome extensions</span>',
-        '<span class="tok-kw">with</span> <span class="tok-fn">launch_persistent_context</span>(',
-        '    user_data_dir=<span class="tok-str">"./profiles/work-01"</span>,',
-        '    extension_paths=[<span class="tok-str">"./extensions/privacy-guard"</span>],',
-        '    proxy=<span class="tok-str">"socks5://user:pass@us-exit.proxy.example:1080"</span>,',
-        '    geoip=<span class="tok-kw">True</span>,',
-        '    humanize=<span class="tok-kw">True</span>,',
-        ') <span class="tok-kw">as</span> context:',
-        '    context.pages[<span class="tok-num">0</span>].<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/dashboard"</span>)'
+        '    page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com"</span>)',
+        '    page.<span class="tok-fn">click</span>(<span class="tok-str">"button[type=submit]"</span>)'
       ].join("\n")
     },
 
     typescript: {
-      filename: "session.ts",
-      runtime: "Node.js 22.15+ · TypeScript · Playwright < 1.63",
-      title: "Playwright (TypeScript) — Composable Helpers & NewContext()",
-      desc: "First-class TypeScript parity with buildLaunchOptions(), humanizeBrowser(), NewContext() isolation, and persistent extension profiles.",
+      filename: "quickstart.ts",
+      runtime: "Node.js 22.15+ · TypeScript · Playwright",
+      title: "TypeScript Quickstart",
+      desc: "Launch Crimson directly with launchCrimson() or plug into existing harnesses with ContextPool and NewContext().",
       install: "npm install crimson-browser && npx crimson fetch",
       highlights: [
-        "Composable buildLaunchOptions() and humanizeBrowser() for custom harnesses",
-        "Per-call humanConfig overrides with automatic element actionability",
-        "Native inline SOCKS5 + HTTP proxy credentials with zero sidecar"
+        "First-class launchCrimson(), NewContext() & ContextPool exports",
+        "Inline SOCKS5 & HTTP proxy credentials with zero sidecar",
+        "Auto-waits for elements before humanized clicks and typing"
       ],
       raw: [
-        'import { chromium } from "playwright";',
-        'import { buildLaunchOptions, humanizeBrowser, NewContext } from "crimson-browser";',
-        '',
-        'const options = await buildLaunchOptions({',
-        '  os: "macos",',
-        '  proxy: "socks5://user:pass@us-exit.proxy.example:1080",',
-        '  geoip: true,',
-        '  humanize: true,',
-        '});',
-        '',
-        '// Attach neuromotor input + actionability to a Playwright browser',
-        'const browser = humanizeBrowser(await chromium.launch(options), { os: "macos" });',
-        'const page = await browser.newPage();',
-        'await page.goto("https://example.com/app");',
-        'await page.click("button[type=submit]", { humanConfig: { tremorAmp: 0.55 } });',
-        '',
-        '// Isolated second identity sharing the same Chromium 158 binary',
-        'const jpCtx = await NewContext(browser, {',
-        '  proxy: "socks5://user:pass@jp-exit.proxy.example:1080",',
-        '});',
-        'const jpPage = await jpCtx.newPage();',
-        'await jpPage.goto("https://example.com/locale");',
-        '',
-        '// Persistent context with unpacked extensions',
-        'const persistOpts = await buildLaunchOptions({',
-        '  extensionPaths: ["./extensions/helper"],',
-        '  geoip: true,',
-        '});',
-        'const profile = await chromium.launchPersistentContext("./profiles/ts-01", persistOpts);',
-        'await profile.close();',
-        'await browser.close();'
+        'import { launchCrimson } from "crimson-browser";',
+        "",
+        "const browser = await launchCrimson({",
+        '  proxy: "socks5://user:pass@us.proxy.example:1080",',
+        "  geoip: true,",
+        "  humanize: true,",
+        "});",
+        "",
+        "const page = await browser.newPage();",
+        'await page.goto("https://example.com");',
+        'await page.click("button[type=submit]");',
+        "await browser.close();"
       ].join("\n"),
       html: [
-        '<span class="tok-kw">import</span> { chromium } <span class="tok-kw">from</span> <span class="tok-str">"playwright"</span>;',
-        '<span class="tok-kw">import</span> { <span class="tok-fn">buildLaunchOptions</span>, <span class="tok-fn">humanizeBrowser</span>, <span class="tok-fn">NewContext</span> } <span class="tok-kw">from</span> <span class="tok-str">"crimson-browser"</span>;',
-        '',
-        '<span class="tok-kw">const</span> options = <span class="tok-kw">await</span> <span class="tok-fn">buildLaunchOptions</span>({',
-        '  os: <span class="tok-str">"macos"</span>,',
-        '  proxy: <span class="tok-str">"socks5://user:pass@us-exit.proxy.example:1080"</span>,',
+        '<span class="tok-kw">import</span> { <span class="tok-fn">launchCrimson</span> } <span class="tok-kw">from</span> <span class="tok-str">"crimson-browser"</span>;',
+        "",
+        '<span class="tok-kw">const</span> browser = <span class="tok-kw">await</span> <span class="tok-fn">launchCrimson</span>({',
+        '  proxy: <span class="tok-str">"socks5://user:pass@us.proxy.example:1080"</span>,',
         '  geoip: <span class="tok-kw">true</span>,',
         '  humanize: <span class="tok-kw">true</span>,',
-        '});',
-        '',
-        '<span class="tok-cm">// Attach neuromotor input + actionability to a Playwright browser</span>',
-        '<span class="tok-kw">const</span> browser = <span class="tok-fn">humanizeBrowser</span>(<span class="tok-kw">await</span> chromium.<span class="tok-fn">launch</span>(options), { os: <span class="tok-str">"macos"</span> });',
+        "});",
+        "",
         '<span class="tok-kw">const</span> page = <span class="tok-kw">await</span> browser.<span class="tok-fn">newPage</span>();',
-        '<span class="tok-kw">await</span> page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/app"</span>);',
-        '<span class="tok-kw">await</span> page.<span class="tok-fn">click</span>(<span class="tok-str">"button[type=submit]"</span>, { humanConfig: { tremorAmp: <span class="tok-num">0.55</span> } });',
-        '',
-        '<span class="tok-cm">// Isolated second identity sharing the same Chromium 158 binary</span>',
-        '<span class="tok-kw">const</span> jpCtx = <span class="tok-kw">await</span> <span class="tok-fn">NewContext</span>(browser, {',
-        '  proxy: <span class="tok-str">"socks5://user:pass@jp-exit.proxy.example:1080"</span>,',
-        '});',
-        '<span class="tok-kw">const</span> jpPage = <span class="tok-kw">await</span> jpCtx.<span class="tok-fn">newPage</span>();',
-        '<span class="tok-kw">await</span> jpPage.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/locale"</span>);',
-        '',
-        '<span class="tok-cm">// Persistent context with unpacked extensions</span>',
-        '<span class="tok-kw">const</span> persistOpts = <span class="tok-kw">await</span> <span class="tok-fn">buildLaunchOptions</span>({',
-        '  extensionPaths: [<span class="tok-str">"./extensions/helper"</span>],',
-        '  geoip: <span class="tok-kw">true</span>,',
-        '});',
-        '<span class="tok-kw">const</span> profile = <span class="tok-kw">await</span> chromium.<span class="tok-fn">launchPersistentContext</span>(<span class="tok-str">"./profiles/ts-01"</span>, persistOpts);',
-        '<span class="tok-kw">await</span> profile.<span class="tok-fn">close</span>();',
+        '<span class="tok-kw">await</span> page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com"</span>);',
+        '<span class="tok-kw">await</span> page.<span class="tok-fn">click</span>(<span class="tok-str">"button[type=submit]"</span>);',
         '<span class="tok-kw">await</span> browser.<span class="tok-fn">close</span>();'
       ].join("\n")
     },
 
     puppeteer: {
-      filename: "puppeteer-launch.ts",
+      filename: "puppeteer.ts",
       runtime: "Node.js 22.15+ · Puppeteer 22+",
-      title: "Puppeteer Adapter — Zero Stealth-Plugin Overhead",
-      desc: "Plug Crimson's compiled C++ Chromium 158 binary straight into puppeteer-core without puppeteer-extra-stealth or fragile JS prototype patches.",
+      title: "Puppeteer Drop-In",
+      desc: "Run standard Puppeteer scripts on Crimson's native Chrome engine—no puppeteer-extra-stealth plugin needed.",
       install: "npm install crimson-browser puppeteer-core && npx crimson fetch",
       highlights: [
-        "Drops puppeteer-extra-stealth; C++ patches handle identity and CDP console guard",
-        "Supports inline SOCKS5 auth, geoip=true WebRTC binding & extensionPaths",
-        "Returns a standard Puppeteer Browser instance with zero API lock-in"
+        "Drops fragile puppeteer-extra-stealth JS shims completely",
+        "Native SOCKS5 auth, geoip WebRTC sync & extensionPaths",
+        "Returns a standard Puppeteer Browser instance"
       ],
       raw: [
         'import puppeteer from "puppeteer-core";',
-        'import { buildPuppeteerLaunchOptions } from "crimson-browser/puppeteer";',
-        '',
-        'const launchOpts = await buildPuppeteerLaunchOptions({',
-        '  os: "windows",',
-        '  proxy: "socks5://user:pass@uk-exit.proxy.example:1080",',
-        '  geoip: true,',
-        '  userDataDir: "./profiles/pptr-01",',
-        '  extensionPaths: ["./extensions/session-helper"],',
-        '});',
-        '',
-        '// Standard Puppeteer Browser backed by Crimson C++ Chromium 158',
-        'const browser = await puppeteer.launch(launchOpts);',
-        'const page = await browser.newPage();',
-        '',
-        'await page.goto("https://example.com/catalog", { waitUntil: "networkidle2" });',
-        'const title = await page.title();',
-        'console.log("Loaded:", title);',
-        '',
-        'await browser.close();'
+        'import { launchPuppeteer } from "crimson-browser/puppeteer";',
+        "",
+        "const browser = await launchPuppeteer(puppeteer, {",
+        '  proxy: "socks5://user:pass@uk.proxy.example:1080",',
+        "  geoip: true,",
+        "});",
+        "",
+        "const page = await browser.newPage();",
+        'await page.goto("https://example.com", { waitUntil: "networkidle2" });',
+        "await browser.close();"
       ].join("\n"),
       html: [
         '<span class="tok-kw">import</span> puppeteer <span class="tok-kw">from</span> <span class="tok-str">"puppeteer-core"</span>;',
-        '<span class="tok-kw">import</span> { <span class="tok-fn">buildPuppeteerLaunchOptions</span> } <span class="tok-kw">from</span> <span class="tok-str">"crimson-browser/puppeteer"</span>;',
-        '',
-        '<span class="tok-kw">const</span> launchOpts = <span class="tok-kw">await</span> <span class="tok-fn">buildPuppeteerLaunchOptions</span>({',
-        '  os: <span class="tok-str">"windows"</span>,',
-        '  proxy: <span class="tok-str">"socks5://user:pass@uk-exit.proxy.example:1080"</span>,',
+        '<span class="tok-kw">import</span> { <span class="tok-fn">launchPuppeteer</span> } <span class="tok-kw">from</span> <span class="tok-str">"crimson-browser/puppeteer"</span>;',
+        "",
+        '<span class="tok-kw">const</span> browser = <span class="tok-kw">await</span> <span class="tok-fn">launchPuppeteer</span>(puppeteer, {',
+        '  proxy: <span class="tok-str">"socks5://user:pass@uk.proxy.example:1080"</span>,',
         '  geoip: <span class="tok-kw">true</span>,',
-        '  userDataDir: <span class="tok-str">"./profiles/pptr-01"</span>,',
-        '  extensionPaths: [<span class="tok-str">"./extensions/session-helper"</span>],',
-        '});',
-        '',
-        '<span class="tok-cm">// Standard Puppeteer Browser backed by Crimson C++ Chromium 158</span>',
-        '<span class="tok-kw">const</span> browser = <span class="tok-kw">await</span> puppeteer.<span class="tok-fn">launch</span>(launchOpts);',
+        "});",
+        "",
         '<span class="tok-kw">const</span> page = <span class="tok-kw">await</span> browser.<span class="tok-fn">newPage</span>();',
-        '',
-        '<span class="tok-kw">await</span> page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com/catalog"</span>, { waitUntil: <span class="tok-str">"networkidle2"</span> });',
-        '<span class="tok-kw">const</span> title = <span class="tok-kw">await</span> page.<span class="tok-fn">title</span>();',
-        'console.<span class="tok-fn">log</span>(<span class="tok-str">"Loaded:"</span>, title);',
-        '',
+        '<span class="tok-kw">await</span> page.<span class="tok-fn">goto</span>(<span class="tok-str">"https://example.com"</span>, { waitUntil: <span class="tok-str">"networkidle2"</span> });',
         '<span class="tok-kw">await</span> browser.<span class="tok-fn">close</span>();'
       ].join("\n")
     },
 
     selenium: {
-      filename: "selenium_driver.py",
+      filename: "selenium_run.py",
       runtime: "Python 3.11+ · Selenium 4+",
-      title: "Drop-In Selenium WebDriver Adapter",
-      desc: "Keep existing Selenium 4 suites intact while switching the underlying Chrome binary to Crimson's patched Chromium 158 engine and environment identity plumbing.",
+      title: "Selenium WebDriver Drop-In",
+      desc: "Swap selenium.webdriver.Chrome for CrimsonChrome to keep every existing locator while upgrading to native stealth.",
       install: 'pip install -U "crimson-browser[geoip]" selenium && crimson fetch',
       highlights: [
-        "CrimsonChrome configures binary path, audited switches & process identity env",
-        "Supports SOCKS5 auth, geoip=True exit-IP binding & unpacked extension_paths",
-        "Optional dependency: degrades cleanly when selenium is not installed"
+        "1-line replacement for selenium.webdriver.Chrome",
+        "Wires SOCKS5 auth, GeoIP & Chrome extensions automatically",
+        "Zero changes to existing By.* selectors or waits"
       ],
       raw: [
-        'from selenium.webdriver.common.by import By',
-        'from crimson.selenium import CrimsonChrome',
-        '',
-        '# Drop-in replacement for selenium.webdriver.Chrome',
-        'with CrimsonChrome(',
-        '    os="linux",',
-        '    proxy="socks5://user:pass@fr-exit.proxy.example:1080",',
-        '    geoip=True,',
-        '    user_data_dir="./profiles/sel-01",',
-        '    extension_paths=["./extensions/qa-tools"],',
-        ') as driver:',
-        '    driver.get("https://example.com/status")',
-        '    heading = driver.find_element(By.TAG_NAME, "h1").text',
-        '    assert driver.execute_script("return navigator.webdriver") is False',
-        '    print("Verified:", heading)'
+        "from crimson import CrimsonChrome",
+        "from selenium.webdriver.common.by import By",
+        "",
+        "with CrimsonChrome(",
+        '    proxy="socks5://user:pass@fr.proxy.example:1080",',
+        "    geoip=True,",
+        ") as driver:",
+        '    driver.get("https://example.com")',
+        '    print(driver.find_element(By.TAG_NAME, "h1").text)'
       ].join("\n"),
       html: [
+        '<span class="tok-kw">from</span> crimson <span class="tok-kw">import</span> <span class="tok-type">CrimsonChrome</span>',
         '<span class="tok-kw">from</span> selenium.webdriver.common.by <span class="tok-kw">import</span> <span class="tok-type">By</span>',
-        '<span class="tok-kw">from</span> crimson.selenium <span class="tok-kw">import</span> <span class="tok-type">CrimsonChrome</span>',
-        '',
-        '<span class="tok-cm"># Drop-in replacement for selenium.webdriver.Chrome</span>',
+        "",
         '<span class="tok-kw">with</span> <span class="tok-type">CrimsonChrome</span>(',
-        '    os=<span class="tok-str">"linux"</span>,',
-        '    proxy=<span class="tok-str">"socks5://user:pass@fr-exit.proxy.example:1080"</span>,',
+        '    proxy=<span class="tok-str">"socks5://user:pass@fr.proxy.example:1080"</span>,',
         '    geoip=<span class="tok-kw">True</span>,',
-        '    user_data_dir=<span class="tok-str">"./profiles/sel-01"</span>,',
-        '    extension_paths=[<span class="tok-str">"./extensions/qa-tools"</span>],',
         ') <span class="tok-kw">as</span> driver:',
-        '    driver.<span class="tok-fn">get</span>(<span class="tok-str">"https://example.com/status"</span>)',
-        '    heading = driver.<span class="tok-fn">find_element</span>(<span class="tok-type">By</span>.TAG_NAME, <span class="tok-str">"h1"</span>).text',
-        '    <span class="tok-kw">assert</span> driver.<span class="tok-fn">execute_script</span>(<span class="tok-str">"return navigator.webdriver"</span>) <span class="tok-kw">is</span> <span class="tok-kw">False</span>',
-        '    <span class="tok-fn">print</span>(<span class="tok-str">"Verified:"</span>, heading)'
+        '    driver.<span class="tok-fn">get</span>(<span class="tok-str">"https://example.com"</span>)',
+        '    <span class="tok-fn">print</span>(driver.<span class="tok-fn">find_element</span>(<span class="tok-type">By</span>.TAG_NAME, <span class="tok-str">"h1"</span>).text)'
       ].join("\n")
     },
 
     dotnet: {
       filename: "Program.cs",
       runtime: ".NET 8.0 · C# 12 · Microsoft.Playwright",
-      title: ".NET 8 / C# Native Launcher Client",
-      desc: "Strongly typed .NET 8 library mirroring Python and TypeScript options, environment-chunked identity serialization, and license key plumbing.",
+      title: "C# (.NET 8) Client",
+      desc: "Strongly typed .NET 8 launcher configuring Crimson binary paths, inline SOCKS5 auth, GeoIP, and Playwright options.",
       install: "dotnet add package Crimson.Browser",
       highlights: [
-        "Mirrors LaunchOptions across Python, TypeScript, and C#",
-        "Serializes chunked identity environment variables and audited CLI args",
-        "Supports CRIMSON_LICENSE_KEY, GeoIp, SOCKS5 auth & ExtensionPaths"
+        "Same clean options across Python, TypeScript, and C#",
+        "Native SOCKS5 credentials, GeoIp & ExtensionPaths",
+        "Works directly with Microsoft.Playwright on Windows, Linux & Mac"
       ],
       raw: [
-        'using Crimson;',
-        'using Microsoft.Playwright;',
-        '',
-        'var options = new LaunchOptions',
-        '{',
-        '    Os = "windows",',
-        '    Proxy = "socks5://user:pass@us-exit.proxy.example:1080",',
-        '    GeoIp = true,',
-        '    Humanize = true,',
-        '    ExtensionPaths = new[] { "./extensions/enterprise-helper" },',
-        '    LicenseKey = Environment.GetEnvironmentVariable("CRIMSON_LICENSE_KEY")',
-        '};',
-        '',
-        'var launchSpec = CrimsonLauncher.BuildLaunchSpec(options);',
-        '',
-        'using var playwright = await Playwright.CreateAsync();',
-        'await using var context = await playwright.Chromium.LaunchPersistentContextAsync(',
-        '    "./profiles/dotnet-01",',
-        '    new BrowserTypeLaunchPersistentContextOptions',
-        '    {',
-        '        ExecutablePath = launchSpec.ExecutablePath,',
-        '        Args = launchSpec.Args,',
-        '        Env = launchSpec.Environment,',
-        '        Headless = false',
-        '    });',
-        '',
-        'var page = context.Pages[0];',
-        'await page.GotoAsync("https://example.com");'
+        "using Crimson;",
+        "using Microsoft.Playwright;",
+        "",
+        "var spec = CrimsonLauncher.BuildLaunchSpec(new LaunchOptions {",
+        '    Proxy = "socks5://user:pass@us.proxy.example:1080",',
+        "    GeoIp = true, Humanize = true",
+        "});",
+        "using var pw = await Playwright.CreateAsync();",
+        "await using var browser = await pw.Chromium.LaunchAsync(new() {",
+        "    ExecutablePath = spec.ExecutablePath, Args = spec.Args, Env = spec.Environment",
+        "});",
+        'await (await browser.NewPageAsync()).GotoAsync("https://example.com");'
       ].join("\n"),
       html: [
         '<span class="tok-kw">using</span> Crimson;',
         '<span class="tok-kw">using</span> Microsoft.Playwright;',
-        '',
-        '<span class="tok-kw">var</span> options = <span class="tok-kw">new</span> <span class="tok-type">LaunchOptions</span>',
-        '{',
-        '    Os = <span class="tok-str">"windows"</span>,',
-        '    Proxy = <span class="tok-str">"socks5://user:pass@us-exit.proxy.example:1080"</span>,',
-        '    GeoIp = <span class="tok-kw">true</span>,',
-        '    Humanize = <span class="tok-kw">true</span>,',
-        '    ExtensionPaths = <span class="tok-kw">new</span>[] { <span class="tok-str">"./extensions/enterprise-helper"</span> },',
-        '    LicenseKey = <span class="tok-type">Environment</span>.<span class="tok-fn">GetEnvironmentVariable</span>(<span class="tok-str">"CRIMSON_LICENSE_KEY"</span>)',
-        '};',
-        '',
-        '<span class="tok-kw">var</span> launchSpec = <span class="tok-type">CrimsonLauncher</span>.<span class="tok-fn">BuildLaunchSpec</span>(options);',
-        '',
-        '<span class="tok-kw">using var</span> playwright = <span class="tok-kw">await</span> <span class="tok-type">Playwright</span>.<span class="tok-fn">CreateAsync</span>();',
-        '<span class="tok-kw">await using var</span> context = <span class="tok-kw">await</span> playwright.Chromium.<span class="tok-fn">LaunchPersistentContextAsync</span>(',
-        '    <span class="tok-str">"./profiles/dotnet-01"</span>,',
-        '    <span class="tok-kw">new</span> <span class="tok-type">BrowserTypeLaunchPersistentContextOptions</span>',
-        '    {',
-        '        ExecutablePath = launchSpec.ExecutablePath,',
-        '        Args = launchSpec.Args,',
-        '        Env = launchSpec.Environment,',
-        '        Headless = <span class="tok-kw">false</span>',
-        '    });',
-        '',
-        '<span class="tok-kw">var</span> page = context.Pages[<span class="tok-num">0</span>];',
-        '<span class="tok-kw">await</span> page.<span class="tok-fn">GotoAsync</span>(<span class="tok-str">"https://example.com"</span>);'
+        "",
+        '<span class="tok-kw">var</span> spec = <span class="tok-type">CrimsonLauncher</span>.<span class="tok-fn">BuildLaunchSpec</span>(<span class="tok-kw">new</span> <span class="tok-type">LaunchOptions</span> {',
+        '    Proxy = <span class="tok-str">"socks5://user:pass@us.proxy.example:1080"</span>,',
+        '    GeoIp = <span class="tok-kw">true</span>, Humanize = <span class="tok-kw">true</span>',
+        "});",
+        '<span class="tok-kw">using var</span> pw = <span class="tok-kw">await</span> <span class="tok-type">Playwright</span>.<span class="tok-fn">CreateAsync</span>();',
+        '<span class="tok-kw">await using var</span> browser = <span class="tok-kw">await</span> pw.Chromium.<span class="tok-fn">LaunchAsync</span>(<span class="tok-kw">new</span>() {',
+        "    ExecutablePath = spec.ExecutablePath, Args = spec.Args, Env = spec.Environment",
+        "});",
+        '<span class="tok-kw">await</span> (<span class="tok-kw">await</span> browser.<span class="tok-fn">NewPageAsync</span>()).<span class="tok-fn">GotoAsync</span>(<span class="tok-str">"https://example.com"</span>);'
       ].join("\n")
     }
   };
@@ -511,6 +391,8 @@
   var sdkInstallCmd = document.getElementById("sdk-install-cmd");
   var copySdkBtn = document.getElementById("copy-sdk-btn");
   var copySdkLabel = document.getElementById("copy-sdk-label");
+  var copyInstallBtn = document.getElementById("copy-install-btn");
+  var copyInstallLabel = document.getElementById("copy-install-label");
 
   var CHECK_ICON_SVG =
     '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>';
@@ -565,13 +447,13 @@
 
   renderSdk("python");
 
-  function copyText(text, button, labelEl) {
+  function copyText(text, button, labelEl, idleText) {
     function showCopied() {
       button.classList.add("is-copied");
       labelEl.textContent = "Copied";
       window.setTimeout(function () {
         button.classList.remove("is-copied");
-        labelEl.textContent = "Copy";
+        labelEl.textContent = idleText;
       }, 1800);
     }
 
@@ -604,12 +486,98 @@
   if (copySdkBtn && copySdkLabel) {
     copySdkBtn.addEventListener("click", function () {
       var snippet = SDK_SNIPPETS[activeSdk];
-      if (snippet) copyText(snippet.raw, copySdkBtn, copySdkLabel);
+      if (snippet) copyText(snippet.raw, copySdkBtn, copySdkLabel, "Copy Code");
+    });
+  }
+
+  if (copyInstallBtn && copyInstallLabel) {
+    copyInstallBtn.addEventListener("click", function () {
+      var snippet = SDK_SNIPPETS[activeSdk];
+      if (snippet) copyText(snippet.install, copyInstallBtn, copyInstallLabel, "Copy");
     });
   }
 
   /* ------------------------------------------------------------------
-   * 4. Architecture Subsystem Filter
+   * 4. Interactive RAM & Cloud Server Cost Calculator
+   * ------------------------------------------------------------------ */
+  var slider = document.getElementById("context-slider");
+  var countLabel = document.getElementById("context-count-label");
+  var poolCodeSize = document.getElementById("pool-code-size");
+  var crimsonRamLabel = document.getElementById("crimson-ram-label");
+  var multiRamLabel = document.getElementById("multi-ram-label");
+  var crimsonBar = document.getElementById("crimson-bar");
+  var multiBar = document.getElementById("multi-bar");
+  var vpsTierComparison = document.getElementById("vps-tier-comparison");
+  var monthlyCostSaved = document.getElementById("monthly-cost-saved");
+  var ramSavingsPct = document.getElementById("ram-savings-pct");
+
+  var VPS_TIERS = [
+    { gb: 1, cost: 6 },
+    { gb: 2, cost: 12 },
+    { gb: 4, cost: 24 },
+    { gb: 8, cost: 48 },
+    { gb: 16, cost: 96 },
+    { gb: 32, cost: 192 },
+    { gb: 64, cost: 384 }
+  ];
+
+  function pickVpsTier(ramMb) {
+    var neededGbWithHeadroom = (ramMb * 1.25) / 1024;
+    for (var i = 0; i < VPS_TIERS.length; i++) {
+      if (VPS_TIERS[i].gb >= neededGbWithHeadroom) return VPS_TIERS[i];
+    }
+    return VPS_TIERS[VPS_TIERS.length - 1];
+  }
+
+  function fmtRam(mb) {
+    if (mb >= 1000) return "~" + (mb / 1000).toFixed(1) + " GB RAM";
+    return "~" + mb.toLocaleString("en-US") + " MB RAM";
+  }
+
+  function updateCalculator() {
+    if (!slider) return;
+    var n = parseInt(slider.value, 10) || 25;
+    var SHARED_BASE_MB = 240;
+    var PER_CONTEXT_MB = 32;
+    var SEPARATE_BROWSER_MB = 300;
+
+    var crimsonMb = SHARED_BASE_MB + n * PER_CONTEXT_MB;
+    var separateMb = n * SEPARATE_BROWSER_MB;
+    var savingsPct = Math.round(((separateMb - crimsonMb) / separateMb) * 100);
+    var ratioPct = Math.max(10, Math.round((crimsonMb / separateMb) * 100));
+
+    var crimsonVps = pickVpsTier(crimsonMb);
+    var separateVps = pickVpsTier(separateMb);
+    var monthlySaved = Math.max(0, separateVps.cost - crimsonVps.cost);
+    var yearlySaved = monthlySaved * 12;
+
+    if (countLabel) countLabel.textContent = n + " sessions";
+    if (poolCodeSize) poolCodeSize.textContent = String(n);
+    if (crimsonRamLabel) crimsonRamLabel.textContent = fmtRam(crimsonMb);
+    if (multiRamLabel) multiRamLabel.textContent = fmtRam(separateMb);
+    if (crimsonBar) crimsonBar.style.width = ratioPct + "%";
+    if (multiBar) multiBar.style.width = "100%";
+
+    if (vpsTierComparison) {
+      vpsTierComparison.textContent =
+        crimsonVps.gb + " GB ($" + crimsonVps.cost + "/mo) vs " + separateVps.gb + " GB ($" + separateVps.cost + "/mo)";
+    }
+    if (monthlyCostSaved) {
+      monthlyCostSaved.textContent =
+        "Save ~$" + monthlySaved.toLocaleString("en-US") + "/mo ($" + yearlySaved.toLocaleString("en-US") + "/yr)";
+    }
+    if (ramSavingsPct) {
+      ramSavingsPct.textContent = savingsPct + "% less RAM used";
+    }
+  }
+
+  if (slider) {
+    slider.addEventListener("input", updateCalculator);
+    updateCalculator();
+  }
+
+  /* ------------------------------------------------------------------
+   * 5. Bottom Engineering Drawer Patch Filter
    * ------------------------------------------------------------------ */
   var filterButtons = document.querySelectorAll("[data-arch-filter]");
   var archRows = document.querySelectorAll("#arch-ledger .arch-row");
@@ -626,92 +594,4 @@
       });
     });
   });
-
-  /* ------------------------------------------------------------------
-   * 5. Per-Context Memory Scaling Interactive Model
-   * ------------------------------------------------------------------ */
-  var slider = document.getElementById("context-slider");
-  var countLabel = document.getElementById("context-count-label");
-  var crimsonRamLabel = document.getElementById("crimson-ram-label");
-  var multiRamLabel = document.getElementById("multi-ram-label");
-  var crimsonBar = document.getElementById("crimson-bar");
-  var multiBar = document.getElementById("multi-bar");
-  var procComparison = document.getElementById("proc-comparison");
-  var ramSavings = document.getElementById("ram-savings");
-
-  function updateMemoryModel() {
-    if (!slider) return;
-    var n = parseInt(slider.value, 10) || 8;
-    var BASE_MB = 180;
-    var CONTEXT_MB = 65;
-
-    var crimsonMb = BASE_MB + n * CONTEXT_MB;
-    var multiMb = n * (BASE_MB + CONTEXT_MB);
-    var savingsPct = Math.round(((multiMb - crimsonMb) / multiMb) * 100);
-    var ratioPct = Math.max(12, Math.round((crimsonMb / multiMb) * 100));
-
-    function fmtMb(val) {
-      if (val >= 1000) return "~" + (val / 1000).toFixed(2) + " GB est.";
-      return "~" + val.toLocaleString("en-US") + " MB est.";
-    }
-
-    if (countLabel) countLabel.textContent = n + " contexts";
-    if (crimsonRamLabel) crimsonRamLabel.textContent = fmtMb(crimsonMb);
-    if (multiRamLabel) multiRamLabel.textContent = fmtMb(multiMb);
-    if (crimsonBar) crimsonBar.style.width = ratioPct + "%";
-    if (multiBar) multiBar.style.width = "100%";
-    if (procComparison) procComparison.textContent = "1 shared vs " + n + " separate";
-    if (ramSavings) ramSavings.textContent = "~" + savingsPct + "% lower base RAM";
-  }
-
-  if (slider) {
-    slider.addEventListener("input", updateMemoryModel);
-    updateMemoryModel();
-  }
-
-  /* ------------------------------------------------------------------
-   * 6. Package Install Switcher
-   * ------------------------------------------------------------------ */
-  var INSTALL_DATA = {
-    python: {
-      cmd: 'pip install -U "crimson-browser[geoip]" && crimson fetch',
-      reqs: "Requires Python 3.11+ and Playwright < 1.63. Optional Selenium adapter degrades cleanly when Selenium is not installed."
-    },
-    node: {
-      cmd: "npm install crimson-browser && npx crimson fetch",
-      reqs: "Requires Node.js 22.15+ and Playwright < 1.63 or Puppeteer 22+. Exports composable buildLaunchOptions() and humanizeBrowser()."
-    },
-    dotnet: {
-      cmd: "dotnet add package Crimson.Browser",
-      reqs: "Targets .NET 8.0 (C# 12). Pairs cleanly with Microsoft.Playwright via LaunchOptions and CrimsonLauncher.BuildLaunchSpec()."
-    }
-  };
-
-  var installTabs = document.querySelectorAll("[data-install]");
-  var installCmdText = document.getElementById("install-cmd-text");
-  var installReqs = document.getElementById("install-reqs");
-  var copyInstallBtn = document.getElementById("copy-install-btn");
-  var copyInstallLabel = document.getElementById("copy-install-label");
-  var activeInstall = "python";
-
-  installTabs.forEach(function (tab) {
-    tab.addEventListener("click", function () {
-      activeInstall = tab.dataset.install;
-      installTabs.forEach(function (t) {
-        t.setAttribute("aria-selected", String(t === tab));
-      });
-      var info = INSTALL_DATA[activeInstall];
-      if (info && installCmdText && installReqs) {
-        installCmdText.textContent = info.cmd;
-        installReqs.textContent = info.reqs;
-      }
-    });
-  });
-
-  if (copyInstallBtn && copyInstallLabel) {
-    copyInstallBtn.addEventListener("click", function () {
-      var info = INSTALL_DATA[activeInstall];
-      if (info) copyText(info.cmd, copyInstallBtn, copyInstallLabel);
-    });
-  }
 })();

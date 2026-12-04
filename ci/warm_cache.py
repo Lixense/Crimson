@@ -1,0 +1,409 @@
+"""Warm out/ cache for GitHub Actions hosted builds.
+
+A finished build already packs out/ into out.tar.zst (~2.5 GB) between stages.
+This module reuses the latest finished out-<target>-<arch> artifact on Stage 1:
+it records a SHA-256 manifest of every patched, added, and branded file inside
+out/.camouwolf-warm-manifest.json, restores the newest matching artifact for the
+same Chromium version, and touches ONLY the files whose content changed so ninja
+recompiles only what changed (~20-30 min instead of ~9 hours).
+
+Any missing artifact, version mismatch, or network error falls back cleanly to a
+cold build — never fails a run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Set, Tuple
+
+from ._util import REPO_ROOT, read_upstream_sh
+
+MANIFEST_REL = Path("out") / ".camouwolf-warm-manifest.json"
+_DIFF_RE = re.compile(r"^diff --git a/(\S+)", re.M)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
+    """Every Chromium-relative path modified by patches, additions, or branding."""
+    paths: Set[str] = set()
+
+    patched_list = src / ".camouwolf-patched-files"
+    if patched_list.is_file():
+        for line in patched_list.read_text(encoding="utf-8", errors="replace").splitlines():
+            p = line.strip()
+            if p:
+                paths.add(p)
+    else:
+        patches_dir = repo_root / "browser" / "patches"
+        series = patches_dir / "series"
+        if series.is_file():
+            for line in series.read_text(encoding="utf-8").splitlines():
+                name = line.strip()
+                if not name or name.startswith("#"):
+                    continue
+                pf = patches_dir / name
+                if pf.is_file():
+                    paths.update(_DIFF_RE.findall(pf.read_text(encoding="utf-8", errors="replace")))
+
+    additions = repo_root / "browser" / "additions"
+    mapping = [
+        ("camouwolfcfg/camouwolf_config.h", "base/camouwolf_config.h"),
+        ("camouwolfcfg/camouwolf_config.cc", "base/camouwolf_config.cc"),
+        ("camouwolfucrt/camouwolf_ucrt_math.h", "base/camouwolf/camouwolf_ucrt_math.h"),
+        ("camouwolfucrt/camouwolf_ucrt_atan2_tables.h", "base/camouwolf/camouwolf_ucrt_atan2_tables.h"),
+        ("camouwolfucrt/camouwolf_ucrt_pow_tables.h", "base/camouwolf/camouwolf_ucrt_pow_tables.h"),
+        ("camouwolfp2p/camouwolf_proxied_p2p.h", "services/network/p2p/camouwolf_proxied_p2p.h"),
+        ("camouwolfp2p/camouwolf_proxied_p2p.cc", "services/network/p2p/camouwolf_proxied_p2p.cc"),
+    ]
+    for src_rel, dst_rel in mapping:
+        if (additions / src_rel).is_file():
+            paths.add(dst_rel)
+    for lib in ("skia", "opus"):
+        lib_dir = additions / f"camouwolf{lib}"
+        if lib_dir.is_dir():
+            for f in lib_dir.rglob("*"):
+                if f.is_file():
+                    rel = f.relative_to(lib_dir).as_posix()
+                    paths.add(f"third_party/{lib}/{rel}")
+
+    branding = repo_root / "browser" / "branding"
+    if branding.is_dir():
+        for f in branding.rglob("*"):
+            if f.is_file() and f.name != "README.md":
+                rel = f.relative_to(branding).as_posix()
+                paths.add(f"chrome/app/theme/{rel}")
+
+    return paths
+
+
+def compute_manifest(src: Path, target: str, arch: str, repo_root: Path = REPO_ROOT) -> Dict[str, object]:
+    up = read_upstream_sh()
+    files: Dict[str, str] = {}
+    for rel in sorted(tracked_chromium_paths(src, repo_root)):
+        full = src / rel
+        if full.is_file():
+            files[rel] = _sha256_file(full)
+
+    gn_hash = ""
+    gn_script = repo_root / "browser" / "scripts" / "gn-args.sh"
+    if gn_script.is_file():
+        proc = subprocess.run(
+            ["bash", str(gn_script), target, arch],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            gn_hash = hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
+
+    return {
+        "version": up["version"],
+        "target": target,
+        "arch": arch,
+        "gn_args_sha256": gn_hash,
+        "files": files,
+    }
+
+
+def write_manifest(src: Path, target: str, arch: str, repo_root: Path = REPO_ROOT) -> Path:
+    manifest = compute_manifest(src, target, arch, repo_root)
+    dest = src / MANIFEST_REL
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return dest
+
+
+def dirty_paths_from_manifests(old_files: Dict[str, str], new_files: Dict[str, str]) -> Set[str]:
+    """Paths that were added, changed, or reverted since the cached build."""
+    dirty: Set[str] = set()
+    for path in set(old_files) | set(new_files):
+        if old_files.get(path) != new_files.get(path):
+            dirty.add(path)
+    return dirty
+
+
+def dirty_paths_from_git(old_sha: str, repo_root: Path = REPO_ROOT) -> Optional[Tuple[str, Set[str]]]:
+    """Bootstrap warm diff against a pre-manifest artifact using its workflow head_sha."""
+    up_proc = subprocess.run(
+        ["git", "show", f"{old_sha}:browser/upstream.sh"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if up_proc.returncode != 0:
+        return None
+    old_version = ""
+    for line in up_proc.stdout.splitlines():
+        if line.startswith("version="):
+            old_version = line.split("=", 1)[1].strip()
+            break
+    if not old_version:
+        return None
+
+    diff_proc = subprocess.run(
+        ["git", "diff", "--name-only", old_sha, "HEAD", "--", "browser/patches/", "browser/additions/", "browser/branding/"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        return None
+
+    dirty: Set[str] = set()
+    for changed in diff_proc.stdout.splitlines():
+        changed = changed.strip()
+        if not changed:
+            continue
+        if changed.startswith("browser/patches/") and changed.endswith(".patch"):
+            p = repo_root / changed
+            if p.is_file():
+                dirty.update(_DIFF_RE.findall(p.read_text(encoding="utf-8", errors="replace")))
+            old_p = subprocess.run(
+                ["git", "show", f"{old_sha}:{changed}"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if old_p.returncode == 0:
+                dirty.update(_DIFF_RE.findall(old_p.stdout))
+        elif changed.startswith("browser/additions/"):
+            # Map known additions to their destination in chromium/src.
+            rel = changed[len("browser/additions/"):]
+            if rel.startswith("camouwolfcfg/"):
+                dirty.add("base/" + rel.split("/", 1)[1])
+            elif rel.startswith("camouwolfucrt/"):
+                dirty.add("base/camouwolf/" + rel.split("/", 1)[1])
+            elif rel.startswith("camouwolfp2p/"):
+                dirty.add("services/network/p2p/" + rel.split("/", 1)[1])
+            elif rel.startswith("camouwolfskia/"):
+                dirty.add("third_party/skia/" + rel.split("/", 1)[1])
+            elif rel.startswith("camouwolfopus/"):
+                dirty.add("third_party/opus/" + rel.split("/", 1)[1])
+        elif changed.startswith("browser/branding/") and not changed.endswith("README.md"):
+            dirty.add("chrome/app/theme/" + changed[len("browser/branding/"):])
+    return old_version, dirty
+
+
+def touch_paths(src: Path, rel_paths: Iterable[str]) -> int:
+    touched = 0
+    for rel in sorted(set(rel_paths)):
+        target = src / rel
+        if target.is_file():
+            os.utime(target, None)
+            touched += 1
+    return touched
+
+
+def apply_warm_timestamps(
+    src: Path,
+    target: str,
+    arch: str,
+    *,
+    artifact_sha: str = "",
+    repo_root: Path = REPO_ROOT,
+) -> bool:
+    """Validate restored out/ against current Chromium version and touch dirty inputs.
+
+    Returns True if the restored out/ is valid and kept; False if out/ was discarded.
+    """
+    current = compute_manifest(src, target, arch, repo_root)
+    manifest_file = src / MANIFEST_REL
+
+    if manifest_file.is_file():
+        try:
+            old = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[warm-cache] unreadable manifest ({exc}); discarding cached out/", flush=True)
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        if old.get("version") != current["version"] or old.get("target") != target or old.get("arch") != arch:
+            print(
+                f"[warm-cache] version/target mismatch (cached={old.get('version')}/{old.get('target')}/{old.get('arch')} "
+                f"vs current={current['version']}/{target}/{arch}); running cold build",
+                flush=True,
+            )
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        dirty = dirty_paths_from_manifests(old.get("files", {}), current["files"])  # type: ignore[arg-type]
+        count = touch_paths(src, dirty)
+        print(f"[warm-cache] manifest matched {current['version']}; touched {count} changed file(s)", flush=True)
+        return True
+
+    if artifact_sha:
+        git_info = dirty_paths_from_git(artifact_sha, repo_root)
+        if git_info is not None:
+            old_version, dirty = git_info
+            if old_version == current["version"]:
+                count = touch_paths(src, dirty)
+                print(
+                    f"[warm-cache] bootstrapped from pre-manifest commit {artifact_sha[:7]} "
+                    f"({old_version}); touched {count} changed file(s)",
+                    flush=True,
+                )
+                return True
+
+    print("[warm-cache] no matching manifest or git ancestor; discarding cached out/", flush=True)
+    shutil.rmtree(src / "out", ignore_errors=True)
+    return False
+
+
+def download_latest_artifact(
+    repo: str,
+    token: str,
+    target: str,
+    arch: str,
+    dest_dir: Path,
+    *,
+    exclude_run_id: str = "",
+) -> Optional[Tuple[Path, str]]:
+    """Fetch the newest non-expired out-<target>-<arch> artifact zip from GitHub Actions."""
+    artifact_name = f"out-{target}-{arch}"
+    url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}&per_page=15"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "crimson-warm-cache",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"[warm-cache] artifact list failed ({exc}); running cold build", flush=True)
+        return None
+
+    candidates = [
+        a
+        for a in data.get("artifacts", [])
+        if not a.get("expired")
+        and str(a.get("workflow_run", {}).get("id", "")) != str(exclude_run_id)
+        and int(a.get("size_in_bytes", 0)) > 10_000_000
+    ]
+    if not candidates:
+        print(f"[warm-cache] no warm {artifact_name} artifact found; running cold build", flush=True)
+        return None
+
+    chosen = candidates[0]
+    art_id = chosen["id"]
+    head_sha = str(chosen.get("workflow_run", {}).get("head_sha", ""))
+    size_mb = int(chosen["size_in_bytes"]) / (1024 * 1024)
+    print(
+        f"[warm-cache] downloading {artifact_name} (id={art_id}, {size_mb:.1f} MB, sha={head_sha[:7]})",
+        flush=True,
+    )
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dest_dir / "warm-artifact.zip"
+    dl_url = f"https://api.github.com/repos/{repo}/actions/artifacts/{art_id}/zip"
+    proc = subprocess.run(
+        [
+            "curl",
+            "-fsSL",
+            "--retry",
+            "3",
+            "-H",
+            f"Authorization: Bearer {token}",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-o",
+            str(zip_path),
+            dl_url,
+        ],
+        check=False,
+    )
+    if proc.returncode != 0 or not zip_path.is_file():
+        print("[warm-cache] artifact download failed; running cold build", flush=True)
+        zip_path.unlink(missing_ok=True)
+        return None
+
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(dest_dir)
+    except Exception as exc:
+        print(f"[warm-cache] invalid artifact zip ({exc}); running cold build", flush=True)
+        zip_path.unlink(missing_ok=True)
+        return None
+    zip_path.unlink(missing_ok=True)
+
+    tar_path = dest_dir / "out.tar.zst"
+    if not tar_path.is_file():
+        print("[warm-cache] out.tar.zst missing from artifact; running cold build", flush=True)
+        return None
+    return tar_path, head_sha
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_write = sub.add_parser("write-manifest")
+    p_write.add_argument("--src", required=True, type=Path)
+    p_write.add_argument("--target", required=True)
+    p_write.add_argument("--arch", required=True)
+
+    p_restore = sub.add_parser("restore")
+    p_restore.add_argument("--src", required=True, type=Path)
+    p_restore.add_argument("--target", required=True)
+    p_restore.add_argument("--arch", required=True)
+    p_restore.add_argument("--dest-dir", required=True, type=Path)
+
+    p_apply = sub.add_parser("apply-timestamps")
+    p_apply.add_argument("--src", required=True, type=Path)
+    p_apply.add_argument("--target", required=True)
+    p_apply.add_argument("--arch", required=True)
+    p_apply.add_argument("--artifact-sha", default="")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "write-manifest":
+        dest = write_manifest(args.src, args.target, args.arch)
+        print(f"[warm-cache] wrote {dest}", flush=True)
+        return 0
+
+    if args.cmd == "restore":
+        token = os.environ.get("GITHUB_TOKEN", "")
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        if not token or not repo:
+            print("[warm-cache] GITHUB_TOKEN/GITHUB_REPOSITORY unset; running cold build", flush=True)
+            return 0
+        found = download_latest_artifact(repo, token, args.target, args.arch, args.dest_dir, exclude_run_id=run_id)
+        if found is None:
+            return 0
+        _, head_sha = found
+        (args.dest_dir / "warm-sha.txt").write_text(head_sha, encoding="utf-8")
+        return 0
+
+    if args.cmd == "apply-timestamps":
+        apply_warm_timestamps(args.src, args.target, args.arch, artifact_sha=args.artifact_sha)
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

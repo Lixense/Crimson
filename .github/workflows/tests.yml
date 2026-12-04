@@ -248,6 +248,7 @@ jobs:
     needs: [resolve, pythonlib, typescript]
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/build-browser.yml
     with:
       target: linux

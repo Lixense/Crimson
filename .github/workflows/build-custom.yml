@@ -24,11 +24,13 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/build-browser.yml
     with:
       target: ${{ inputs.target }}

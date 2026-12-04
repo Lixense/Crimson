@@ -24,6 +24,10 @@ inputs:
   python-version:
     required: false
     default: "3.12"
+  github-token:
+    description: GITHUB_TOKEN for Stage 1 warm out/ artifact lookup (optional)
+    required: false
+    default: ""
 
 outputs:
   finished:
@@ -92,11 +96,24 @@ runs:
         name: out-${{ inputs.target }}-${{ inputs.arch }}
         path: /mnt/camouwolf/out
 
+    - name: Restore warm out/ from latest prior run
+      if: inputs.finished != 'true' && inputs.first == 'true' && inputs.github-token != ''
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        python3 -m ci.warm_cache restore \
+          --src "$CAMOUWOLF_BUILD_DIR/chromium/src" \
+          --target "${{ inputs.target }}" \
+          --arch "${{ inputs.arch }}" \
+          --dest-dir /mnt/camouwolf/out
+
     - name: Line up the timestamps
       # ninja rebuilds whatever is older than its inputs, and a fresh sync makes
       # every source file new. Every job gives the source and the toolchain the
       # same old time, and tar keeps out/'s own, so a job compiles only what the
-      # previous one did not.
+      # previous one did not. On a warm Stage 1 restore, warm_cache touches ONLY
+      # files whose content changed since the cached build.
       if: inputs.finished != 'true'
       shell: bash
       run: |
@@ -107,6 +124,15 @@ runs:
           mkdir -p "$src/out"
           tar -C "$src/out" --zstd -xf /mnt/camouwolf/out/out.tar.zst
           rm /mnt/camouwolf/out/out.tar.zst
+          if [ "${{ inputs.first }}" = "true" ]; then
+            warm_sha="$(cat /mnt/camouwolf/out/warm-sha.txt 2>/dev/null || true)"
+            rm -f /mnt/camouwolf/out/warm-sha.txt
+            python3 -m ci.warm_cache apply-timestamps \
+              --src "$src" \
+              --target "${{ inputs.target }}" \
+              --arch "${{ inputs.arch }}" \
+              --artifact-sha "$warm_sha"
+          fi
         fi
 
     - name: Build until the job's time is nearly up
@@ -128,6 +154,10 @@ runs:
       if: inputs.finished != 'true'
       shell: bash
       run: |
+        python3 -m ci.warm_cache write-manifest \
+          --src "$CAMOUWOLF_BUILD_DIR/chromium/src" \
+          --target "${{ inputs.target }}" \
+          --arch "${{ inputs.arch }}"
         mkdir -p /mnt/camouwolf/out
         tar -C "$CAMOUWOLF_BUILD_DIR/chromium/src/out" --zstd -cf /mnt/camouwolf/out/out.tar.zst .
 
@@ -137,6 +167,6 @@ runs:
       with:
         name: out-${{ inputs.target }}-${{ inputs.arch }}
         path: /mnt/camouwolf/out/out.tar.zst
-        retention-days: 1
+        retention-days: ${{ steps.build.outputs.finished == 'true' && 7 || 1 }}
         compression-level: 0
         overwrite: true

@@ -95,12 +95,14 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: read
     outputs:
       finished: ${{ steps.stage.outputs.finished }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 20
           persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
@@ -111,6 +113,7 @@ jobs:
           finished: ${{ 'false' }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
 
   stage-2:
     name: Stage 2 (${{ inputs.target }} ${{ inputs.arch }})

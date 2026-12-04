@@ -79,6 +79,7 @@ jobs:
     # The dispatched commit, exactly -- not whatever the branch is by the time a job checks out.
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/tests.yml
     with:
       ref: ${{ github.sha }}
@@ -130,6 +131,7 @@ jobs:
       && needs.plan.outputs.matrix != '[]'
     permissions:
       contents: read
+      actions: read
     strategy:
       # Every target builds to the end, so one release run reports every broken
       # target; publish-browser still needs all of them to succeed.

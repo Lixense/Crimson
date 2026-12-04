@@ -47,6 +47,7 @@ third_party/blink/renderer/modules/netinfo/network_information.cc
 
 # --- automation invisibility -------------------------------------------------
 third_party/blink/renderer/platform/runtime_enabled_features.json5
+chrome/browser/ui/startup/infobar_utils.cc
 
 # --- platform-conditional web platform features ------------------------------
 content/child/runtime_features.cc
@@ -230,3 +231,6 @@ v8/src/inspector/v8-console-message.cc
 
 # --- Widevine CDM bundled directory discovery on Linux ------------------------
 chrome/common/media/cdm_registration.cc
+
+# --- Proxy signal removal and timing normalization ----------------------------
+net/http/http_network_transaction.cc

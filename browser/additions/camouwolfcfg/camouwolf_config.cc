@@ -14,6 +14,7 @@
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
+#include "base/rand_util.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
@@ -70,11 +71,26 @@ ContextIdentities& Contexts() {
 
 constinit thread_local const CamouwolfConfig* g_scoped = nullptr;
 
+uint64_t GenerateSessionSeed() {
+  const uint64_t seed = RandUint64();
+  return seed != 0 ? seed : 1;
+}
+
+// Safe stealth defaults active automatically on a zero-flag standalone launch
+// (no CAMOU_CONFIG_* env vars). Only universal values matching real desktop
+// hardware on every OS belong here; host-tied surfaces (OS, GPU, screen,
+// fonts, readbacks) remain native so nothing contradicts the host machine.
+void ApplyStandaloneDefaults(DictValue& dict) {
+  dict.Set("battery:charging", true);
+  dict.Set("battery:level", 1.0);
+}
+
 }  // namespace
 
-CamouwolfConfig::CamouwolfConfig() {
+CamouwolfConfig::CamouwolfConfig() : session_seed_(GenerateSessionSeed()) {
   const std::string json = ReadChunkedConfig();
   if (json.empty()) {
+    ApplyStandaloneDefaults(dict_);
     return;
   }
   std::optional<Value> parsed = JSONReader::Read(json, JSON_PARSE_RFC);
@@ -83,7 +99,8 @@ CamouwolfConfig::CamouwolfConfig() {
     // stock-Chromium fingerprint under a stealth launch, which is the single
     // worst failure mode this project has: it looks like it worked.
     LOG(ERROR) << "CAMOU_CONFIG is not a valid JSON object — the launch will "
-                  "run with a STOCK Chromium fingerprint.";
+                  "run with standalone defaults.";
+    ApplyStandaloneDefaults(dict_);
     return;
   }
   dict_ = std::move(*parsed).TakeDict();
@@ -91,7 +108,10 @@ CamouwolfConfig::CamouwolfConfig() {
 }
 
 CamouwolfConfig::CamouwolfConfig(DictValue dict, std::string json)
-    : dict_(std::move(dict)), active_(true), json_(std::move(json)) {}
+    : dict_(std::move(dict)),
+      active_(true),
+      session_seed_(GenerateSessionSeed()),
+      json_(std::move(json)) {}
 
 CamouwolfConfig::~CamouwolfConfig() = default;
 
@@ -145,6 +165,7 @@ void CamouwolfConfig::AdoptForProcess(std::string_view json) {
   CamouwolfConfig& launch = Launch();
   launch.dict_ = std::move(*dict);
   launch.active_ = true;
+  launch.session_seed_ = GenerateSessionSeed();
   launch.json_ = std::string(json);
 }
 

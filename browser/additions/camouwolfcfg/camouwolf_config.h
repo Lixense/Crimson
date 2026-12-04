@@ -116,12 +116,17 @@ class BASE_EXPORT CamouwolfConfig {
   // The JSON a context's identity was given as; empty for the launch's.
   const std::string& json() const { return json_; }
 
-  // True when the launch carried any config at all. A stock launch (no
-  // launcher, someone running the binary by hand) has none, and every accessor
-  // below then returns nullopt so all call sites fall through to upstream
-  // Chromium behavior. This is the property that keeps the patches safe: an
-  // unconfigured Camouwolf binary IS Chromium.
+  // True when the launch carried an explicit CAMOU_CONFIG_* or per-context
+  // identity. When false (a zero-flag standalone launch with no launcher),
+  // safe universal stealth defaults and a fresh SessionSeed() are still active
+  // while host-tied surfaces (OS, GPU, screen, fonts, readbacks) fall through
+  // natively so the browser remains coherent with the host machine.
   bool IsActive() const { return active_; }
+  bool IsStandalone() const { return !active_; }
+
+  // Per-launch (or per-context) non-zero cryptographic random seed for
+  // session-scoped non-readback behavior (e.g. proxy timing normalization).
+  uint64_t SessionSeed() const { return session_seed_; }
 
   bool Has(std::string_view key) const;
 
@@ -182,6 +187,7 @@ class BASE_EXPORT CamouwolfConfig {
 
   DictValue dict_;
   bool active_ = false;
+  uint64_t session_seed_ = 1;
   std::string json_;
 };
 

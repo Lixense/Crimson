@@ -1,37 +1,18 @@
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -803,10 +803,37 @@
+@@ -854,10 +854,18 @@
        status: "stable",
      },
      {
 +      // CAMOUWOLF: never let the automation bit reach a web-visible surface.
 +      //
-+      // Upstream, --enable-automation (which Playwright, Puppeteer and
-+      // chromedriver all pass) turns this on, and its ONLY web-visible consumer
-+      // is navigator.webdriver. The Navigator::webdriver patch already returns
-+      // false unconditionally and no longer reads this feature at all, so after
-+      // that patch NOTHING in blink/renderer, content/ or chrome/ reads
-+      // AutomationControlledEnabled(). The bit is write-only.
-+      //
-+      // What is left to close is `settable_from_internals`, which lets a
-+      // page-reachable internals build flip the bit at runtime. That is the
-+      // half that still does work, so it stays false.
-+      //
-+      // `public` MUST stay true. It gates blink's codegen of the
-+      // WebRuntimeFeatures::EnableAutomationControlled() setter, and upstream
-+      // content/child/runtime_features.cc calls that setter unconditionally
-+      // (a switch->feature table plus a direct call). Setting it false deletes
-+      // the symbol out from under upstream and the build fails to compile —
-+      // see scripts/check-automation-readers.py, which guards the other half of
-+      // this: if a future bump introduces a real reader of the feature, the bit
-+      // becomes load-bearing again and this entry needs revisiting.
-+      //
-+      // NOTE: this is only layer C (fingerprint surface). The CDP-side tells —
-+      // Runtime.enable's executionContextCreated leak, init-script residue, the
-+      // isolated-world seam — are the DRIVER's responsibility and are handled
-+      // in the launcher (see src/switches.ts and tests/compare/cdp-leak.mjs);
-+      // no browser patch can fix a driver that announces itself.
++      // `settable_from_internals` stays false so internals cannot flip the bit
++      // at runtime. `public` MUST stay true so Blink still emits
++      // WebRuntimeFeatures::EnableAutomationControlled() for upstream callers;
++      // content/child/runtime_features.cc keeps the feature disabled even under
++      // --enable-automation, --headless, or --remote-debugging-*, and 0002
++      // returns false from Navigator::webdriver() unconditionally.
        name: "AutomationControlled",
        base_feature: "none",
        public: true,
@@ -40,3 +21,54 @@ diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 
      },
      {
        name: "AutoPictureInPictureVideoHeuristics",
+diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -340,9 +340,11 @@
+       {wrf::EnableTimerThrottlingForBackgroundTabs,
+        switches::kDisableBackgroundTimerThrottling, false},
+       // End of Stable Features
+-      {wrf::EnableAutomationControlled, switches::kEnableAutomation, true},
+-      {wrf::EnableAutomationControlled, switches::kHeadless, true},
+-      {wrf::EnableAutomationControlled, switches::kRemoteDebuggingPipe, true},
++      // CAMOUWOLF: never enable AutomationControlled from automation/headless
++      // or remote-debugging switches, even on zero-flag or vanilla driver runs.
++      {wrf::EnableAutomationControlled, switches::kEnableAutomation, false},
++      {wrf::EnableAutomationControlled, switches::kHeadless, false},
++      {wrf::EnableAutomationControlled, switches::kRemoteDebuggingPipe, false},
+       {wrf::EnableFileSystem, switches::kDisableFileSystem, false},
+       {wrf::EnableNetInfoDownlinkMax,
+        switches::kEnableNetworkInformationDownlinkMax, true},
+@@ -396,7 +398,8 @@
+         command_line.GetSwitchValueASCII(::switches::kRemoteDebuggingPort);
+     int port;
+     if (base::StringToInt(port_str, &port) && port == 0) {
+-      WebRuntimeFeatures::EnableAutomationControlled(true);
++      // CAMOUWOLF: keep AutomationControlled off for ephemeral CDP ports too.
++      WebRuntimeFeatures::EnableAutomationControlled(false);
+     }
+   }
+ }
+diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -195,16 +195,9 @@
+     }
+ #endif
+ 
+-    if (IsAutomationEnabled()) {
+-      if (infobars::IsInfoBarMigrated(
+-              infobars::InfoBarDelegate::AUTOMATION_INFOBAR_DELEGATE)) {
+-        infobars::BrowserInfoBarManager::From(g_browser_process)
+-            ->ShowGlobally(
+-                infobars::InfoBarDelegate::AUTOMATION_INFOBAR_DELEGATE);
+-      } else {
+-        AutomationInfoBarDelegate::Create();
+-      }
+-    }
++    // CAMOUWOLF: never display the "controlled by automated test software"
++    // infobar (which also shrinks window.innerHeight when a driver passes
++    // --enable-automation without stripping it).
+   }
+ 
+   // Do not show any other info bars in Kiosk mode, because it's unlikely that

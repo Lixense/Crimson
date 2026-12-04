@@ -212,3 +212,9 @@
 # When enable_widevine=true on Linux without is_chrome_branded, discover a
 # WidevineCdm directory placed beside the binary before the zygote locks down.
 0050-widevine-bundled-discovery.patch
+
+# --- Proxy signal removal and timing normalization -----------------------------
+# Strips non-standard Proxy-Connection headers on origin HTTP requests and
+# normalizes proxied LoadTimingInfo (clears proxy_resolve_* and carves a
+# realistic DNS slice out of the pre-TLS connect window on cold hostnames).
+0051-proxy-signal-removal.patch

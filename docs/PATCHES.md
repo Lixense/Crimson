@@ -1,6 +1,6 @@
 # The patch series
 
-46 diffs in `browser/patches/`, applied in `series` order against the Chromium
+47 diffs in `browser/patches/`, applied in `series` order against the Chromium
 tag pinned in `browser/upstream.sh`.
 
 Two rules govern all of them:
@@ -70,6 +70,17 @@ Adds `base/camouwolf_config.{h,cc}` to `base/BUILD.gn`.
 under a `NoDestructor` + `call_once`, and exposes typed getters. Every Chromium
 process inherits the environment at spawn, so browser, renderer, GPU and utility
 processes reconstruct the same identity with no IPC and no mojo plumbing.
+
+When the binary runs standalone with zero flags and no `CAMOU_CONFIG_*` env vars,
+`CamouwolfConfig` enters standalone stealth mode (`IsStandalone() == true`): it
+initializes a per-launch non-zero cryptographic `SessionSeed()` (used for
+non-readback session state such as `0051` proxy timing normalization, never for
+canvas/audio/text readback) and populates safe universal defaults
+(`battery:charging = true`, `battery:level = 1.0`) while leaving host-tied
+surfaces (OS, GPU, screen, fonts, readbacks) native so standalone runs stay
+coherent with the host machine. Explicit `CAMOU_CONFIG_*` or per-context
+identities (`SetForContext` / `AdoptForProcess`) replace the dictionary cleanly
+and always take full precedence.
 
 ### 0002 — navigator identity
 
@@ -340,12 +351,24 @@ writes neither (WINDOWS-DIVERGENCE.md §2.5).
 
 ### 0017 — automation invisibility
 
-`runtime_enabled_features.json5`. Makes `AutomationControlled` non-public and
-non-settable-from-internals, so there is no path from `--enable-automation` to
-script at all.
+`third_party/blink/renderer/platform/runtime_enabled_features.json5`,
+`content/child/runtime_features.cc`, and
+`chrome/browser/ui/startup/infobar_utils.cc`.
 
-Belt and braces — 0002 already hard-codes `webdriver` to false — against a
-future upstream consumer of the flag landing unnoticed.
+- Keeps `AutomationControlled` `public: true` (so upstream callers still compile)
+  with `settable_from_internals: false` so internals cannot flip the bit at
+  runtime.
+- Keeps `EnableAutomationControlled(false)` in `content/child/runtime_features.cc`
+  even when `--enable-automation`, `--headless`, `--remote-debugging-pipe`, or
+  `--remote-debugging-port=0` are passed by a vanilla driver or zero-flag run.
+- Suppresses the `"controlled by automated test software"` startup infobar in
+  `chrome/browser/ui/startup/infobar_utils.cc` (both the migrated
+  `BrowserInfoBarManager::ShowGlobally` and legacy `AutomationInfoBarDelegate`
+  paths), preventing viewport height (`window.innerHeight`) shrinkage when a
+  driver passes `--enable-automation` without stripping it.
+
+Belt and braces — 0002 already hard-codes `navigator.webdriver` to `false` —
+against a future upstream consumer of the flag landing unnoticed.
 
 **This only covers layer C.** The CDP-side tells (`Runtime.enable`'s
 `executionContextCreated` leak, init-script residue, the isolated-world seam)
@@ -1093,3 +1116,26 @@ is already registered. Enabling `GetBundledWidevine()` under
 `ENABLE_WIDEVINE_CDM_COMPONENT` lets the Linux zygote preload a `WidevineCdm`
 directory placed beside the binary without shipping proprietary binaries in the
 build; when absent, `CreateCdmInfoFromWidevineDirectory()` returns `nullptr`.
+
+### 0051 — proxy signal removal and timing normalization
+
+`net/http/http_network_transaction.cc`. Zero-config C++ hardening active
+automatically whenever a transaction is routed through a proxy:
+
+1. **Strip `Proxy-Connection` header leaks:** `BuildRequestHeaders()` sends
+   standard `Connection: keep-alive` instead of the non-standard HTTP/1.0
+   `Proxy-Connection: keep-alive` on non-tunneled HTTP proxy requests, which
+   forwarding proxies often relay verbatim to origin servers. Proxy `CONNECT`
+   tunnel handshakes (`proxy_client_socket.cc`) are left untouched so HTTP/1.0
+   and NTLM proxies keep working.
+2. **Normalize proxied `LoadTimingInfo`:** When `!proxy_info_.is_direct()`,
+   `GetLoadTimingInfo()` clears `proxy_resolve_{start,end}` and — on cold
+   (non-reused) connections to hostnames (skipping IP literals and reused
+   sockets) where Chromium leaves `domain_lookup_{start,end}` null — carves a
+   deterministic per-session/per-request DNS resolution slice (25%–45% of the
+   pre-TLS connect window, seeded by `CamouwolfConfig::SessionSeed()`) out of
+   the front of `connect_timing`. This closes the "0 ms DNS on every cold
+   domain beside an inflated TCP connect" Resource Timing proxy tell while
+   preserving total wall-clock latency, strict W3C monotonic ordering, and
+   `ConvertRealLoadTimesToBlockingTimes` invariants. Direct connections are
+   untouched.

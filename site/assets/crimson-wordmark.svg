@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 284 56" width="284" height="56" fill="none" role="img" aria-label="Crimson Browser">
+  <title>Crimson Browser</title>
+  <!-- Emblem scaled cleanly to 44x44 at (4, 6) -->
+  <g transform="translate(4 6) scale(0.6875)">
+    <path d="M6 18L18 6H46L56 16L48 24L41 17H23L17 23L6 18Z" fill="#E5384B"/>
+    <path d="M6 18L17 23V41L6 46V18Z" fill="#C81E32"/>
+    <path d="M6 46L17 41L23 47H41L48 40L56 48L46 58H18L6 46Z" fill="#931223"/>
+    <path d="M33 23L42 32H24L33 23Z" fill="#FF5266"/>
+    <path d="M24 32H42L33 41L24 32Z" fill="#C81E32"/>
+  </g>
+  <!-- Geometric vector wordmark: CRIMSON (cap-height 24px, y=16..40, stroke-free crisp fills) -->
+  <g fill="#F3EFEA">
+    <!-- C -->
+    <path d="M68 16H85V20.5H72.5L70.5 22.5V33.5L72.5 35.5H85V40H68L64 36V20L68 16Z"/>
+    <!-- R -->
+    <path d="M93 16H110L114 20V27L110.5 30.5L115 40H109.5L105.5 31H98V40H93V16ZM98 20.5V26.5H107.8L109 25.3V21.7L107.8 20.5H98Z"/>
+    <!-- I -->
+    <path d="M123 16H128V40H123V16Z"/>
+    <!-- M -->
+    <path d="M137 16H142.8L150.5 28.5L158.2 16H164V40H159V24.2L152 35.2H149L142 24.2V40H137V16Z"/>
+    <!-- S -->
+    <path d="M176 16H193V20.5H178L176.8 21.7V24.8L178 26H190L194 30V36L190 40H172V35.5H187.8L189 34.3V31.2L187.8 30H175.8L172 26.2V20L176 16Z"/>
+    <!-- O -->
+    <path d="M206 16H222L226 20V36L222 40H206L202 36V20L206 16ZM207.2 20.5L207 20.7V35.3L207.2 35.5H220.8L221 35.3V20.7L220.8 20.5H207.2Z"/>
+    <!-- N -->
+    <path d="M235 16H240.5L253 32.5V16H258V40H252.5L240 23.5V40H235V16Z"/>
+  </g>
+  <!-- Subtle crimson registration mark after wordmark -->
+  <path d="M268 34L273 39L268 44L263 39L268 34Z" fill="#E5384B" transform="translate(0 -3)"/>
+</svg>

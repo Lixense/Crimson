@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none" role="img" aria-label="Crimson Browser favicon">
+  <rect width="32" height="32" rx="6" fill="#0A0A0E"/>
+  <rect x="0.75" y="0.75" width="30.5" height="30.5" rx="5.25" stroke="#F3EFEA" stroke-opacity="0.14" stroke-width="1.5"/>
+  <!-- Optically bolded mark for 16px-32px legibility -->
+  <path d="M5 10.5L10.5 5H22.5L27 9.5L23.25 13.25L20 10H12.25L9.75 12.5L5 10.5Z" fill="#E5384B"/>
+  <path d="M5 10.5L9.75 12.5V19.5L5 21.5V10.5Z" fill="#C81E32"/>
+  <path d="M5 21.5L9.75 19.5L12.25 22H20L23.25 18.75L27 22.5L22.5 27H10.5L5 21.5Z" fill="#931223"/>
+  <path d="M16.75 12L20.75 16L16.75 20L12.75 16L16.75 12Z" fill="#F3EFEA"/>
+</svg>

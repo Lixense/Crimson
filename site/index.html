@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crimson Browser — Source-Level C++ Chromium 158 Automation Engine</title>
+  <meta name="description" content="Source-level C++ Chromium 158 browser engine with zero JavaScript injection, ~200 MB slim binaries, per-context NewContext() isolation, native SOCKS5 + WebRTC exit IP, and drop-in Playwright, Puppeteer, Selenium, and .NET 8 SDKs.">
+  <meta name="theme-color" content="#09090b">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="#top" aria-label="Crimson Browser home">
+        <img class="brand-wordmark" src="assets/crimson-wordmark.svg" alt="Crimson Browser" width="152" height="30">
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#sdks">SDKs</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#memory">Isolation</a>
+        <a href="#compare">Comparison</a>
+        <a href="#binaries">Binaries</a>
+      </nav>
+
+      <div class="header-actions">
+        <span class="engine-pin tabular">Chromium 158.0.8127.36</span>
+        <a class="btn btn-primary btn-compact" href="#sdks">Quickstart</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true">
+            <path d="M3 5.5H17M3 10H17M3 14.5H17"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- First Viewport: Thesis + Interactive Engine Signal Inspector -->
+    <section class="hero" id="top" aria-labelledby="hero-heading">
+      <div class="container hero-grid">
+        <div class="hero-thesis">
+          <div class="hero-mark-row">
+            <img class="hero-emblem" src="assets/crimson-icon.svg" alt="" width="44" height="44" aria-hidden="true">
+            <div class="hero-release-meta">
+              <strong>Crimson Engine</strong> · Blink &amp; V8 C++ Patch Series<br>
+              Linux · Windows · macOS standalone builds
+            </div>
+          </div>
+
+          <h1 id="hero-heading">Source-level Chromium 158. <span class="accent-word">Zero</span> JavaScript injection.</h1>
+
+          <p class="hero-lead">
+            Crimson compiles 50+ single-surface C++ patches directly into Chromium so navigator properties, WebGL limits, client hints, WebRTC candidates, and V8 console hooks answer natively before page script runs. Ship ~200 MB slim binaries with zero-flag startup stealth and per-context <code>NewContext()</code> memory isolation.
+          </p>
+
+          <div class="hero-cta-row">
+            <a class="btn btn-primary" href="#sdks">
+              Drop-In SDK Examples
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true">
+                <path d="M3 8H12.5M8.5 4L12.5 8L8.5 12"/>
+              </svg>
+            </a>
+            <a class="btn btn-secondary" href="#architecture">Inspect C++ Patches</a>
+          </div>
+
+          <dl class="spec-ledger" aria-label="Core engine specifications">
+            <div class="spec-entry">
+              <dt>Chromium 158</dt>
+              <dd>Upstream Blink, V8 &amp; Skia pin with Chrome UA-CH parity</dd>
+            </div>
+            <div class="spec-entry">
+              <dt>50+ Patches</dt>
+              <dd>Single-surface C++ diffs; unconfigured keys fall through</dd>
+            </div>
+            <div class="spec-entry">
+              <dt>~200 MB</dt>
+              <dd>Slim OS-native archives without cross-OS font bloat</dd>
+            </div>
+            <div class="spec-entry">
+              <dt>Zero-Flag</dt>
+              <dd>Safe stealth defaults active with no CLI arguments</dd>
+            </div>
+          </dl>
+        </div>
+
+        <!-- Interactive Engine Signal Inspector -->
+        <aside class="inspector-frame" aria-label="Interactive engine layer inspector">
+          <div class="inspector-bar">
+            <div class="inspector-title">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>Runtime Surface Audit</span>
+            </div>
+            <div class="mode-switch" role="group" aria-label="Compare browser engine mode">
+              <button class="mode-btn" type="button" data-inspector-mode="crimson" aria-pressed="true">Crimson C++</button>
+              <button class="mode-btn" type="button" data-inspector-mode="js-shim" aria-pressed="false">JS-Injected</button>
+            </div>
+          </div>
+
+          <div class="inspector-planes" role="listbox" aria-label="Inspectable browser layers">
+            <button class="plane-row" type="button" role="option" data-plane="identity" aria-selected="true">
+              <span>
+                <span class="plane-name">Window, Worker &amp; HTTP Client Hints</span>
+                <span class="plane-path">navigator.cc · user_agent_utils.cc</span>
+              </span>
+              <span class="plane-verdict is-clean" data-verdict="identity">C++ UNIFIED</span>
+            </button>
+
+            <button class="plane-row" type="button" role="option" data-plane="cdp" aria-selected="false">
+              <span>
+                <span class="plane-name">CDP Runtime.enable Console Serialization</span>
+                <span class="plane-path">v8/src/inspector/value-mirror.cc</span>
+              </span>
+              <span class="plane-verdict is-clean" data-verdict="cdp">GUARDED</span>
+            </button>
+
+            <button class="plane-row" type="button" role="option" data-plane="webrtc" aria-selected="false">
+              <span>
+                <span class="plane-name">WebRTC Candidates &amp; SOCKS5 UDP Relay</span>
+                <span class="plane-path">p2p/socket_host · socks5_client_socket.cc</span>
+              </span>
+              <span class="plane-verdict is-clean" data-verdict="webrtc">EXIT-IP BOUND</span>
+            </button>
+
+            <button class="plane-row" type="button" role="option" data-plane="context" aria-selected="false">
+              <span>
+                <span class="plane-name">Per-Context Identity Isolation</span>
+                <span class="plane-path">Target.setBrowserContextIdentity</span>
+              </span>
+              <span class="plane-verdict is-clean" data-verdict="context">1 PROCESS</span>
+            </button>
+
+            <button class="plane-row" type="button" role="option" data-plane="startup" aria-selected="false">
+              <span>
+                <span class="plane-name">Zero-Flag Process Launch &amp; Proxy Hygiene</span>
+                <span class="plane-path">automation-invisible · proxy-signal-removal</span>
+              </span>
+              <span class="plane-verdict is-clean" data-verdict="startup">SILENT BOOT</span>
+            </button>
+          </div>
+
+          <div class="inspector-detail" aria-live="polite">
+            <div class="inspector-detail-head">
+              <p class="inspector-detail-title" id="inspector-detail-title">Window, Worker &amp; HTTP Client Hints</p>
+              <span class="inspector-patch-id" id="inspector-patch-id">Patches 0001–0005</span>
+            </div>
+            <p class="inspector-detail-copy" id="inspector-detail-copy">
+              Identity JSON is inherited via process environment at spawn before V8 or the sandbox initializes. Main frames, Web Workers, Service Workers, and server-side Sec-CH-UA-* headers read the exact same C++ struct with zero prototype mutations.
+            </p>
+            <code class="inspector-code-line" id="inspector-code-line">navigator.webdriver === false // compiled C++ return; Function.prototype.toString intact</code>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Drop-In SDK Code Switcher -->
+    <section class="section section-surface" id="sdks" aria-labelledby="sdks-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="sdks-heading">Drop-in across every automation stack</h2>
+          <p class="section-lead">
+            Keep your existing selectors, test harnesses, and CI pipelines. Crimson ships native launchers and adapters for Playwright (Python &amp; TypeScript), Puppeteer, Selenium, and .NET 8—each wiring <code>geoip</code>, RFC 1929 SOCKS5 auth, unpacked extensions, humanized input with actionability, and isolated contexts.
+          </p>
+        </div>
+
+        <div class="sdk-workbench">
+          <div class="sdk-toolbar">
+            <div class="sdk-tablist" role="tablist" aria-label="Select SDK runtime">
+              <button class="sdk-tab" type="button" role="tab" id="tab-python" aria-selected="true" aria-controls="sdk-panel" data-sdk="python">Playwright (Python)</button>
+              <button class="sdk-tab" type="button" role="tab" id="tab-typescript" aria-selected="false" aria-controls="sdk-panel" data-sdk="typescript">Playwright (TypeScript)</button>
+              <button class="sdk-tab" type="button" role="tab" id="tab-puppeteer" aria-selected="false" aria-controls="sdk-panel" data-sdk="puppeteer">Puppeteer</button>
+              <button class="sdk-tab" type="button" role="tab" id="tab-selenium" aria-selected="false" aria-controls="sdk-panel" data-sdk="selenium">Selenium</button>
+              <button class="sdk-tab" type="button" role="tab" id="tab-dotnet" aria-selected="false" aria-controls="sdk-panel" data-sdk="dotnet">.NET 8 (C#)</button>
+            </div>
+
+            <div class="sdk-actions">
+              <button class="copy-btn" type="button" id="copy-sdk-btn" aria-label="Copy code example to clipboard">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <rect x="5" y="5" width="9" height="9" rx="1"/>
+                  <path d="M11 5V3C11 2.45 10.55 2 10 2H3C2.45 2 2 2.45 2 3V10C2 10.55 2.45 11 3 11H5"/>
+                </svg>
+                <span id="copy-sdk-label">Copy</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sdk-body" id="sdk-panel" role="tabpanel" aria-labelledby="tab-python">
+            <div class="sdk-code-col">
+              <div class="sdk-filebar">
+                <span id="sdk-filename">session.py</span>
+                <span id="sdk-runtime-note">Python 3.11+ · Playwright &lt; 1.63</span>
+              </div>
+              <pre class="sdk-pre"><code id="sdk-code"></code></pre>
+            </div>
+
+            <div class="sdk-aside">
+              <div>
+                <h3 id="sdk-aside-title">Playwright Python Launcher</h3>
+                <p id="sdk-aside-desc">
+                  Draws coherent device identities from recorded real-world distributions, resolves proxy GeoIP without extra WebRTC calls, and shares one Chromium process across isolated contexts.
+                </p>
+                <ul class="sdk-checklist" id="sdk-highlights"></ul>
+              </div>
+
+              <div class="sdk-install-box">
+                <span class="sdk-install-label">Install command</span>
+                <code class="sdk-install-cmd" id="sdk-install-cmd">pip install -U "crimson-browser[geoip]" &amp;&amp; crimson fetch</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Capability Dossier -->
+    <section class="section" id="architecture" aria-labelledby="arch-heading">
+      <div class="container arch-layout">
+        <div class="arch-sticky">
+          <h2 id="arch-heading">Compiled into Chromium, not bolted onto DOM</h2>
+          <p class="section-lead">
+            Every Crimson patch targets one subsystem and falls through cleanly to upstream Chromium when unconfigured. No injected scripts, no synthetic readback noise on native hosts, and every patch is verified forward and reverse against the pinned Chromium 158 tag before compilation.
+          </p>
+
+          <div class="filter-row" role="group" aria-label="Filter architectural subsystems">
+            <button class="filter-btn" type="button" data-arch-filter="all" aria-pressed="true">All Subsystems</button>
+            <button class="filter-btn" type="button" data-arch-filter="engine" aria-pressed="false">Engine C++</button>
+            <button class="filter-btn" type="button" data-arch-filter="network" aria-pressed="false">Network &amp; Proxy</button>
+            <button class="filter-btn" type="button" data-arch-filter="input" aria-pressed="false">Input &amp; Driver</button>
+            <button class="filter-btn" type="button" data-arch-filter="build" aria-pressed="false">Packaging &amp; CI</button>
+          </div>
+        </div>
+
+        <div class="arch-ledger" id="arch-ledger">
+          <article class="arch-row" data-category="engine">
+            <div class="arch-patch-col">
+              <span class="patch-tag">0001–0026</span>
+              <span class="layer-tag">Blink · ICU · Skia</span>
+            </div>
+            <div class="arch-content">
+              <h3>Coherent Identity &amp; Zero-Flag Startup Defaults</h3>
+              <p>
+                Navigator properties, User-Agent Client Hints, screen geometry, installed font subsets, ICU default timezone/locale, WebGL/WebGPU adapter limits, and Skia/Opus CPU arithmetic (<code>0048</code>) are sourced from one configuration layer. Launching the binary directly with zero flags still activates safe automation-invisible defaults without exposing <code>navigator.webdriver</code>.
+              </p>
+              <div class="arch-invariant">Native OS canvas &amp; audio remain unperturbed; deterministic per-site farbling (0047) applies only when emulating another OS.</div>
+            </div>
+          </article>
+
+          <article class="arch-row" data-category="network">
+            <div class="arch-patch-col">
+              <span class="patch-tag">0030 · 0031 · 0041</span>
+              <span class="layer-tag">Net · P2P</span>
+            </div>
+            <div class="arch-content">
+              <h3>WebRTC Exit-IP Binding &amp; RFC 1929 SOCKS5 UDP</h3>
+              <p>
+                Upstream Chromium supports unauthenticated SOCKS5 only and leaks host STUN traffic when misconfigured. Crimson implements full RFC 1929 username/password auth on both TCP and SOCKS5 UDP ASSOCIATE relays, proxy-side DNS resolution, and automatic <code>geoip=True</code> exit-IP injection into WebRTC with zero extra network round-trips.
+              </p>
+              <div class="arch-invariant">Proxy signal removal (0051) strips leaked Proxy-Connection headers and normalizes proxy-induced resource timing tells.</div>
+            </div>
+          </article>
+
+          <article class="arch-row" data-category="engine">
+            <div class="arch-patch-col">
+              <span class="patch-tag">0049</span>
+              <span class="layer-tag">V8 Inspector</span>
+            </div>
+            <div class="arch-content">
+              <h3>CDP Console Stealth Under Runtime.enable</h3>
+              <p>
+                A thread-local RAII guard inside <code>V8ConsoleMessage::wrapArguments()</code> prevents <code>Error.prepareStackTrace</code> and prototype getter side effects during console serialization, and skips deep <code>console.table()</code> object previews that normally cause 1–6 second stalls when CDP is attached.
+              </p>
+              <div class="arch-invariant">Uncaught page errors and explicit Runtime.evaluate calls keep full stack traces intact.</div>
+            </div>
+          </article>
+
+          <article class="arch-row" data-category="input">
+            <div class="arch-patch-col">
+              <span class="patch-tag">0038–0042</span>
+              <span class="layer-tag">Driver · Blink</span>
+            </div>
+            <div class="arch-content">
+              <h3>Neuromotor Input with Actionability &amp; Closed Shadow DOM</h3>
+              <p>
+                Driver-side humanization models Sigma-Lognormal trajectories, Fitts's Law pacing, 8–12 Hz physiological tremor, and Gaussian click landing—automatically waiting for targets to become visible, enabled, and stable before acting, with per-call <code>human_config</code> overrides. Engine patches ensure trusted select/date events (<code>0040</code>), OS-accurate wheel ticks (<code>0038</code>), and closed shadow-root locator reach (<code>0042</code>).
+              </p>
+              <div class="arch-invariant">Zero humanization code runs inside page JavaScript; pages receive native protocol events only.</div>
+            </div>
+          </article>
+
+          <article class="arch-row" data-category="engine">
+            <div class="arch-patch-col">
+              <span class="patch-tag">0034 · 0044 · 0045</span>
+              <span class="layer-tag">Browser · Net</span>
+            </div>
+            <div class="arch-content">
+              <h3>Per-Context Identities, Extensions &amp; Custom TLS CAs</h3>
+              <p>
+                <code>NewContext()</code> assigns an independent device identity—headers, GPU, fonts, locale, timezone, and WebRTC address—via <code>Target.setBrowserContextIdentity</code> before the context's first renderer starts. Unpacked Chrome extensions load via <code>extension_paths</code> without stealing focus tabs (<code>0044</code>), and per-launch CA certificates (<code>0045</code>) support corporate or TLS-terminating proxies cleanly.
+              </p>
+              <div class="arch-invariant">Never uses Playwright emulation overrides, eliminating window-vs-worker fingerprint divergence.</div>
+            </div>
+          </article>
+
+          <article class="arch-row" data-category="build">
+            <div class="arch-patch-col">
+              <span class="patch-tag">CI · Dist</span>
+              <span class="layer-tag">GN · Ninja</span>
+            </div>
+            <div class="arch-content">
+              <h3>Slim ~200 MB Binaries &amp; Warm CI Rebuilds</h3>
+              <p>
+                Cross-compiled from Linux on clean GitHub-hosted runners (never self-hosted) for all six desktop targets. Packaging omits multi-gigabyte cross-OS font packs to produce ~200 MB standalone archives, while SHA-256 dirty-file touch caching reuses warm <code>out/</code> build trees across incremental patch updates.
+              </p>
+              <div class="arch-invariant">Widevine CDM bundled-directory discovery on Linux (0050) loads external CDMs cleanly without redistributing proprietary binaries.</div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Per-Context RAM Efficiency Interactive Model -->
+    <section class="section section-crimson-tint" id="memory" aria-labelledby="memory-heading">
+      <div class="container memory-band">
+        <div>
+          <h2 id="memory-heading">Scale isolated identities inside one browser process</h2>
+          <p class="section-lead">
+            Spawning a separate Chromium binary per identity duplicates the browser process, GPU process, network service, and binary page cache every time. Crimson's <code>NewContext()</code> binds each context's identity in C++ before its first renderer launches—sharing core engine infrastructure while keeping cookies, storage, headers, WebRTC, and fingerprints strictly isolated.
+          </p>
+
+          <div class="memory-control">
+            <div class="slider-header">
+              <label for="context-slider">Concurrent isolated identities</label>
+              <span class="slider-value tabular" id="context-count-label">8 contexts</span>
+            </div>
+            <input class="range-input" id="context-slider" type="range" min="2" max="24" step="1" value="8">
+            <p class="memory-note">
+              Illustrative architectural scaling model assuming ~180 MB shared Chromium base overhead (browser + GPU + network service) and ~65 MB per isolated active renderer context. Real memory depends on target page DOM size and media workload.
+            </p>
+          </div>
+        </div>
+
+        <div class="memory-panel" aria-live="polite">
+          <div class="bar-group">
+            <div class="bar-meta">
+              <strong>Crimson <code>NewContext()</code> (1 shared browser process)</strong>
+              <span id="crimson-ram-label">~700 MB est.</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill bar-fill-crimson" id="crimson-bar" style="width: 36%"></div>
+            </div>
+          </div>
+
+          <div class="bar-group">
+            <div class="bar-meta">
+              <strong>Separate Chromium process per identity</strong>
+              <span id="multi-ram-label">~1,960 MB est.</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill bar-fill-neutral" id="multi-bar" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <dl class="memory-breakdown">
+            <div class="breakdown-item">
+              <dt>Browser + GPU processes spawned</dt>
+              <dd id="proc-comparison">1 shared vs 8 separate</dd>
+            </div>
+            <div class="breakdown-item">
+              <dt>Modeled overhead reduction</dt>
+              <dd id="ram-savings">~64% lower base RAM</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest Technical Comparison Table -->
+    <section class="section" id="compare" aria-labelledby="compare-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="compare-heading">An honest architectural comparison</h2>
+          <p class="section-lead">
+            Crimson is engineered for coherent browser identity, clean protocol hygiene, and Chromium web compatibility. Here is how source-level C++ patching compares against stock automation drivers, JavaScript stealth plugins, and Gecko-based forks.
+          </p>
+        </div>
+
+        <div class="table-wrap" role="region" aria-label="Technical comparison table" tabindex="0">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col" class="col-crimson">Crimson Browser</th>
+                <th scope="col">Stock Playwright / Chromium</th>
+                <th scope="col">JS-Stealth Plugins</th>
+                <th scope="col">Firefox-Based Forks</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Engine &amp; Web Parity</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>Chromium 158 (Blink + V8); full Chrome API &amp; UA-CH parity</span>
+                  </span>
+                </td>
+                <td>Chromium Blink + V8</td>
+                <td>Chromium Blink + V8</td>
+                <td>Gecko / SpiderMonkey (distinct JS/CSS surface from Chrome)</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Identity Delivery Layer</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>Compiled C++ patches; zero injected JS or prototype shims</span>
+                  </span>
+                </td>
+                <td>Host hardware &amp; OS exposed directly</td>
+                <td>
+                  <span class="cell-status">
+                    <svg class="icon-no" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4L12 12M12 4L4 12"/></svg>
+                    <span>Injected <code>addInitScript</code> JS; leaves prototype &amp; iframe tells</span>
+                  </span>
+                </td>
+                <td>Compiled C++ patches (Gecko)</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Window, Worker &amp; Header Parity</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>Window, Workers &amp; HTTP <code>Sec-CH-UA-*</code> unified in C++</span>
+                  </span>
+                </td>
+                <td>Consistent, but reflects real automation host</td>
+                <td>
+                  <span class="cell-status">
+                    <svg class="icon-warn" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 3.5V9M8 12V12.5"/></svg>
+                    <span>JS hooks miss Web Workers and server-side HTTP hints</span>
+                  </span>
+                </td>
+                <td>Unified in C++ (no Chrome <code>Sec-CH-UA</code> hints)</td>
+              </tr>
+
+              <tr>
+                <th scope="row">CDP <code>Runtime.enable</code> Hygiene</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>V8 inspector RAII guard (<code>0049</code>) suppresses getter &amp; table timing tells</span>
+                  </span>
+                </td>
+                <td>Stock V8 serializes error getters &amp; deep table previews</td>
+                <td>Cannot patch V8 C++ inspector from JS</td>
+                <td>Uses Juggler / BiDi instead of Chromium CDP</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Multi-Identity Per Process</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>Native <code>NewContext()</code> via <code>0034</code> inside one browser process</span>
+                  </span>
+                </td>
+                <td>Emulation overrides only (does not isolate GPU/workers/headers)</td>
+                <td>Requires separate browser processes or leaky overrides</td>
+                <td>Supported per context on Gecko</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Native SOCKS5 Auth &amp; UDP WebRTC</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>RFC 1929 TCP + SOCKS5 UDP ASSOCIATE + auto GeoIP WebRTC exit</span>
+                  </span>
+                </td>
+                <td>No native SOCKS5 username/password auth in Chromium</td>
+                <td>Requires local proxy forwarder sidecar</td>
+                <td>SOCKS5 auth supported; separate WebRTC configuration</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Canvas &amp; Audio Readback</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>Unperturbed on native OS; deterministic farbling cross-OS only</span>
+                  </span>
+                </td>
+                <td>Unperturbed host output</td>
+                <td>Random JS readback noise (detectable across repeated draws)</td>
+                <td>Deterministic farbling / Gecko graphics stack</td>
+              </tr>
+
+              <tr>
+                <th scope="row">Binary Footprint &amp; Drivers</th>
+                <td class="col-crimson">
+                  <span class="cell-status">
+                    <svg class="icon-ok" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5"/></svg>
+                    <span>~200 MB slim builds; Playwright Py/TS, Puppeteer, Selenium, .NET 8</span>
+                  </span>
+                </td>
+                <td>~160–220 MB; Playwright / Puppeteer / Selenium</td>
+                <td>Depends on host Chromium binary</td>
+                <td>~250–350 MB+; Playwright Python/TS only</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="table-footnote">
+          Engineering scope note: Crimson focuses strictly on truthful device coherence, deterministic protocol behavior, and clean multi-driver automation. It does not ship automated challenge solvers or security-control bypass mechanisms.
+        </p>
+      </div>
+    </section>
+
+    <!-- Slim Binary Matrix & Package Install -->
+    <section class="section section-surface" id="binaries" aria-labelledby="binaries-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="binaries-heading">Slim standalone binaries for six desktop targets</h2>
+          <p class="section-lead">
+            Every release compiles on clean GitHub-hosted runners and strips cross-OS font packs to keep archives around 200 MB. Launchers resolve and cache the matching target automatically.
+          </p>
+        </div>
+
+        <div class="binaries-grid">
+          <div class="target-table-wrap">
+            <table class="target-table" aria-label="Supported release platforms">
+              <thead>
+                <tr>
+                  <th scope="col">Operating System</th>
+                  <th scope="col">Architecture</th>
+                  <th scope="col">Build Mode</th>
+                  <th scope="col">Target Footprint</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Linux</td>
+                  <td class="target-mono">x86_64 · arm64</td>
+                  <td>Headless / Virtual Xvfb / Virtual GPU</td>
+                  <td class="target-mono">~200 MB slim</td>
+                </tr>
+                <tr>
+                  <td>Windows</td>
+                  <td class="target-mono">x86_64 · i686</td>
+                  <td>Native GPU passthrough &amp; Headless</td>
+                  <td class="target-mono">~200 MB slim</td>
+                </tr>
+                <tr>
+                  <td>macOS</td>
+                  <td class="target-mono">arm64 · x86_64</td>
+                  <td>Signed-layout <code>Crimson.app</code> bundle</td>
+                  <td class="target-mono">~200 MB slim</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="install-panel">
+            <h3>Start in two commands</h3>
+            <p>Install the launcher for your runtime and pull the pinned Chromium 158 binary.</p>
+
+            <div class="install-tabs" role="tablist" aria-label="Package manager install commands">
+              <button class="install-tab" type="button" role="tab" aria-selected="true" data-install="python">Python</button>
+              <button class="install-tab" type="button" role="tab" aria-selected="false" data-install="node">Node.js / TS</button>
+              <button class="install-tab" type="button" role="tab" aria-selected="false" data-install="dotnet">.NET 8</button>
+            </div>
+
+            <div class="cmd-row">
+              <code id="install-cmd-text">pip install -U "crimson-browser[geoip]" &amp;&amp; crimson fetch</code>
+              <button class="copy-btn" type="button" id="copy-install-btn" aria-label="Copy install command">
+                <span id="copy-install-label">Copy</span>
+              </button>
+            </div>
+
+            <p class="install-reqs" id="install-reqs">
+              Requires Python 3.11+ and Playwright &lt; 1.63. Optional Selenium adapter degrades cleanly when Selenium is not installed.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img class="footer-wordmark" src="assets/crimson-wordmark.svg" alt="Crimson Browser" width="132" height="26">
+        <p class="footer-note">
+          Source-level C++ Chromium 158 automation engine. Engineered for coherent browser identity, protocol hygiene, and multi-context memory efficiency.
+        </p>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="#sdks">SDK Switcher</a>
+        <a href="#architecture">C++ Architecture</a>
+        <a href="#memory">Context Isolation</a>
+        <a href="#compare">Comparison</a>
+        <a href="#binaries">Binaries</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

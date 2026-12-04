@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" fill="none" role="img" aria-label="Crimson Browser mark">
+  <title>Crimson Browser</title>
+  <!-- Upper faceted jaw -->
+  <path d="M6 18L18 6H46L56 16L48 24L41 17H23L17 23L6 18Z" fill="#E5384B"/>
+  <!-- Mitered vertical spine -->
+  <path d="M6 18L17 23V41L6 46V18Z" fill="#C81E32"/>
+  <!-- Lower faceted return -->
+  <path d="M6 46L17 41L23 47H41L48 40L56 48L46 58H18L6 46Z" fill="#931223"/>
+  <!-- Inner precision kernel (upper and lower facets) -->
+  <path d="M33 23L42 32H24L33 23Z" fill="#FF5266"/>
+  <path d="M24 32H42L33 41L24 32Z" fill="#C81E32"/>
+</svg>

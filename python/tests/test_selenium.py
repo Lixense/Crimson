@@ -1,4 +1,4 @@
-"""Tests for the drop-in Selenium adapter (camouwolf.selenium)."""
+"""Tests for the drop-in Selenium adapter (crimson.selenium)."""
 
 import json
 import sys
@@ -6,9 +6,9 @@ import warnings
 
 import pytest
 
-import camouwolf
-from camouwolf import CrimsonChrome, DefaultAddons, build_selenium_options, utils
-from camouwolf.selenium import SELENIUM_EXCLUDE_SWITCHES, build_selenium_spec
+import crimson
+from crimson import CrimsonChrome, DefaultAddons, build_selenium_options, utils
+from crimson.selenium import SELENIUM_EXCLUDE_SWITCHES, build_selenium_spec
 
 
 @pytest.fixture(autouse=True)
@@ -53,9 +53,9 @@ def _extension(path):
 
 
 def test_selenium_exports_work_without_selenium_installed():
-    assert 'CrimsonChrome' in camouwolf.__all__
-    assert 'build_selenium_options' in camouwolf.__all__
-    assert CrimsonChrome is camouwolf.selenium.CrimsonChrome
+    assert 'CrimsonChrome' in crimson.__all__
+    assert 'build_selenium_options' in crimson.__all__
+    assert CrimsonChrome is crimson.selenium.CrimsonChrome
 
 
 def test_build_selenium_spec_wires_identity_proxy_extensions_and_headless(bundle, tmp_path):
@@ -102,7 +102,7 @@ def test_build_selenium_options_populates_chrome_options_object(bundle, tmp_path
     assert f'--load-extension={ext}' in opts.arguments
     assert opts.experimental_options['excludeSwitches'] == ['enable-automation']
     assert opts.experimental_options['useAutomationExtension'] is False
-    assert any(k.startswith('CAMOU_CONFIG_') for k in opts.crimson_env)
+    assert any(k.startswith('CRIMSON_CONFIG_') for k in opts.crimson_env)
 
 
 def test_crimson_chrome_launches_with_service_env_and_cleans_up_virtual_display(bundle, tmp_path, monkeypatch):
@@ -123,7 +123,7 @@ def test_crimson_chrome_launches_with_service_env_and_cleans_up_virtual_display(
             killed.append(True)
 
     monkeypatch.setattr(
-        'camouwolf.selenium.start_virtual_display',
+        'crimson.selenium.start_virtual_display',
         lambda headless, debug, kwargs: (FakeVD(), False),
     )
     opts = FakeChromeOptions()
@@ -142,7 +142,7 @@ def test_crimson_chrome_launches_with_service_env_and_cleans_up_virtual_display(
     assert driver.options is opts
     assert driver.service.kwargs['executable_path'] == '/usr/bin/chromedriver'
     assert driver.service.env == opts.crimson_env
-    assert any(k.startswith('CAMOU_CONFIG_') for k in driver.crimson_env)
+    assert any(k.startswith('CRIMSON_CONFIG_') for k in driver.crimson_env)
 
     driver.quit()
     assert driver.quit_called is True

@@ -8,7 +8,7 @@ TypeScript launcher is held to as well. The browser run is
 browser/tests/playwright/patches/humanize.py.
 
 Regenerate the sequence after an intended change with
-    CAMOUWOLF_REGEN_GOLDEN=1 python3 -m pytest python/tests/test_humanize_playwright.py
+    CRIMSON_REGEN_GOLDEN=1 python3 -m pytest python/tests/test_humanize_playwright.py
 """
 
 import asyncio
@@ -21,9 +21,9 @@ import pytest
 from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from camouwolf import _humanize_playwright as hp
-from camouwolf.driver_defaults import FILL_NEEDS_CLICK
-from camouwolf.humanize import CHANNELS, myuri, raw
+from crimson import _humanize_playwright as hp
+from crimson.driver_defaults import FILL_NEEDS_CLICK
+from crimson.humanize import CHANNELS, myuri, raw
 
 SEQUENCE = Path(__file__).resolve().parent / "data" / "humanize-sequence.json"
 VIEWPORT = (1000, 700)
@@ -443,7 +443,7 @@ def scenario(is_async):
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 def test_the_scenario_matches_the_shared_sequence(is_async):
     events = scenario(is_async)
-    if os.environ.get("CAMOUWOLF_REGEN_GOLDEN") and not is_async:
+    if os.environ.get("CRIMSON_REGEN_GOLDEN") and not is_async:
         SEQUENCE.write_text(json.dumps({"seed": 1234, "events": events}, indent=1) + "\n")
     assert events == json.loads(SEQUENCE.read_text())["events"]
 
@@ -668,7 +668,7 @@ def test_the_sync_api_refuses_an_async_part():
 
 
 def test_launch_server_refuses_humanize(monkeypatch):
-    from camouwolf import server
+    from crimson import server
 
     monkeypatch.setattr(server, "launch_options", lambda **_: pytest.fail("launched"))
     with pytest.raises(ValueError, match="launch_server\\(\\) cannot run humanize engines"):

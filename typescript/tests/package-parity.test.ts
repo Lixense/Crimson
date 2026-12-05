@@ -53,15 +53,15 @@ describe("package.json tracks pyproject.toml", () => {
 
 	it("builds with the Python package's data files, byte for byte", () => {
 		// `pnpm build` copies them (scripts/copy-files.mjs); a copy that differs
-		// from python/src/camouwolf is a stale or edited one.
+		// from python/src/crimson is a stale or edited one.
 		const built = path.join(PKG, "dist", "data-files");
 		if (!prerequisite("build", fs.existsSync(built), "run pnpm build")) return;
 		for (const name of DATA_FILES) {
 			expect(
 				fs
 					.readFileSync(path.join(built, name))
-					.equals(fs.readFileSync(path.join(PYLIB, "src", "camouwolf", name))),
-				`dist/data-files/${name} differs from python/src/camouwolf/${name}`,
+					.equals(fs.readFileSync(path.join(PYLIB, "src", "crimson", name))),
+				`dist/data-files/${name} differs from python/src/crimson/${name}`,
 			).toBe(true);
 		}
 		const extra = fs
@@ -76,7 +76,7 @@ describe("package.json tracks pyproject.toml", () => {
 	});
 
 	it("reads every data file from the Python package, the one copy", () => {
-		expect(path.resolve(LOCAL_DATA)).toBe(path.join(PYLIB, "src", "camouwolf"));
+		expect(path.resolve(LOCAL_DATA)).toBe(path.join(PYLIB, "src", "crimson"));
 		for (const name of DATA_FILES)
 			expect(fs.existsSync(path.join(LOCAL_DATA, name)), name).toBe(true);
 	});
@@ -85,7 +85,7 @@ describe("package.json tracks pyproject.toml", () => {
 describe("the page scripts are the Python package's, byte for byte", () => {
 	const constant = (file: string, name: string) => {
 		const source = fs.readFileSync(
-			path.join(PYLIB, "src", "camouwolf", file),
+			path.join(PYLIB, "src", "crimson", file),
 			"utf-8",
 		);
 		const match =

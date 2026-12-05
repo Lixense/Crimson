@@ -104,8 +104,8 @@ def pins(limit: int = 10) -> List[Tuple[str, str]]:
 def client_ceiling() -> Optional[Tuple[int, int, int]]:
     """The Playwright version the Python launcher refuses to go to, or None if unpinned.
 
-    `camouwolf.server` imports `playwright._impl._driver`, a private API with no
-    compatibility guarantee, and `camouwolf.switches` restates the switches of
+    `crimson.server` imports `playwright._impl._driver`, a private API with no
+    compatibility guarantee, and `crimson.switches` restates the switches of
     Playwright's Chromium launch, which every Playwright minor is free to
     change. The Python launcher pins a ceiling for that reason, and a suite run above it
     would be testing the browser against a client its own package will not
@@ -195,7 +195,7 @@ def resolve(
         "note": note,
     }
     log(
-        f"testing Camouwolf {browser_version} ({release or 'no release tag'}), built on "
+        f"testing Crimson {browser_version} ({release or 'no release tag'}), built on "
         f"Chromium {ours_display}, against Playwright {chosen[0]} -- {note}"
     )
     return resolved
@@ -250,7 +250,7 @@ def fetched_mismatch(fetched: str, expected: str) -> Optional[str]:
     if got == want:
         return None
     return (
-        f"fetched Camouwolf {found.group(1)} (Chromium {got}), but the suite was chosen "
+        f"fetched Crimson {found.group(1)} (Chromium {got}), but the suite was chosen "
         f"for Chromium {want}. A launcher-only run tests the published release, and no "
         f"release of Chromium {want} is published yet. Wait for one, or let this run "
         "build from source instead."

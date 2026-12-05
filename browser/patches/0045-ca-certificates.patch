@@ -5,11 +5,11 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
      }
    }
  
-+  // CAMOUWOLF: the `certificates` config key (base64 DER) is trusted as the
++  // CRIMSON: the `certificates` config key (base64 DER) is trusted as the
 +  // CACertificates policy is, so a launch can trust its proxy's CA without a
 +  // policy file or a certificate database in the user's home.
 +  for (const std::string& cert_b64 :
-+       base::CamouwolfConfig::Get().GetStringList("certificates")) {
++       base::CrimsonConfig::Get().GetStringList("certificates")) {
 +    if (std::optional<std::vector<uint8_t>> der =
 +            base::Base64Decode(cert_b64)) {
 +      additional_certificates->trust_anchors_with_enforced_constraints

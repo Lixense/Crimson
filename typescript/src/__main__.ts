@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * The `camouwolf` CLI.
+ * The `crimson` CLI.
  *
- * TypeScript twin of python/src/camouwolf/__main__.py. Every command is present,
+ * TypeScript twin of python/src/crimson/__main__.py. Every command is present,
  * with the same arguments, output and config/cache files. The interactive
  * pickers (`set`, `set --geoip`, `remove --select`) use a numbered
  * prompt in place of inquirer's arrow-key list.
@@ -55,7 +55,7 @@ import {
 import { INSTALL_DIR, rprint, style } from "./paths.js";
 import {
 	AvailableVersion,
-	CamouwolfFetcher,
+	CrimsonFetcher,
 	formatAssetDate,
 	type IncompatibleBuild,
 	incompatibleMessage,
@@ -300,7 +300,7 @@ function errorMessage(e: unknown): string {
 /** Ensure a repo cache exists. Returns true if synced. */
 function ensureSynced(): boolean {
 	if (!fs.existsSync(REPO_CACHE_FILE)) {
-		rprint("No repo cache found. Run 'camouwolf sync' first.", "red");
+		rprint("No repo cache found. Run 'crimson sync' first.", "red");
 		return false;
 	}
 	return true;
@@ -400,7 +400,7 @@ function setChannel(repoName: string, channelType: string): void {
 		fg: "cyan",
 		bold: true,
 	});
-	secho("Run 'camouwolf fetch' to install latest.", { fg: "yellow" });
+	secho("Run 'crimson fetch' to install latest.", { fg: "yellow" });
 }
 
 /** Pin a version-build, optionally to a specific dated asset by sha. */
@@ -429,7 +429,7 @@ function setPinned(
 		delete config.active_version;
 		saveConfig(config);
 		secho(`Pinned: ${display}`, { fg: "cyan", bold: true });
-		secho("Run 'camouwolf fetch' to install.", { fg: "yellow" });
+		secho("Run 'crimson fetch' to install.", { fg: "yellow" });
 	}
 }
 
@@ -478,8 +478,8 @@ async function syncedBuild(
 		if (repo) verData = pinTarget(repo, spec, undefined);
 		if (!verData) {
 			fail(
-				`${pin.tag}, the browser this camouwolf release pairs with, is not in ` +
-					`${repoName}'s releases. Run 'camouwolf sync' and try again.`,
+				`${pin.tag}, the browser this crimson release pairs with, is not in ` +
+					`${repoName}'s releases. Run 'crimson sync' and try again.`,
 			);
 		}
 	} else if (repoName && spec) {
@@ -524,7 +524,7 @@ async function syncedBuild(
 			);
 		}
 		fail(
-			`Version '${spec || repoName}' not found in cache. Run 'camouwolf sync'.`,
+			`Version '${spec || repoName}' not found in cache. Run 'crimson sync'.`,
 		);
 	}
 
@@ -540,9 +540,9 @@ async function syncedBuild(
 }
 
 /**
- * Checks & updates Camouwolf.
+ * Checks & updates Crimson.
  */
-class CamouwolfUpdate extends CamouwolfFetcher {
+class CrimsonUpdate extends CrimsonFetcher {
 	currentVerStr: string | null = null;
 
 	async init(): Promise<this> {
@@ -562,7 +562,7 @@ class CamouwolfUpdate extends CamouwolfFetcher {
 
 	async update(replace = false, iKnowWhatImDoing = false): Promise<void> {
 		if (!this.isUpdatedNeeded() && !replace) {
-			rprint("Camouwolf binaries up to date!", "green");
+			rprint("Crimson binaries up to date!", "green");
 			rprint(`Current version: v${this.currentVerStr}`, "green");
 			return;
 		}
@@ -575,7 +575,7 @@ class CamouwolfUpdate extends CamouwolfFetcher {
 		}
 
 		const action = this.currentVerStr ? "Installing" : "Fetching";
-		rprint(`${action} Camouwolf v${this.verstr}...`, "yellow");
+		rprint(`${action} Crimson v${this.verstr}...`, "yellow");
 		await this.install(replace);
 	}
 }
@@ -585,7 +585,7 @@ class CamouwolfUpdate extends CamouwolfFetcher {
 // --------------------------------------------------------------------------
 
 const program = new Command();
-program.name("camouwolf").version(LIBRARY_VERSION);
+program.name("crimson").version(LIBRARY_VERSION);
 
 program
 	.command("sync")
@@ -658,7 +658,7 @@ program
 			(repoName && spec && tag && (await taggedBuild(repoName, tag, spec))) ||
 			(await syncedBuild(config, repoName, spec, pin));
 		try {
-			const updater = await new CamouwolfUpdate(repoConfig, selected).init();
+			const updater = await new CrimsonUpdate(repoConfig, selected).init();
 			// The paired build is what this release was tested with; installing
 			// it needs no "this is a prerelease" confirmation even when it is one.
 			await updater.update(false, pin !== null);
@@ -667,7 +667,7 @@ program
 			const msg = errorMessage(e);
 			if (msg.includes("404") || msg.includes("Not Found")) {
 				rprint("Release not found (404). Asset may have been removed.", "red");
-				fail("Run 'camouwolf sync' to refresh available versions.");
+				fail("Run 'crimson sync' to refresh available versions.");
 			}
 			fail(`Error: ${msg}`);
 		}
@@ -690,19 +690,19 @@ program
 program
 	.command("set")
 	.description(
-		"Set the active Camouwolf version to use & fetch.\n" +
+		"Set the active Crimson version to use & fetch.\n" +
 			"By default, this opens an interactive selector for versions and settings.\n" +
 			"You can also pass a specifier to activate directly:\n" +
 			"Pin version:\n" +
-			"    camouwolf set official/stable/134.0.2-beta.20\n" +
+			"    crimson set official/stable/134.0.2-beta.20\n" +
 			"Automatically find latest in a channel source:\n" +
-			"    camouwolf set official/stable",
+			"    crimson set official/stable",
 	)
 	.argument("[specifier]")
 	.option("--geoip", "Select GeoIP source instead")
 	.option(
 		"--release",
-		"Forget any explicit choice and use the browser this camouwolf release pairs with",
+		"Forget any explicit choice and use the browser this crimson release pairs with",
 	)
 	.action(async (specifier: string | undefined, { geoip, release }) => {
 		if (geoip) {
@@ -714,7 +714,7 @@ program
 			const releasePin = loadPin();
 			if (!releasePin) {
 				rprint(
-					"This camouwolf is a development copy; it pairs with no particular browser.",
+					"This crimson is a development copy; it pairs with no particular browser.",
 					"yellow",
 				);
 				return;
@@ -729,7 +729,7 @@ program
 				`Using the paired browser: ${releasePin.repoName} ${pinSpec(releasePin)} (${releasePin.tag})`,
 				"green",
 			);
-			rprint("Run 'camouwolf fetch' if it is not installed.", "yellow");
+			rprint("Run 'crimson fetch' if it is not installed.", "yellow");
 			return;
 		}
 
@@ -779,7 +779,7 @@ program
 			const repo = repoData(loadRepoCache(), repoName);
 			if (!repo) {
 				rprint(
-					`Repo '${repoName.toLowerCase()}' not in cache. Run 'camouwolf sync'.`,
+					`Repo '${repoName.toLowerCase()}' not in cache. Run 'crimson sync'.`,
 					"red",
 				);
 				return;
@@ -811,7 +811,7 @@ async function interactiveSet(): Promise<void> {
 	const installedList = listInstalled();
 
 	if (!cache.repos?.length) {
-		rprint("No versions in cache. Run 'camouwolf sync' first.", "red");
+		rprint("No versions in cache. Run 'crimson sync' first.", "red");
 		return;
 	}
 
@@ -969,7 +969,7 @@ async function selectGeoIPSource(): Promise<void> {
 program
 	.command("list")
 	.description(
-		"List Camouwolf versions\n\n" +
+		"List Crimson versions\n\n" +
 			"installed  Show installed versions (default)\n" +
 			"all        Show all available versions from synced repos",
 	)
@@ -1128,10 +1128,10 @@ program
 
 			if (
 				yes ||
-				(await confirm(`Remove the camouwolf data directory (${INSTALL_DIR})?`))
+				(await confirm(`Remove the crimson data directory (${INSTALL_DIR})?`))
 			) {
 				fs.rmSync(INSTALL_DIR, { recursive: true, force: true });
-				rprint("Removed camouwolf data directory.", "green");
+				rprint("Removed crimson data directory.", "green");
 			}
 		},
 	);
@@ -1140,10 +1140,10 @@ program
 	.command("test")
 	.description("Open the Playwright inspector")
 	.argument("[url]")
-	.option("--executable-path <path>", "Path to the Camouwolf executable")
+	.option("--executable-path <path>", "Path to the Crimson executable")
 	.action(async (url: string | undefined, { executablePath }) => {
-		const { Camouwolf } = await import("./sync_api.js");
-		const browser = await Camouwolf({
+		const { Crimson } = await import("./sync_api.js");
+		const browser = await Crimson({
 			headless: false,
 			env: process.env as Record<string, string>,
 			executable_path: executablePath,
@@ -1210,7 +1210,7 @@ class VersionInfo {
 
 	packages(): void {
 		this.header("Packages");
-		this.pkg("Camouwolf", LIBRARY_VERSION);
+		this.pkg("Crimson", LIBRARY_VERSION);
 		this.pkg("fpgen", installedPackageVersion("fpgen-js"));
 		this.pkg("Playwright", resolvedPlaywrightVersionRaw());
 	}
@@ -1293,7 +1293,7 @@ class VersionInfo {
 	geoip(): void {
 		this.header("GeoIP");
 		if (!allowGeoip()) {
-			this.row("Status", "Not supported (install camouwolf[geoip])", "dim");
+			this.row("Status", "Not supported (install crimson[geoip])", "dim");
 			return;
 		}
 		const mmdbPath = getMmdbPath();

@@ -1,12 +1,12 @@
-"""`camouwolf list --path` shows install paths in both listing modes."""
+"""`crimson list --path` shows install paths in both listing modes."""
 
 from pathlib import Path
 
 from click.testing import CliRunner
 
-from camouwolf import __main__ as cli
-from camouwolf.multiversion import InstalledVersion
-from camouwolf.pkgman import Version
+from crimson import __main__ as cli
+from crimson.multiversion import InstalledVersion
+from crimson.pkgman import Version
 
 
 def test_list_all_shows_the_path_of_an_installed_build(monkeypatch):

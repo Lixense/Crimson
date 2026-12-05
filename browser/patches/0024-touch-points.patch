@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/core/events/navigator_events.cc b/third_
  
  #include "third_party/blink/renderer/core/events/navigator_events.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame.h"
  #include "third_party/blink/renderer/core/frame/navigator.h"
@@ -13,14 +13,14 @@ diff --git a/third_party/blink/renderer/core/events/navigator_events.cc b/third_
  namespace blink {
  
  int32_t NavigatorEvents::maxTouchPoints(Navigator& navigator) {
-+  // CAMOUWOLF: the claimed touch digitizer. Upstream reports the host's, which
++  // CRIMSON: the claimed touch digitizer. Upstream reports the host's, which
 +  // on a server is 0 — right for most desktop identities, wrong for a
 +  // touchscreen laptop (10 on Windows) and for any mobile one. Served ahead of
 +  // the frame lookup so a detached window answers like an attached one.
 +  // `(any-pointer: coarse)` follows it from the browser's pointer types;
 +  // `ontouchstart` stays off, as desktop Chrome keeps it with a touchscreen.
 +  if (const auto v =
-+          base::CamouwolfConfig::Get().GetInt("navigator.maxTouchPoints")) {
++          base::CrimsonConfig::Get().GetInt("navigator.maxTouchPoints")) {
 +    return *v;
 +  }
    LocalDOMWindow* window = navigator.DomWindow();
@@ -33,7 +33,7 @@ diff --git a/content/browser/web_contents/slow_web_preference_cache.cc b/content
  
  #include "content/browser/web_contents/slow_web_preference_cache.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/metrics/histogram_functions.h"
  #include "base/no_destructor.h"
@@ -42,7 +42,7 @@ diff --git a/content/browser/web_contents/slow_web_preference_cache.cc b/content
  
  #undef SET_FROM_CACHE
 +
-+  // CAMOUWOLF: the pointer is the identity's devices, not the host's: a
++  // CRIMSON: the pointer is the identity's devices, not the host's: a
 +  // desktop's mouse, and a touchscreen beside it when it claims touch points,
 +  // so a touch identity matches (any-pointer: coarse) and keeps (pointer: fine)
 +  // and (hover: hover). It is stated whole, headless or not, because a
@@ -50,7 +50,7 @@ diff --git a/content/browser/web_contents/slow_web_preference_cache.cc b/content
 +  // for every browser context. It is applied here, not in the cache they all
 +  // share, so a page takes the identity of the context it loads in.
 +  if (const auto touch_points =
-+          base::CamouwolfConfig::Get().GetInt("navigator.maxTouchPoints")) {
++          base::CrimsonConfig::Get().GetInt("navigator.maxTouchPoints")) {
 +    prefs->pointer_events_max_touch_points = *touch_points;
 +    prefs->primary_pointer_type = blink::mojom::PointerType::kPointerFineType;
 +    prefs->primary_hover_type = blink::mojom::HoverType::kHoverHoverType;

@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc b/th
  
  #include "third_party/blink/renderer/modules/keyboard/keyboard_layout.h"
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  
  #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
  #include "third_party/blink/public/platform/platform.h"
@@ -15,13 +15,13 @@ diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc b/th
  constexpr char kKeyboardMapRequestFailedErrorMsg[] =
      "getLayoutMap() request could not be completed.";
 +
-+// CAMOUWOLF: the layout map names the physical keyboard (KeyQ is "a" on
++// CRIMSON: the layout map names the physical keyboard (KeyQ is "a" on
 +// AZERTY), so it must be the claimed machine's, not the host's. The launcher
 +// writes it as "KeyQ=q" entries; empty means the host's map stands.
 +KeyboardLayoutMap* ClaimedLayoutMap() {
 +  HashMap<String, String> claimed;
 +  for (const std::string& entry :
-+       base::CamouwolfConfig::Get().GetStringList("keyboard.layoutMap")) {
++       base::CrimsonConfig::Get().GetStringList("keyboard.layoutMap")) {
 +    const size_t split = entry.find('=');
 +    if (split != std::string::npos) {
 +      claimed.insert(String::FromUtf8(entry.substr(0, split)),
@@ -38,7 +38,7 @@ diff --git a/third_party/blink/renderer/modules/keyboard/keyboard_layout.cc b/th
  
    switch (result->status) {
      case mojom::blink::GetKeyboardLayoutMapStatus::kSuccess:
-+      // CAMOUWOLF: only a granted request gets the claimed map, so the
++      // CRIMSON: only a granted request gets the claimed map, so the
 +      // permissions policy and the browser's other refusals stand as stock.
 +      if (KeyboardLayoutMap* claimed = ClaimedLayoutMap()) {
 +        layout_map_property_->Resolve(claimed);

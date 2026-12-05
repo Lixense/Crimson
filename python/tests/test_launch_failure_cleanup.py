@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-from camouwolf import async_api, sync_api, utils
+from crimson import async_api, sync_api, utils
 
 
 class FakeDisplay:

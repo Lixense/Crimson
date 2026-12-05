@@ -1,7 +1,7 @@
 """
-Tests for camouwolf.server.
+Tests for crimson.server.
 
-Regression cover for #656: `python -m camouwolf server` broke on Playwright
+Regression cover for #656: `python -m crimson server` broke on Playwright
 1.60, which bundled away the private `lib/browserServerImpl.js` that
 launchServer.js reached into. The two tests below pin the invariants the fix
 relies on, so the next time Playwright reshuffles its internals this fails in
@@ -25,8 +25,8 @@ from pathlib import Path
 import orjson
 import pytest
 
-from camouwolf import server, utils
-from camouwolf.server import get_nodejs
+from crimson import server, utils
+from crimson.server import get_nodejs
 
 # Anything on the driver's private lib/ path is fair game for Playwright to
 # move between releases; only the package entrypoint is a supported contract.
@@ -90,7 +90,7 @@ def test_launch_script_resolves_driver_against_installed_playwright():
     result = subprocess.run(
         [nodejs, str(server.LAUNCH_SCRIPT), str(package)],
         input=base64.b64encode(
-            orjson.dumps({"executablePath": "/nonexistent/camouwolf-bin"})
+            orjson.dumps({"executablePath": "/nonexistent/crimson-bin"})
         ).decode(),
         capture_output=True,
         text=True,
@@ -313,7 +313,7 @@ def fake_virtual_display(monkeypatch):
 def test_launch_server_runs_virtual_headless_on_a_virtual_display(
     monkeypatch, fake_virtual_display
 ):
-    # headless='virtual' is a Camouwolf() option, not a Playwright one: the
+    # headless='virtual' is a Crimson() option, not a Playwright one: the
     # server must start Xvfb, launch headful on it, and kill it when the
     # server process exits.
     launched = {}

@@ -8,7 +8,7 @@ dependencies. Nothing here is committed; it is rebuilt per run, which is what
 "test against the suite for this browser" has to mean if the result is going to
 be trustworthy.
 
-On top of that, `overlay()` copies `tests/playwright/` in -- Camouwolf's own
+On top of that, `overlay()` copies `tests/playwright/` in -- Crimson's own
 tests, for behaviour upstream has no equivalent for or asserts the opposite of
 on purpose. They run against upstream's own conftest and server rather than a
 frozen copy of them, so they cannot drift out of step with the suite around
@@ -16,7 +16,7 @@ them. See tests/playwright/README.md.
 
 Run:
     python3 -m ci.suite --tag v1.62.0
-    python3 -m ci.suite --tag v1.62.0 --python ~/.cache/camouwolf-venv/bin/python
+    python3 -m ci.suite --tag v1.62.0 --python ~/.cache/crimson-venv/bin/python
 """
 
 from __future__ import annotations
@@ -36,11 +36,11 @@ from ._util import REPO_ROOT, WORK_DIR, die, log, run, work_dir, write_json
 from ._util import set_output
 
 TARBALL = "https://github.com/microsoft/playwright-python/archive/refs/tags/{tag}.tar.gz"
-CAMOUWOLF_TESTS = REPO_ROOT / "tests" / "playwright"
+CRIMSON_TESTS = REPO_ROOT / "tests" / "playwright"
 PYPROJECT = REPO_ROOT / "python" / "pyproject.toml"
 # Names overlaid last time, so a reused checkout can tell our files from
 # upstream's without guessing from the name.
-OVERLAY_MANIFEST = ".camouwolf-overlay.json"
+OVERLAY_MANIFEST = ".crimson-overlay.json"
 # An interpreter to run the suite with instead of building a venv. It must hold
 # the client release the tag names; `check_interpreter` refuses one that does not.
 PYTHON_ENV = "CI_SUITE_PYTHON"
@@ -100,7 +100,7 @@ def launcher_requirements(pyproject: Optional[Path] = None) -> List[str]:
     """What the in-tree launcher imports, from python/pyproject.toml.
 
     The suite launches through `python/src`, not through an installed
-    `camouwolf`, so its interpreter needs the launcher's dependencies and not
+    `crimson`, so its interpreter needs the launcher's dependencies and not
     the package. Playwright is left out: the suite pins its own.
     """
     data = tomllib.loads((pyproject or PYPROJECT).read_text(encoding="utf-8"))
@@ -184,7 +184,7 @@ def make_venv(checkout: Path, tag: str, *, reuse: bool = True) -> Path:
     version = tag.lstrip("v")
     run([str(python), "-m", "pip", "install", "--quiet", f"playwright=={version}"], check=True)
 
-    # ci/pw_camouwolf_plugin.py reads ci/skiplist.yml and launches through
+    # ci/pw_crimson_plugin.py reads ci/skiplist.yml and launches through
     # python/src from inside this interpreter; tests/native counts processes with psutil
     # and serves a fake BlueZ with dbus-fast.
     run([str(python), "-m", "pip", "install", "--quiet", "PyYAML>=6.0", "psutil>=5.9", "dbus-fast>=2",
@@ -224,7 +224,7 @@ def unshadow(checkout: Path) -> None:
 
 
 def overlay(checkout: Path) -> List[str]:
-    """Copy Camouwolf's own tests into the upstream checkout's async suite.
+    """Copy Crimson's own tests into the upstream checkout's async suite.
 
     They land beside upstream's modules so they pick up its `conftest.py` and
     `tests/server.py` -- the same fixtures, the same test server, at the same
@@ -247,11 +247,11 @@ def overlay(checkout: Path) -> List[str]:
         previous = set()
 
     copied: List[str] = []
-    for source in sorted(CAMOUWOLF_TESTS.glob("test_*.py")):
+    for source in sorted(CRIMSON_TESTS.glob("test_*.py")):
         destination = target / source.name
         if destination.exists() and source.name not in previous:
             die(
-                f"{source.name} already exists in upstream's suite. Rename the Camouwolf "
+                f"{source.name} already exists in upstream's suite. Rename the Crimson "
                 "copy -- overwriting it would silently drop upstream's tests."
             )
         shutil.copy2(source, destination)
@@ -264,7 +264,7 @@ def overlay(checkout: Path) -> List[str]:
         log(f"removed stale overlay {stale}")
 
     marker.write_text(json.dumps(sorted(copied), indent=2))
-    log(f"overlaid {len(copied)} Camouwolf test module(s): {', '.join(copied) or 'none'}")
+    log(f"overlaid {len(copied)} Crimson test module(s): {', '.join(copied) or 'none'}")
     return copied
 
 
@@ -286,20 +286,20 @@ def prepare(
     else:
         python = make_venv(checkout, tag, reuse=reuse)
     unshadow(checkout)
-    camouwolf_tests = overlay(checkout)
+    crimson_tests = overlay(checkout)
 
     manifest = {
         "tag": tag,
         "checkout": str(checkout),
         "python": str(python),
         "tests": str(checkout / "tests"),
-        "camouwolf_tests": camouwolf_tests,
+        "crimson_tests": crimson_tests,
         "test_files": sorted(p.name for p in (checkout / "tests" / "async").glob("test_*.py")),
     }
     write_json(work / "manifest.json", manifest)
     log(
         f"suite ready: {len(manifest['test_files'])} async test modules at {tag} "
-        f"({len(camouwolf_tests)} of them Camouwolf's own)"
+        f"({len(crimson_tests)} of them Crimson's own)"
     )
     return manifest
 

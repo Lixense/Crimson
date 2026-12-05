@@ -20,10 +20,10 @@
 ## Quick Start (Python)
 
 ```python
-from camouwolf.sync_api import Camouwolf
-from camouwolf.humanize import neuromotor
+from crimson.sync_api import Crimson
+from crimson.humanize import neuromotor
 
-with Camouwolf(
+with Crimson(
     os="windows",
     headless="virtual",
     geoip=True,

@@ -1,7 +1,7 @@
 /**
- * Manager for handling multiple Camouwolf versions side by side.
+ * Manager for handling multiple Crimson versions side by side.
  *
- * TypeScript twin of python/src/camouwolf/multiversion.py.
+ * TypeScript twin of python/src/crimson/multiversion.py.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,7 +15,7 @@ import { INSTALL_DIR, OS_NAME, rprint } from "./paths.js";
 // so the ESM cycle resolves before any binding is read.
 import {
 	type AvailableVersion,
-	type CamouwolfFetcher,
+	type CrimsonFetcher,
 	formatAssetDate,
 	makeExecutable,
 	RepoConfig,
@@ -31,7 +31,7 @@ export const REPO_CACHE_FILE: string = path.join(
 );
 export const COMPAT_FLAG: string = path.join(INSTALL_DIR, ".0.5_FLAG");
 
-export interface CamouwolfConfig {
+export interface CrimsonConfig {
 	active_version?: string | null;
 	channel?: string;
 	pinned?: string;
@@ -43,7 +43,7 @@ export interface CamouwolfConfig {
 /**
  * Load user config from disk, or return an empty object.
  */
-export function loadConfig(): CamouwolfConfig {
+export function loadConfig(): CrimsonConfig {
 	if (fs.existsSync(CONFIG_FILE)) {
 		try {
 			return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf-8"));
@@ -64,7 +64,7 @@ export function getDefaultChannel(): string {
 /**
  * Save user config to disk.
  */
-export function saveConfig(config: CamouwolfConfig): void {
+export function saveConfig(config: CrimsonConfig): void {
 	fs.mkdirSync(INSTALL_DIR, { recursive: true });
 	fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
 }
@@ -141,7 +141,7 @@ function getRepoName(githubRepo: string): string {
 }
 
 /**
- * Information about an installed Camouwolf version.
+ * Information about an installed Crimson version.
  */
 export class InstalledVersion {
 	repoName: string;
@@ -423,7 +423,7 @@ export function findInstalledVersion(specifier: string): string | null {
  * omitted when the release carries no sha.
  */
 export async function installVersioned(
-	fetcher: CamouwolfFetcher,
+	fetcher: CrimsonFetcher,
 	replace: boolean = false,
 ): Promise<boolean> {
 	const repoName = getRepoName(fetcher.githubRepo);
@@ -464,8 +464,8 @@ export async function installVersioned(
 		fs.rmSync(installPath, { recursive: true, force: true });
 	}
 
-	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-"));
-	const tempFilePath = path.join(tempDir, "camouwolf.zip");
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-"));
+	const tempFilePath = path.join(tempDir, "crimson.zip");
 
 	try {
 		fs.mkdirSync(installPath, { recursive: true });
@@ -480,7 +480,7 @@ export async function installVersioned(
 		try {
 			// Through the instance's class, as Python's fetcher.download_file(),
 			// so a subclass can override it.
-			await (fetcher.constructor as typeof CamouwolfFetcher).downloadFile(
+			await (fetcher.constructor as typeof CrimsonFetcher).downloadFile(
 				tempFileStream,
 				fetcher.url,
 			);
@@ -492,9 +492,9 @@ export async function installVersioned(
 		const expectedSha = fetcher._selectedVersion
 			? fetcher._selectedVersion.sha256
 			: fetcher.installedSha256;
-		verifySha256(tempFilePath, expectedSha, `Camouwolf v${fetcher.verstr}`);
+		verifySha256(tempFilePath, expectedSha, `Crimson v${fetcher.verstr}`);
 
-		rprint(`Extracting Camouwolf: ${installPath}`);
+		rprint(`Extracting Crimson: ${installPath}`);
 		unzip(tempFilePath, installPath);
 		flattenSingleRoot(installPath);
 
@@ -522,7 +522,7 @@ export async function installVersioned(
 		// Mark the install dir as compatible with this version
 		fs.writeFileSync(COMPAT_FLAG, "");
 
-		rprint(`\nCamouwolf v${fetcher.verstr} installed.`, "green");
+		rprint(`\nCrimson v${fetcher.verstr} installed.`, "green");
 		rprint(`Path: ${installPath}`, "green");
 		return true;
 	} catch (error) {
@@ -593,7 +593,7 @@ export function printTree(
 
 	if (!installed.length) {
 		rprint("No versions installed.", "yellow");
-		rprint("Run `camouwolf fetch` to install.", "yellow");
+		rprint("Run `crimson fetch` to install.", "yellow");
 		return;
 	}
 

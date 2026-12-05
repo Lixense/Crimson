@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Instructions for any coding agent working in this repository or writing code
-against Camouwolf. `CLAUDE.md` only imports this file, so there is one set of
+against Crimson. `CLAUDE.md` only imports this file, so there is one set of
 rules. Edit them here.
 
 ---
@@ -19,7 +19,7 @@ rules. Edit them here.
 
 ## Before you write a function
 
-Search for an existing implementation first: `python/src/camouwolf/`,
+Search for an existing implementation first: `python/src/crimson/`,
 `typescript/src/`, `ci/`, `browser/scripts/`, `scripts/` and
 `browser/additions/`. If something close exists, extend it. Duplicated logic is
 a serious defect here: the copies drift, and a fingerprint built from two
@@ -36,7 +36,7 @@ drifting copies is detectable.
   answer, and in an anti-detect browser a silent wrong answer is a fingerprint.
 - **Check real data before inventing a value.** Every spoofed value must be
   something a real device reports. Take it from the recorded distributions
-  (fpgen, `python/src/camouwolf/`), not from memory.
+  (fpgen, `python/src/crimson/`), not from memory.
 - **Every config key has three ends**: a patch that reads it, an entry in
   `browser/settings/properties.json`, and a launcher that writes it. A key
   missing one end fails silently; `python3 scripts/check-config-keys.py` checks
@@ -74,42 +74,42 @@ drifting copies is detectable.
 
 ## What this is
 
-Camouwolf is an anti-detect Chromium for web scraping and automation. This repo
+Crimson is an anti-detect Chromium for web scraping and automation. This repo
 is **not the Chromium source**. It is a patch series and a build system:
 `browser/scripts/build.sh` syncs Chromium at the tag pinned in
 `browser/upstream.sh`, applies `browser/patches/` in the order `series` lists,
 copies in `browser/additions/`, and compiles. The identity a page sees is
-answered from C++, from a config the launcher passes in `CAMOU_CONFIG_n`
+answered from C++, from a config the launcher passes in `CRIMSON_CONFIG_n`
 environment variables, so there is no injected JavaScript for a page to find.
 
 | Path | What it is |
 |---|---|
-| `browser/upstream.sh` | The pin: Chromium `version`, Camouwolf `release`, `milestone`. |
+| `browser/upstream.sh` | The pin: Chromium `version`, Crimson `release`, `milestone`. |
 | `browser/patches/` | The patch series, one behaviour per patch; `series` is the order. [`docs/PATCHES.md`](docs/PATCHES.md) describes each. |
-| `browser/additions/camouwolfcfg/` | The C++ config layer the patches read. |
+| `browser/additions/crimsoncfg/` | The C++ config layer the patches read. |
 | `browser/settings/properties.json` | Every config key and its type. The launchers carry byte-identical copies. |
 | `browser/bundle/` | Per-OS fontconfig and fonts shipped beside the binary. |
 | `browser/scripts/` | `build.sh`, `fetch-sources.sh` (a mirror of only the files the series touches), `mkpatch.py`, `apply-patches.sh`, `generate-branding.py`. |
-| `scripts/` | Patch checkers (`check-*.py`), `build-camouwolf-incremental.sh`, `release-camouwolf.sh` (packaging). |
-| `python/` | The `camouwolf` PyPI package, the reference launcher: draws an identity with fpgen, checks it for coherence, launches the binary through Playwright. |
-| `typescript/` | The `camouwolf` npm package, a port of the Python launcher. |
-| `tests/` | `build-tester/` (what a page reads against what was claimed), `native/` (settled decisions, leaks, crash recovery), `playwright/` (Camouwolf's own Playwright tests). |
+| `scripts/` | Patch checkers (`check-*.py`), `build-crimson-incremental.sh`, `release-crimson.sh` (packaging). |
+| `python/` | The `crimson` PyPI package, the reference launcher: draws an identity with fpgen, checks it for coherence, launches the binary through Playwright. |
+| `typescript/` | The `crimson` npm package, a port of the Python launcher. |
+| `tests/` | `build-tester/` (what a page reads against what was claimed), `native/` (settled decisions, leaks, crash recovery), `playwright/` (Crimson's own Playwright tests). |
 | `ci/` | The test pipeline; [`ci/README.md`](ci/README.md). |
 | `docs/` | Patch notes and measurement records. |
 
 ## Building
 
-Built on a Linux x86_64 host for every target; `CAMOUWOLF_TARGET` and
-`CAMOUWOLF_ARCH` pick one ([`docs/CROSS-COMPILING.md`](docs/CROSS-COMPILING.md)).
+Built on a Linux x86_64 host for every target; `CRIMSON_TARGET` and
+`CRIMSON_ARCH` pick one ([`docs/CROSS-COMPILING.md`](docs/CROSS-COMPILING.md)).
 A cold build needs about 100 GB of disk and several hours.
 
 ```bash
-bash browser/scripts/build.sh               # sync, patch, compile (CAMOUWOLF_STAGES picks stages)
-bash scripts/build-camouwolf-incremental.sh # warm tree: re-apply the series, rebuild what changed
-bash scripts/release-camouwolf.sh --target linux --no-release   # package into browser/dist/
+bash browser/scripts/build.sh               # sync, patch, compile (CRIMSON_STAGES picks stages)
+bash scripts/build-crimson-incremental.sh # warm tree: re-apply the series, rebuild what changed
+bash scripts/release-crimson.sh --target linux --no-release   # package into browser/dist/
 ```
 
-`CAMOUWOLF_BUILD_DIR` is where the Chromium checkout lives. The header of
+`CRIMSON_BUILD_DIR` is where the Chromium checkout lives. The header of
 `browser/scripts/build.sh` lists the resource and network caps; use them on a
 shared machine.
 
@@ -132,8 +132,8 @@ Actions. Branch protection requires one check, **`All tests passed`**.
 
 | You changed | Run |
 |---|---|
-| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `python3 -m ci.run_build_tester --binary <camouwolf>` |
-| Automation behaviour | `python3 -m ci.run_playwright --binary <camouwolf> --only <path or node id>` |
+| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `python3 -m ci.run_build_tester --binary <crimson>` |
+| Automation behaviour | `python3 -m ci.run_playwright --binary <crimson> --only <path or node id>` |
 | `python/` | `python3 -m ci.run_pythonlib` |
 | `typescript/` | `python3 -m ci.run_typescript` (Node 22.15 or newer) |
 | `ci/` itself, a workflow | `python3 -m pytest ci/tests -q` and `python3 -m ci.run_native --subset rules` |
@@ -143,7 +143,7 @@ individual vectors.
 
 ---
 
-# Using Camouwolf
+# Using Crimson
 
 [`python/README.md`](python/README.md) is the reference for every launch
 option; the TypeScript launcher takes the same options in camelCase.

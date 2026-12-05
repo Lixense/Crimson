@@ -9,7 +9,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_p
  #include <utility>
  #include <vector>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/debug/crash_logging.h"
  #include "base/memory/scoped_refptr.h"
@@ -17,13 +17,13 @@ diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_p
  }
  #endif
  
-+// CAMOUWOLF: the editing conventions of the OS navigator.platform claims.
++// CRIMSON: the editing conventions of the OS navigator.platform claims.
 +// Blink picks them at compile time, and a page can measure them: on Windows
 +// Ctrl+Right stops after the space, a double-click takes the trailing space,
 +// and a middle click autoscrolls rather than pasting the X11 selection.
-+std::optional<mojom::EditingBehavior> CamouwolfEditingBehavior() {
++std::optional<mojom::EditingBehavior> CrimsonEditingBehavior() {
 +  const auto platform =
-+      base::CamouwolfConfig::Get().GetString("navigator.platform");
++      base::CrimsonConfig::Get().GetString("navigator.platform");
 +  if (platform == "Win32") {
 +    return mojom::EditingBehavior::kEditingWindowsBehavior;
 +  }
@@ -41,12 +41,12 @@ diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_p
    settings->SetBarrelButtonForDragEnabled(prefs.barrel_button_for_drag_enabled);
  
 -  settings->SetEditingBehavior(prefs.editing_behavior);
-+  const auto camouwolf_editing = CamouwolfEditingBehavior();  // CAMOUWOLF
++  const auto crimson_editing = CrimsonEditingBehavior();  // CRIMSON
 +  settings->SetEditingBehavior(
-+      camouwolf_editing.value_or(prefs.editing_behavior));
-+  if (camouwolf_editing) {
++      crimson_editing.value_or(prefs.editing_behavior));
++  if (crimson_editing) {
 +    settings->SetSelectTrailingWhitespaceEnabled(
-+        *camouwolf_editing == mojom::EditingBehavior::kEditingWindowsBehavior);
++        *crimson_editing == mojom::EditingBehavior::kEditingWindowsBehavior);
 +  }
  
    settings->SetSupportsMultipleWindows(prefs.supports_multiple_windows);
@@ -57,8 +57,8 @@ diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_p
  
 -  settings->SetSmartInsertDeleteEnabled(prefs.smart_insert_delete_enabled);
 +  settings->SetSmartInsertDeleteEnabled(
-+      camouwolf_editing
-+          ? *camouwolf_editing == mojom::EditingBehavior::kEditingMacBehavior
++      crimson_editing
++          ? *crimson_editing == mojom::EditingBehavior::kEditingMacBehavior
 +          : prefs.smart_insert_delete_enabled);
  
    settings->SetSpatialNavigationEnabled(prefs.spatial_navigation_enabled);
@@ -68,7 +68,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_p
  #if BUILDFLAG(IS_WIN)
    RuntimeEnabledFeatures::SetMiddleClickAutoscrollEnabled(true);
 +#else
-+  if (camouwolf_editing == mojom::EditingBehavior::kEditingWindowsBehavior) {
++  if (crimson_editing == mojom::EditingBehavior::kEditingWindowsBehavior) {
 +    RuntimeEnabledFeatures::SetMiddleClickAutoscrollEnabled(true);
 +  }
  #endif

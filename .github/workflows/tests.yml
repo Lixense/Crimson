@@ -241,7 +241,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Tier 2. One job on the build machine: the checkout it syncs is persistent
-  # (CAMOUWOLF_BUILD_DIR on the runner), so an unchanged tree is an incremental
+  # (CRIMSON_BUILD_DIR on the runner), so an unchanged tree is an incremental
   # no-op build rather than a cold one.
   build:
     name: Build (linux x86_64)
@@ -272,7 +272,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: CamouwolfBuilds-linux-x86_64
+          name: CrimsonBuilds-linux-x86_64
           path: ${{ runner.temp }}/package
       - name: Pipeline dependencies and the suite's interpreter
         id: suite
@@ -298,21 +298,21 @@ jobs:
         if: always() && steps.install.outcome == 'success'
         env:
           CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
+          CRIMSON_BINARY: ${{ steps.install.outputs.binary }}
         run: python3 -m ci.run_skiplist_audit
 
       - name: Build-tester
         if: always() && steps.install.outcome == 'success'
         env:
           CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
+          CRIMSON_BINARY: ${{ steps.install.outputs.binary }}
         run: python3 -m ci.run_build_tester
 
       - name: Leaks and crash recovery
         if: always() && steps.install.outcome == 'success'
         env:
           CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
+          CRIMSON_BINARY: ${{ steps.install.outputs.binary }}
         run: python3 -m ci.run_native --subset browser
 
       - uses: actions/upload-artifact@v4
@@ -342,7 +342,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: CamouwolfBuilds-linux-x86_64
+          name: CrimsonBuilds-linux-x86_64
           path: ${{ runner.temp }}/package
       - name: Pipeline dependencies and the suite's interpreter
         id: suite
@@ -367,7 +367,7 @@ jobs:
       - name: Upstream suite, through the launcher
         env:
           CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
+          CRIMSON_BINARY: ${{ steps.install.outputs.binary }}
           PLAYWRIGHT_TAG: ${{ needs.resolve.outputs.playwright_tag }}
           SHARD: ${{ matrix.shard }}
         run: python3 -m ci.run_playwright --playwright-tag "$PLAYWRIGHT_TAG" --shard "$SHARD"
@@ -407,7 +407,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: CamouwolfBuilds-linux-x86_64
+          name: CrimsonBuilds-linux-x86_64
           path: ${{ runner.temp }}/package
       - name: Pipeline dependencies and the suite's interpreter
         id: suite
@@ -431,7 +431,7 @@ jobs:
       - name: Scan, and bring back numbers only
         env:
           CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
+          CRIMSON_BINARY: ${{ steps.install.outputs.binary }}
           SUNDIAL_USERNAME: ${{ secrets.SUNDIAL_USERNAME }}
           SUNDIAL_AUTOMATION_KEY: ${{ secrets.SUNDIAL_AUTOMATION_KEY }}
         run: '"$CI_SUITE_PYTHON" -m ci.run_sundial'

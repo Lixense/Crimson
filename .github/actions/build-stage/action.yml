@@ -19,7 +19,7 @@ inputs:
     description: the previous job's `finished` output
     required: true
   toolchain-key:
-    description: CAMOUWOLF_TOOLCHAIN_KEY, for windows and macos
+    description: CRIMSON_TOOLCHAIN_KEY, for windows and macos
     required: false
   python-version:
     required: false
@@ -52,7 +52,7 @@ runs:
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: toolchain-${{ inputs.target }}-${{ inputs.arch }}
-        path: /mnt/camouwolf/toolchain-enc
+        path: /mnt/crimson/toolchain-enc
 
     - name: Keep the toolchain for the next job
       # An artifact lives one day (build-browser.yml says why), and the chain
@@ -61,7 +61,7 @@ runs:
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: toolchain-${{ inputs.target }}-${{ inputs.arch }}
-        path: /mnt/camouwolf/toolchain-enc/
+        path: /mnt/crimson/toolchain-enc/
         retention-days: 1
         compression-level: 0
         overwrite: true
@@ -73,15 +73,15 @@ runs:
         KEY: ${{ inputs.toolchain-key }}
         TARGET: ${{ inputs.target }}
       run: |
-        [ -n "$KEY" ] || { echo "::error::the CAMOUWOLF_TOOLCHAIN_KEY secret is not set"; exit 1; }
-        enc="$(ls /mnt/camouwolf/toolchain-enc/*.enc)"
-        plain="/mnt/camouwolf/$(basename "$enc" .enc)"
+        [ -n "$KEY" ] || { echo "::error::the CRIMSON_TOOLCHAIN_KEY secret is not set"; exit 1; }
+        enc="$(ls /mnt/crimson/toolchain-enc/*.enc)"
+        plain="/mnt/crimson/$(basename "$enc" .enc)"
         openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in "$enc" -out "$plain"
         if [ "$TARGET" = windows ]; then
-          echo "CAMOUWOLF_WIN_TOOLCHAIN_ZIP=$plain" >> "$GITHUB_ENV"
+          echo "CRIMSON_WIN_TOOLCHAIN_ZIP=$plain" >> "$GITHUB_ENV"
         else
-          mkdir -p /mnt/camouwolf/macsdk && tar -C /mnt/camouwolf/macsdk -xzf "$plain" && rm "$plain"
-          echo "CAMOUWOLF_MAC_SDK_DIR=/mnt/camouwolf/macsdk" >> "$GITHUB_ENV"
+          mkdir -p /mnt/crimson/macsdk && tar -C /mnt/crimson/macsdk -xzf "$plain" && rm "$plain"
+          echo "CRIMSON_MAC_SDK_DIR=/mnt/crimson/macsdk" >> "$GITHUB_ENV"
         fi
 
     - name: Sync Chromium and apply the series
@@ -94,7 +94,7 @@ runs:
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: out-${{ inputs.target }}-${{ inputs.arch }}
-        path: /mnt/camouwolf/out
+        path: /mnt/crimson/out
 
     - name: Restore warm out/ from latest prior run
       if: inputs.finished != 'true' && inputs.first == 'true' && inputs.github-token != ''
@@ -103,10 +103,10 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         python3 -m ci.warm_cache restore \
-          --src "$CAMOUWOLF_BUILD_DIR/chromium/src" \
+          --src "$CRIMSON_BUILD_DIR/chromium/src" \
           --target "${{ inputs.target }}" \
           --arch "${{ inputs.arch }}" \
-          --dest-dir /mnt/camouwolf/out
+          --dest-dir /mnt/crimson/out
 
     - name: Line up the timestamps
       # ninja rebuilds whatever is older than its inputs, and a fresh sync makes
@@ -117,16 +117,16 @@ runs:
       if: inputs.finished != 'true'
       shell: bash
       run: |
-        src="$CAMOUWOLF_BUILD_DIR/chromium/src"
+        src="$CRIMSON_BUILD_DIR/chromium/src"
         find "$src" -path "$src/out" -prune -o -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
-        [ -z "${CAMOUWOLF_MAC_SDK_DIR:-}" ] || find "$CAMOUWOLF_MAC_SDK_DIR" -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
-        if [ -f /mnt/camouwolf/out/out.tar.zst ]; then
+        [ -z "${CRIMSON_MAC_SDK_DIR:-}" ] || find "$CRIMSON_MAC_SDK_DIR" -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+        if [ -f /mnt/crimson/out/out.tar.zst ]; then
           mkdir -p "$src/out"
-          tar -C "$src/out" --zstd -xf /mnt/camouwolf/out/out.tar.zst
-          rm /mnt/camouwolf/out/out.tar.zst
+          tar -C "$src/out" --zstd -xf /mnt/crimson/out/out.tar.zst
+          rm /mnt/crimson/out/out.tar.zst
           if [ "${{ inputs.first }}" = "true" ]; then
-            warm_sha="$(cat /mnt/camouwolf/out/warm-sha.txt 2>/dev/null || true)"
-            rm -f /mnt/camouwolf/out/warm-sha.txt
+            warm_sha="$(cat /mnt/crimson/out/warm-sha.txt 2>/dev/null || true)"
+            rm -f /mnt/crimson/out/warm-sha.txt
             python3 -m ci.warm_cache apply-timestamps \
               --src "$src" \
               --target "${{ inputs.target }}" \
@@ -141,10 +141,10 @@ runs:
       shell: bash
       # The job has six hours; an hour is kept for packing and uploading out/.
       run: |
-        export CAMOUWOLF_BUILD_SECONDS=$(( 5 * 3600 - ($(date +%s) - STAGE_START) ))
+        export CRIMSON_BUILD_SECONDS=$(( 5 * 3600 - ($(date +%s) - STAGE_START) ))
         python3 -m ci.run_build --target "${{ inputs.target }}" --arch "${{ inputs.arch }}" \
           --stages build --no-package
-        if [ -e "$CAMOUWOLF_BUILD_DIR/chromium/src/out/Camouwolf/.camouwolf-unfinished" ]; then
+        if [ -e "$CRIMSON_BUILD_DIR/chromium/src/out/Crimson/.crimson-unfinished" ]; then
           echo "finished=false" >> "$GITHUB_OUTPUT"
         else
           echo "finished=true" >> "$GITHUB_OUTPUT"
@@ -155,18 +155,18 @@ runs:
       shell: bash
       run: |
         python3 -m ci.warm_cache write-manifest \
-          --src "$CAMOUWOLF_BUILD_DIR/chromium/src" \
+          --src "$CRIMSON_BUILD_DIR/chromium/src" \
           --target "${{ inputs.target }}" \
           --arch "${{ inputs.arch }}"
-        mkdir -p /mnt/camouwolf/out
-        tar -C "$CAMOUWOLF_BUILD_DIR/chromium/src/out" --zstd -cf /mnt/camouwolf/out/out.tar.zst .
+        mkdir -p /mnt/crimson/out
+        tar -C "$CRIMSON_BUILD_DIR/chromium/src/out" --zstd -cf /mnt/crimson/out/out.tar.zst .
 
     - name: Hand out/ to the next job
       if: inputs.finished != 'true'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: out-${{ inputs.target }}-${{ inputs.arch }}
-        path: /mnt/camouwolf/out/out.tar.zst
+        path: /mnt/crimson/out/out.tar.zst
         retention-days: ${{ steps.build.outputs.finished == 'true' && 7 || 1 }}
         compression-level: 0
         overwrite: true

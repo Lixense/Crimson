@@ -35,7 +35,7 @@ class Target(NamedTuple):
 
     @property
     def archive_suffix(self) -> str:
-        """As scripts/release-camouwolf.sh names the archive."""
+        """As scripts/release-crimson.sh names the archive."""
         return f"{OS_SHORT[self.os]}.{self.arch}"
 
 
@@ -76,9 +76,9 @@ def require_enabled(os_name: str, arch: str = "x86_64") -> Target:
 
 
 def archive_name(target: Target) -> str:
-    """The archive scripts/release-camouwolf.sh writes into browser/dist/."""
+    """The archive scripts/release-crimson.sh writes into browser/dist/."""
     up = read_upstream_sh()
-    return f"camouwolf-{up['version']}-{up['release']}-{target.archive_suffix}.zip"
+    return f"crimson-{up['version']}-{up['release']}-{target.archive_suffix}.zip"
 
 
 def main(argv: Optional[List[str]] = None) -> int:

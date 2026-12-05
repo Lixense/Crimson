@@ -1,8 +1,8 @@
 /**
- * Puppeteer integration for Crimson / Camouwolf.
+ * Puppeteer integration for Crimson / Crimson.
  *
  * Reuses `launchOptions()` so Puppeteer launches receive the exact same
- * `CAMOU_CONFIG_n` identity, native SOCKS5 RFC 1929 auth, `geoip`,
+ * `CRIMSON_CONFIG_n` identity, native SOCKS5 RFC 1929 auth, `geoip`,
  * `extension_paths` / `extensionPaths`, and switch hygiene as Playwright — with
  * zero hard dependency on `puppeteer` or `puppeteer-core`.
  */
@@ -46,7 +46,7 @@ export interface PuppeteerOptions
 	user_data_dir?: string;
 }
 
-const HTTP_PROXY_AUTH = Symbol.for("camouwolf.puppeteerHttpProxyAuth");
+const HTTP_PROXY_AUTH = Symbol.for("crimson.puppeteerHttpProxyAuth");
 
 function extractHttpProxyAuth(
 	proxy: ProxyConfig | null,
@@ -58,12 +58,12 @@ function extractHttpProxyAuth(
 }
 
 /**
- * Build Puppeteer-compatible launch options from Crimson / Camouwolf options.
+ * Build Puppeteer-compatible launch options from Crimson / Crimson options.
  *
  * - Sets `defaultViewport: null` so Puppeteer does not override the identity's
  *   window and screen dimensions with 800x600.
  * - Translates `proxy` to `--proxy-server=...` (and `--proxy-bypass-list=...`).
- *   SOCKS5 credentials travel inside `CAMOU_CONFIG_n` (`proxy:socks5Credentials`);
+ *   SOCKS5 credentials travel inside `CRIMSON_CONFIG_n` (`proxy:socks5Credentials`);
  *   HTTP/HTTPS proxy credentials are attached automatically by `launchPuppeteer()`
  *   via `page.authenticate()` (or via `attachPuppeteerProxyAuth()`).
  */
@@ -119,7 +119,7 @@ export async function buildPuppeteerLaunchOptions(
  * Puppeteer `Browser` via `page.authenticate()`.
  *
  * SOCKS5 proxies do not need this: Crimson's C++ patch 0041 answers RFC 1929
- * challenges directly from `proxy:socks5Credentials` in `CAMOU_CONFIG_n`.
+ * challenges directly from `proxy:socks5Credentials` in `CRIMSON_CONFIG_n`.
  */
 export async function attachPuppeteerProxyAuth<TBrowser = any>(
 	browser: TBrowser,
@@ -177,7 +177,7 @@ function isPuppeteerInstance(value: unknown): value is PuppeteerLike {
 }
 
 /**
- * Launch Crimson / Camouwolf through Puppeteer with full stealth identity,
+ * Launch Crimson / Crimson through Puppeteer with full stealth identity,
  * proxy auth, `geoip`, and `extensionPaths` support.
  *
  * Accepts either `launchPuppeteer(puppeteer, options)` or

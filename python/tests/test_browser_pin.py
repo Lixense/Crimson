@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from camouwolf import DefaultAddons, browser_pin, multiversion, pkgman, utils
-from camouwolf.exceptions import CamouwolfNotInstalled, UnsupportedVersion
+from crimson import DefaultAddons, browser_pin, multiversion, pkgman, utils
+from crimson.exceptions import CrimsonNotInstalled, UnsupportedVersion
 
 PIN = {
     "tag": "v156.0.1-beta.33",
-    "repo": "CamouBrowser/camouwolf",
+    "repo": "Lixense/Crimson",
     "repo_name": "Official",
     "version": "156.0.1",
     "build": "beta.33",
@@ -73,7 +73,7 @@ def test_launch_uses_the_paired_build_even_when_another_is_marked_active(tmp_pat
 def test_a_newer_build_is_not_used_when_the_paired_one_is_missing(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, pin=PIN, installed=["157.0-beta.34"], config={})
     assert multiversion.get_active_path() is None
-    with pytest.raises(CamouwolfNotInstalled, match="156.0.1-beta.33"):
+    with pytest.raises(CrimsonNotInstalled, match="156.0.1-beta.33"):
         pkgman.installed_verstr()
 
 
@@ -113,14 +113,14 @@ def test_without_a_pin_the_channel_logic_is_unchanged(tmp_path, monkeypatch):
 @pytest.mark.parametrize("config,accepts_newer", [({}, False), ({"channel": "official/stable"}, True)])
 def test_the_fetcher_accepts_only_the_paired_asset_by_default(tmp_path, monkeypatch, config, accepts_newer):
     _setup(tmp_path, monkeypatch, pin=PIN, installed=[], config=config)
-    fetcher = pkgman.CamouwolfFetcher.__new__(pkgman.CamouwolfFetcher)
+    fetcher = pkgman.CrimsonFetcher.__new__(pkgman.CrimsonFetcher)
     fetcher.repo_config = pkgman.RepoConfig.get_default()
     fetcher.pattern = fetcher.repo_config.build_pattern(spoof_os="lin", spoof_arch="x86_64")
     fetcher.installed_sha256 = None
     fetcher.installed_created_at = None
 
     def asset(version, build):
-        return {"name": f"camouwolf-{version}-{build}-lin.x86_64.zip",
+        return {"name": f"crimson-{version}-{build}-lin.x86_64.zip",
                 "browser_download_url": f"https://example.invalid/{version}-{build}.zip"}
 
     assert fetcher.check_asset(asset("156.0.1", "beta.33"), {"prerelease": True}) is not None
@@ -143,14 +143,14 @@ def test_prerelease_library_versions_parse_as_their_release(raw, expected):
 
 def test_a_missing_paired_build_is_reported_as_not_installed_not_outdated(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, pin=PIN, installed=["157.0-beta.34"], config={})
-    with pytest.raises(CamouwolfNotInstalled, match="pairs with"):
-        pkgman.camouwolf_path(download_if_missing=False)
+    with pytest.raises(CrimsonNotInstalled, match="pairs with"):
+        pkgman.crimson_path(download_if_missing=False)
 
 
 # Where a build keeps its executable and version.json on each OS.
 BUILD_LAYOUTS = {
-    "lin": ("camouwolf", "version.json"),
-    "mac": ("Camouwolf.app/Contents/MacOS/camouwolf", "Camouwolf.app/Contents/Resources/version.json"),
+    "lin": ("crimson", "version.json"),
+    "mac": ("Crimson.app/Contents/MacOS/crimson", "Crimson.app/Contents/Resources/version.json"),
 }
 
 
@@ -166,13 +166,13 @@ def selected_build(request, tmp_path, monkeypatch):
     executable.write_text("")
     version_file.write_text(json.dumps({"version": "152.0.4", "build": "beta.31"}))
     monkeypatch.setattr(pkgman, "OS_NAME", request.param)
-    monkeypatch.delenv("CAMOUWOLF_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("CRIMSON_EXECUTABLE_PATH", raising=False)
 
     def download(*_args, **_kwargs):
         raise AssertionError("resolved or downloaded the paired build despite `browser`")
 
     # The one way to the paired build: everything else runs for real.
-    monkeypatch.setattr(pkgman, "camouwolf_path", download)
+    monkeypatch.setattr(pkgman, "crimson_path", download)
 
     seen = {}
     real_validate, real_env = utils.validate_config, utils.get_env_vars
@@ -212,7 +212,7 @@ def test_the_browser_option_refuses_a_build_it_cannot_drive(selected_build, tmp_
     (build / "version.json").write_text(json.dumps(
         {"version": "152.0.4", "build": "beta.31", "interface": pkgman.CONSTRAINTS.INTERFACE + 1}
     ))
-    with pytest.raises(UnsupportedVersion, match="pip install -U camouwolf"):
+    with pytest.raises(UnsupportedVersion, match="pip install -U crimson"):
         utils.launch_options(
             browser="beta.31", os="linux", headless=True, exclude_addons=[DefaultAddons.UBO],
             i_know_what_im_doing=True,
@@ -220,23 +220,23 @@ def test_the_browser_option_refuses_a_build_it_cannot_drive(selected_build, tmp_
 
 
 def test_the_browser_option_refuses_an_executable_path_too(tmp_path, monkeypatch):
-    monkeypatch.delenv("CAMOUWOLF_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("CRIMSON_EXECUTABLE_PATH", raising=False)
     with pytest.raises(ValueError, match="executable_path"):
         utils.launch_options(
             browser="beta.31", executable_path=str(tmp_path / "other"), os="linux", i_know_what_im_doing=True
         )
 
 
-def test_the_browser_option_refuses_camouwolf_executable_path_too(tmp_path, monkeypatch):
-    monkeypatch.setenv("CAMOUWOLF_EXECUTABLE_PATH", str(tmp_path / "other"))
-    with pytest.raises(ValueError, match="CAMOUWOLF_EXECUTABLE_PATH"):
+def test_the_browser_option_refuses_crimson_executable_path_too(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRIMSON_EXECUTABLE_PATH", str(tmp_path / "other"))
+    with pytest.raises(ValueError, match="CRIMSON_EXECUTABLE_PATH"):
         utils.launch_options(browser="beta.31", os="linux", i_know_what_im_doing=True)
 
 
 def test_a_named_executable_that_states_no_version_raises(tmp_path, monkeypatch):
     """Its version is never borrowed from the installed release."""
     monkeypatch.setattr(utils, "installed_verstr", lambda: "156.0.1-beta.33")
-    binary = tmp_path / "camouwolf"
+    binary = tmp_path / "crimson"
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
     with pytest.raises(ValueError, match="states no Chromium version"):

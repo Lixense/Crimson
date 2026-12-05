@@ -1,5 +1,5 @@
 /**
- * Mirrors python/tests/test_fetch_by_tag.py: `camouwolf fetch` installs a named
+ * Mirrors python/tests/test_fetch_by_tag.py: `crimson fetch` installs a named
  * build with one GitHub API call, and fails loudly (#919).
  *
  * The CLI runs on import, so each test points XDG_CACHE_HOME at a fresh
@@ -18,7 +18,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CONSTRAINTS } from "../src/__version__.js";
 import type { BrowserPin } from "../src/browser-pin.js";
 
-const API = "https://api.github.com/repos/CamouBrowser/camouwolf/releases";
+const API = "https://api.github.com/repos/Lixense/Crimson/releases";
 
 let tmp: string;
 let savedXdg: string | undefined;
@@ -29,7 +29,7 @@ let installs: Array<[string, boolean]>;
 let output: string;
 let finished: boolean;
 let answers: string[];
-/** The browser this camouwolf release pairs with, as `camouwolf fetch` sees it. */
+/** The browser this crimson release pairs with, as `crimson fetch` sees it. */
 let pin: BrowserPin | null;
 let doMock: ReturnType<typeof vi.spyOn>;
 
@@ -43,7 +43,7 @@ const MOCKED = [
 ];
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-fetch-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-fetch-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	savedArgv = process.argv;
 	process.env.XDG_CACHE_HOME = tmp;
@@ -131,7 +131,7 @@ async function release(
 		prerelease,
 		assets: [
 			{
-				name: `camouwolf-${version}-${build}-${official.getOsName()}.${official.getArch()}.zip`,
+				name: `crimson-${version}-${build}-${official.getOsName()}.${official.getArch()}.zip`,
 				browser_download_url: `https://example.invalid/${tag}/browser.zip`,
 				digest: `sha256:${"ab".repeat(32)}`,
 				created_at: "2026-10-01T00:00:00Z",
@@ -148,13 +148,13 @@ async function onlyOfficialSource() {
 }
 
 async function fetchCommand(...args: string[]) {
-	const { CamouwolfFetcher } = await import("../src/pkgman.js");
-	vi.spyOn(CamouwolfFetcher.prototype, "install").mockImplementation(
-		async function (this: InstanceType<typeof CamouwolfFetcher>) {
+	const { CrimsonFetcher } = await import("../src/pkgman.js");
+	vi.spyOn(CrimsonFetcher.prototype, "install").mockImplementation(
+		async function (this: InstanceType<typeof CrimsonFetcher>) {
 			installs.push([this.verstr, this.isPrerelease]);
 		},
 	);
-	process.argv = ["node", "camouwolf", "fetch", ...args];
+	process.argv = ["node", "crimson", "fetch", ...args];
 	await import("../src/__main__.js");
 	await vi.waitFor(() => {
 		if (!finished && process.exitCode === undefined)
@@ -181,7 +181,7 @@ it("fetches a named build with one API call", async () => {
 it("fetches the paired build with one API call", async () => {
 	pin = {
 		tag: "v156.0.1-beta.33",
-		repo: "CamouBrowser/camouwolf",
+		repo: "Lixense/Crimson",
 		repoName: "official",
 		version: "156.0.1",
 		build: "beta.33",
@@ -228,10 +228,10 @@ it("fails the fetch when the install fails", async () => {
 		`${API}/tags/v156.0.1-beta.33`,
 		await release("v156.0.1-beta.33", "beta.33"),
 	);
-	const { CamouwolfFetcher } = await import("../src/pkgman.js");
-	const install = vi.spyOn(CamouwolfFetcher.prototype, "install");
+	const { CrimsonFetcher } = await import("../src/pkgman.js");
+	const install = vi.spyOn(CrimsonFetcher.prototype, "install");
 
-	process.argv = ["node", "camouwolf", "fetch", "official/156.0.1-beta.33"];
+	process.argv = ["node", "crimson", "fetch", "official/156.0.1-beta.33"];
 	install.mockRejectedValue(
 		new Error(
 			"404 Client Error: Not Found for url: https://example.invalid/browser.zip",

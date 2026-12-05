@@ -1,5 +1,5 @@
 /**
- * Public API. Mirrors python/src/camouwolf/__init__.py (Camouwolf, NewBrowser,
+ * Public API. Mirrors python/src/crimson/__init__.py (Crimson, NewBrowser,
  * NewContext, their Async* twins, DefaultAddons, launch_options), plus the
  * package-management and server helpers the TS port has always exported.
  */
@@ -14,7 +14,6 @@ export {
 export type { DefaultAddon } from "./addons.js";
 export { DefaultAddons } from "./addons.js";
 export {
-	AsyncCamouwolf,
 	AsyncCrimson,
 	AsyncNewBrowser,
 	AsyncNewContext,
@@ -44,7 +43,7 @@ export {
 	printTree,
 } from "./multiversion.js";
 export { INSTALL_DIR, OS_NAME } from "./paths.js";
-export { CamouwolfFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
+export { CrimsonFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
 export {
 	ContextPool,
 	type ContextPoolOptions,
@@ -62,7 +61,6 @@ export {
 } from "./puppeteer.js";
 export { type LaunchServerOptions, launchServer } from "./server.js";
 export {
-	Camouwolf,
 	Crimson,
 	type Headless,
 	launchCrimson,

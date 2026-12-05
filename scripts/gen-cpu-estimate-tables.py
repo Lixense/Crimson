@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RECORDED = ROOT / "tests" / "cpu-estimates" / "recorded"
 PROVENANCE = ROOT / "tests" / "cpu-estimates" / "provenance.json"
-OUT = ROOT / "browser" / "additions" / "camouwolfskia" / "src" / "opts" / "SkCpuEstimateTables.h"
+OUT = ROOT / "browser" / "additions" / "crimsonskia" / "src" / "opts" / "SkCpuEstimateTables.h"
 VENDORS = ("intel", "amd")  # index = SK_CPU_VENDOR_* - 1
 ENTRIES = 3 * 4096
 

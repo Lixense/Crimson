@@ -1,5 +1,5 @@
 /**
- * Shared setup for the fpgen tests: the pinned model, read from where camouwolf
+ * Shared setup for the fpgen tests: the pinned model, read from where crimson
  * keeps it, so the suites share one copy. A model that can be neither read nor
  * downloaded is a missing prerequisite.
  */

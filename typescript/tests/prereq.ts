@@ -7,12 +7,12 @@
  * green, so a job that forgot to install something would pass having tested
  * nothing -- which is how these suites came to be skipped on the runner while
  * passing on the machine they were written on. A CI job that genuinely cannot
- * provide one lists it in CAMOUWOLF_TEST_ALLOW_MISSING (comma-separated), next to
+ * provide one lists it in CRIMSON_TEST_ALLOW_MISSING (comma-separated), next to
  * a comment saying why.
  */
 
 const allowedMissing = new Set(
-	(process.env.CAMOUWOLF_TEST_ALLOW_MISSING ?? "")
+	(process.env.CRIMSON_TEST_ALLOW_MISSING ?? "")
 		.split(",")
 		.map((s) => s.trim())
 		.filter(Boolean),
@@ -28,7 +28,7 @@ export function prerequisite(name: string, ok: boolean, detail = ""): boolean {
 	if (process.env.CI && !allowedMissing.has(name)) {
 		throw new Error(
 			`test prerequisite missing in CI: ${why}. Install it in the job, or add ` +
-				`"${name}" to CAMOUWOLF_TEST_ALLOW_MISSING with the reason it cannot be.`,
+				`"${name}" to CRIMSON_TEST_ALLOW_MISSING with the reason it cannot be.`,
 		);
 	}
 	console.warn(`[tests] skipping what needs ${why}: not available here`);

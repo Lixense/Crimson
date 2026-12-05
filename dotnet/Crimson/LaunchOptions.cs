@@ -108,13 +108,13 @@ public sealed record ProxyOptions
 }
 
 /// <summary>
-/// Launch configuration mirroring the Python and TypeScript Crimson / Camouwolf launchers.
+/// Launch configuration mirroring the Python and TypeScript Crimson / Crimson launchers.
 /// </summary>
 public sealed class LaunchOptions
 {
     /// <summary>
     /// Path to the Crimson browser binary. Falls back to <c>CRIMSON_EXECUTABLE_PATH</c>
-    /// or <c>CAMOUWOLF_EXECUTABLE_PATH</c>.
+    /// or <c>CRIMSON_EXECUTABLE_PATH</c>.
     /// </summary>
     public string? ExecutablePath { get; set; }
 
@@ -180,7 +180,7 @@ public sealed class LaunchOptions
 
     /// <summary>
     /// On native Windows, pass through host GPU hardware by omitting
-    /// <c>webGl:*</c>, <c>webGl2:*</c>, and <c>webGpu:*</c> keys from <c>CAMOU_CONFIG_n</c>.
+    /// <c>webGl:*</c>, <c>webGl2:*</c>, and <c>webGpu:*</c> keys from <c>CRIMSON_CONFIG_n</c>.
     /// </summary>
     public bool NativeGpu { get; set; }
 
@@ -191,7 +191,7 @@ public sealed class LaunchOptions
     public (int Width, int Height)? Window { get; set; }
 
     /// <summary>
-    /// Explicit <c>CAMOU_CONFIG_n</c> key/value identity properties (must match
+    /// Explicit <c>CRIMSON_CONFIG_n</c> key/value identity properties (must match
     /// <c>properties.json</c>).
     /// </summary>
     public IDictionary<string, object?>? Config { get; set; }

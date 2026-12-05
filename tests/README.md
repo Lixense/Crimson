@@ -10,7 +10,7 @@ to be started by hand with a bare `pytest`.
 |---|---|---|
 | `build-tester/` | `python -m ci.run_build_tester` | Launches several drawn identities through the launcher and compares what a page reads -- navigator, client hints and their request headers, workers, timezone and locale, WebGL, screen, fonts, voices -- against what the launcher claimed. Also page-side checks for automation, tampering and headless tells. Policy in `ci/build-tester.yml`. |
 | `native/` | `python -m ci.run_native` | `test_tribal_rules.py`: the decisions in `ci/tribal-rules.yml` (no browser). `test_no_leaks.py`, `test_crash_recovery.py`: no process or profile directory outlives a launch; a killed browser is survivable. |
-| `playwright/` | `python -m ci.run_playwright` | Camouwolf's own Playwright tests. The upstream suite is fetched at run time and is not copied here. |
+| `playwright/` | `python -m ci.run_playwright` | Crimson's own Playwright tests. The upstream suite is fetched at run time and is not copied here. |
 
 Functionality and stealth fail independently. A patch can spoof a surface and
 break ordinary web behaviour, which the upstream Playwright suite catches; or

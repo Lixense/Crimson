@@ -18,7 +18,7 @@ let tmp: string;
 let savedXdg: string | undefined;
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-floor-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-floor-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = tmp;
 	vi.resetModules();
@@ -74,7 +74,7 @@ async function install(
 for (const layout of ["versioned", "legacy"] as const) {
 	it(`reports a below-floor ${layout} install as outdated, never as missing`, async () => {
 		const { pkgman, exc } = await install(layout, "beta.29", "beta.30");
-		expect(() => pkgman.camouwolfPath()).toThrow(exc.UnsupportedVersion);
+		expect(() => pkgman.crimsonPath()).toThrow(exc.UnsupportedVersion);
 	});
 
 	it(`keeps an at-floor ${layout} install`, async () => {
@@ -83,7 +83,7 @@ for (const layout of ["versioned", "legacy"] as const) {
 			layout === "legacy"
 				? root
 				: path.join(root, "browsers/official/152.0.4-beta.30");
-		expect(pkgman.camouwolfPath()).toBe(expected);
+		expect(pkgman.crimsonPath()).toBe(expected);
 	});
 }
 
@@ -107,7 +107,7 @@ it("upgrades a below-floor install instead of raising", async () => {
 		},
 	});
 
-	const resolved = await pkgman.ensureCamouwolfInstalled();
+	const resolved = await pkgman.ensureCrimsonInstalled();
 
 	expect(installed).toEqual([true]);
 	expect(resolved).toBe(path.join(root, "browsers/official/152.0.4-beta.30"));
@@ -130,7 +130,7 @@ it("an unsatisfiable floor reports instead of recursing", async () => {
 		},
 	});
 
-	await expect(pkgman.ensureCamouwolfInstalled()).rejects.toBeInstanceOf(
+	await expect(pkgman.ensureCrimsonInstalled()).rejects.toBeInstanceOf(
 		exc.UnsupportedVersion,
 	);
 	expect(attempts).toEqual([true]);
@@ -151,8 +151,8 @@ describe("conditional floor", () => {
 		});
 	}
 
-	// PLAYWRIGHT_BROWSER_FLOORS is empty: Camouwolf is driven over CDP, which
-	// no Playwright release has yet outgrown for a Camouwolf build.
+	// PLAYWRIGHT_BROWSER_FLOORS is empty: Crimson is driven over CDP, which
+	// no Playwright release has yet outgrown for a Crimson build.
 	for (const version of ["1.61.0", "1.62.0"]) {
 		it(`has no floor to raise on Playwright ${version}`, async () => {
 			const pkgman = await withPlaywright(version);
@@ -175,12 +175,12 @@ describe("conditional floor", () => {
 	it("keeps a below-floor install on old Playwright", async () => {
 		const { pkgman } = await install("versioned", "beta.29", "alpha.1");
 		pkgman.pkgmanDeps.resolvedPlaywrightVersion = () => [1, 60, 0];
-		expect(path.basename(pkgman.camouwolfPath())).toBe("152.0.4-beta.29");
+		expect(path.basename(pkgman.crimsonPath())).toBe("152.0.4-beta.29");
 	});
 
 	it("keeps the same install on new Playwright", async () => {
 		const { pkgman } = await install("versioned", "beta.29", "alpha.1");
 		pkgman.pkgmanDeps.resolvedPlaywrightVersion = () => [1, 62, 0];
-		expect(path.basename(pkgman.camouwolfPath())).toBe("152.0.4-beta.29");
+		expect(path.basename(pkgman.crimsonPath())).toBe("152.0.4-beta.29");
 	});
 });

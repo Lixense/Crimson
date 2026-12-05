@@ -2,7 +2,7 @@
  * Browser package management: version resolution, GitHub release discovery,
  * download/extract, and path lookup.
  *
- * TypeScript twin of python/src/camouwolf/pkgman.py.
+ * TypeScript twin of python/src/crimson/pkgman.py.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -24,7 +24,7 @@ import {
 	warnIfUnpaired,
 } from "./browser-pin.js";
 import {
-	CamouwolfNotInstalled,
+	CrimsonNotInstalled,
 	FileNotFoundError,
 	MissingRelease,
 	ProfileDirectoryError,
@@ -60,7 +60,7 @@ import { warn } from "./warnings.js";
 /**
  * Ensure Chromium's Linux configuration directory exists before startup.
  *
- * Chromium probes ~/.config/camouwolf even when Playwright supplies a temporary
+ * Chromium probes ~/.config/crimson even when Playwright supplies a temporary
  * profile.
  * On a read-only HOME -- the normal shape for a container that bakes the bundle
  * in as root and runs as a non-root user -- a missing directory makes startup
@@ -78,7 +78,7 @@ export function ensureBrowserProfileDir(
 	const home = configuredHome
 		? expandUser(String(configuredHome))
 		: os.homedir();
-	const profileDir = path.join(home, ".config", "camouwolf");
+	const profileDir = path.join(home, ".config", "crimson");
 	if (fs.existsSync(profileDir) && fs.statSync(profileDir).isDirectory()) {
 		return profileDir;
 	}
@@ -87,7 +87,7 @@ export function ensureBrowserProfileDir(
 		fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 	} catch (error) {
 		throw new ProfileDirectoryError(
-			`Camouwolf requires '${profileDir}' to exist before launch, but it could ` +
+			`Crimson requires '${profileDir}' to exist before launch, but it could ` +
 				"not be created. For a read-only runtime, create this directory " +
 				"before making HOME read-only.",
 			{ cause: error },
@@ -96,7 +96,7 @@ export function ensureBrowserProfileDir(
 
 	if (!fs.statSync(profileDir).isDirectory()) {
 		throw new ProfileDirectoryError(
-			`Camouwolf requires '${profileDir}' to be a directory before launch.`,
+			`Crimson requires '${profileDir}' to be a directory before launch.`,
 		);
 	}
 	return profileDir;
@@ -198,7 +198,7 @@ export class Version {
 		if (!fs.existsSync(versionPath)) {
 			throw new FileNotFoundError(
 				`Version information not found at ${versionPath}. ` +
-					"Please run `camouwolf fetch` to install.",
+					"Please run `crimson fetch` to install.",
 			);
 		}
 		const data = JSON.parse(fs.readFileSync(versionPath, "utf-8"));
@@ -223,7 +223,7 @@ export const [VERSION_MIN, VERSION_MAX] = Version.buildMinMax();
 
 /**
  * Seams the Python tests reach with monkeypatch (VERSION_MIN,
- * _resolved_playwright_version, CamouwolfFetcher). Production code never
+ * _resolved_playwright_version, CrimsonFetcher). Production code never
  * reassigns these.
  */
 export const pkgmanDeps = {
@@ -231,7 +231,7 @@ export const pkgmanDeps = {
 	resolvedPlaywrightVersion: (): number[] | null => resolvedPlaywrightVersion(),
 	/** The fetcher the auto-install path runs `install()` on. */
 	newFetcher: async (): Promise<{ install(): Promise<unknown> }> =>
-		new CamouwolfFetcher().init(),
+		new CrimsonFetcher().init(),
 };
 
 /**
@@ -360,7 +360,7 @@ function channelBounds(
 }
 
 /**
- * Configuration for a Camouwolf repository.
+ * Configuration for a Crimson repository.
  */
 export class RepoConfig {
 	repos: string[];
@@ -573,20 +573,20 @@ export function installedInterface(installPath: string): number {
 /** Why a browser needs a newer package, and the command that gets one. */
 export function upgradeMessage(version: Version, iface: number): string {
 	return (
-		`Camouwolf v${version.fullString} needs a newer camouwolf package: it uses browser interface ` +
+		`Crimson v${version.fullString} needs a newer crimson package: it uses browser interface ` +
 		`${iface}, and this package supports ${CONSTRAINTS.MIN_INTERFACE}-` +
-		`${CONSTRAINTS.INTERFACE}. Upgrade with \`npm install camouwolf@latest\`.`
+		`${CONSTRAINTS.INTERFACE}. Upgrade with \`npm install crimson@latest\`.`
 	);
 }
 
 export function incompatibleMessage(version: Version, iface: number): string {
 	return (
 		`${upgradeMessage(version, iface)} ` +
-		"Or run `camouwolf fetch` to install a browser this package supports."
+		"Or run `crimson fetch` to install a browser this package supports."
 	);
 }
 
-/** A build the last `camouwolf sync` found that needs a newer package. */
+/** A build the last `crimson sync` found that needs a newer package. */
 export interface IncompatibleBuild {
 	repo: string;
 	version: string;
@@ -597,7 +597,7 @@ export interface IncompatibleBuild {
 let outdatedWarned = false;
 
 /**
- * Warn once when the last `camouwolf sync` found a browser release that needs
+ * Warn once when the last `crimson sync` found a browser release that needs
  * a newer package. Reads the sync cache, so a launch makes no request.
  */
 export function warnIfPackageOutdated(): void {
@@ -629,7 +629,7 @@ async function githubReleases(repo: string): Promise<GitHubRelease[]> {
 }
 
 /**
- * Information about an available Camouwolf version on GitHub.
+ * Information about an available Crimson version on GitHub.
  */
 export class AvailableVersion {
 	version: Version;
@@ -685,9 +685,9 @@ export class AvailableVersion {
 }
 
 /**
- * Handles fetching and installing Camouwolf.
+ * Handles fetching and installing Crimson.
  */
-export class CamouwolfFetcher {
+export class CrimsonFetcher {
 	githubRepos: string[];
 	githubRepo: string;
 	isPrerelease = false;
@@ -721,7 +721,7 @@ export class CamouwolfFetcher {
 
 	/**
 	 * The Python constructor calls fetch_latest() inline; downloads are async in
-	 * JS, so callers do `await new CamouwolfFetcher().init()` instead.
+	 * JS, so callers do `await new CrimsonFetcher().init()` instead.
 	 */
 	async init(): Promise<this> {
 		if (!this._versionObj) {
@@ -795,7 +795,7 @@ export class CamouwolfFetcher {
 	missingAssetError(): never {
 		throw new MissingRelease(
 			`No matching release found for ${OS_NAME} ${this.arch} in the ` +
-				"supported range. Please update the camouwolf package.",
+				"supported range. Please update the crimson package.",
 		);
 	}
 
@@ -841,7 +841,7 @@ export class CamouwolfFetcher {
 	}
 
 	/**
-	 * Fetch the latest camouwolf release for the current platform.
+	 * Fetch the latest crimson release for the current platform.
 	 */
 	async fetchLatest(): Promise<void> {
 		const [versionObj, url] = await this.getAsset();
@@ -855,7 +855,7 @@ export class CamouwolfFetcher {
 	}
 
 	/**
-	 * Download and install camouwolf to a versioned subdirectory.
+	 * Download and install crimson to a versioned subdirectory.
 	 */
 	async install(replace: boolean = false): Promise<boolean> {
 		const installed = await installVersioned(this, replace);
@@ -1038,7 +1038,7 @@ export function installedVerStr(fromDir?: string): string {
 	// An explicit directory (the folder holding a sandbox/alt-version
 	// executable_path) reads that build's version.json instead of the active
 	// install's. Mac-bundle aware: an executable inside
-	// Camouwolf.app/Contents/MacOS/ belongs to an install whose version.json sits
+	// Crimson.app/Contents/MacOS/ belongs to an install whose version.json sits
 	// three levels up -- unless a deployment stamped one beside the binary.
 	if (fromDir) {
 		let dir = fromDir;
@@ -1083,23 +1083,23 @@ export function rootInstallSupported(): boolean {
 }
 
 /** What is missing -- the paired build, a pin, or a channel -- and how to get it. */
-function notInstalledError(): CamouwolfNotInstalled {
+function notInstalledError(): CrimsonNotInstalled {
 	const config = loadConfig();
 	const pin = effectivePin(config);
 	const pinned = config.pinned;
 	const channel = config.channel || getDefaultChannel();
 	const missing = pin
-		? `${pin.repoName} ${pinSpec(pin)}, the browser this camouwolf release pairs with,`
+		? `${pin.repoName} ${pinSpec(pin)}, the browser this crimson release pairs with,`
 		: pinned
 			? `${channel}/${pinned}`
 			: channel;
-	return new CamouwolfNotInstalled(
-		`${missing} is not installed. Please run \`camouwolf fetch\` to install.`,
+	return new CrimsonNotInstalled(
+		`${missing} is not installed. Please run \`crimson fetch\` to install.`,
 	);
 }
 
 /**
- * The part of the Python twin's camouwolf_path() that runs before it would
+ * The part of the Python twin's crimson_path() that runs before it would
  * download: returns the install to use, or null when a fetch is needed (only
  * possible with `downloadIfMissing`; otherwise the Python errors are raised).
  */
@@ -1131,29 +1131,29 @@ function resolveInstalledPath(downloadIfMissing: boolean): string | null {
 	} else if (!downloadIfMissing) {
 		// Other builds are installed, but not the one this release pairs with.
 		if (effectivePin(loadConfig())) throw notInstalledError();
-		throw new UnsupportedVersion("Camouwolf executable is outdated.");
+		throw new UnsupportedVersion("Crimson executable is outdated.");
 	}
 	return null;
 }
 
 /**
- * Full path to the active camouwolf folder.
+ * Full path to the active crimson folder.
  *
- * This is the Python twin's camouwolf_path(download_if_missing=False): it is
+ * This is the Python twin's crimson_path(download_if_missing=False): it is
  * called from synchronous path helpers, and a download is asynchronous in JS.
- * `ensureCamouwolfInstalled()` is the download_if_missing=True half;
+ * `ensureCrimsonInstalled()` is the download_if_missing=True half;
  * `launchOptions()` awaits it before any path lookup, so first-run
  * auto-download behaviour is preserved.
  */
-export function camouwolfPath(): string {
+export function crimsonPath(): string {
 	return resolveInstalledPath(false) as string;
 }
 
 /**
  * Resolve the active browser, downloading it first when nothing usable is
- * installed. The async counterpart to the Python twin's camouwolf_path().
+ * installed. The async counterpart to the Python twin's crimson_path().
  */
-export async function ensureCamouwolfInstalled(): Promise<string> {
+export async function ensureCrimsonInstalled(): Promise<string> {
 	const found = resolveInstalledPath(true);
 	if (found !== null) return found;
 
@@ -1175,9 +1175,9 @@ export async function ensureCamouwolfInstalled(): Promise<string> {
 		return INSTALL_DIR;
 	}
 	throw new UnsupportedVersion(
-		"No available Camouwolf build satisfies this library's minimum " +
+		"No available Crimson build satisfies this library's minimum " +
 			`(${CONSTRAINTS.MIN_VERSION}). The matching browser release may not be ` +
-			"published yet; wait for it, or install an older camouwolf release.",
+			"published yet; wait for it, or install an older crimson release.",
 	);
 }
 
@@ -1192,22 +1192,22 @@ export function buildFile(executablePath: string, name: string): string {
 		: path.join(directory, name);
 }
 
-/** Get the path to a file in the camouwolf directory. */
+/** Get the path to a file in the crimson directory. */
 export function getPath(file: string): string {
 	if (OS_NAME === "mac") {
 		return path.resolve(
-			camouwolfPath(),
-			"Camouwolf.app",
+			crimsonPath(),
+			"Crimson.app",
 			"Contents",
 			"Resources",
 			file,
 		);
 	}
-	return path.join(camouwolfPath(), file);
+	return path.join(crimsonPath(), file);
 }
 
 /**
- * Get the path to the camouwolf executable.
+ * Get the path to the crimson executable.
  */
 export function launchPath(browserPath?: string): string {
 	let execPath: string;
@@ -1216,7 +1216,7 @@ export function launchPath(browserPath?: string): string {
 			OS_NAME === "mac"
 				? path.resolve(
 						browserPath,
-						"Camouwolf.app",
+						"Crimson.app",
 						"Contents",
 						"Resources",
 						LAUNCH_FILE[OS_NAME],
@@ -1227,9 +1227,9 @@ export function launchPath(browserPath?: string): string {
 	}
 
 	if (!fs.existsSync(execPath)) {
-		throw new CamouwolfNotInstalled(
-			`Camouwolf is not installed at ${browserPath ?? camouwolfPath()}. ` +
-				"Please run `camouwolf fetch` to install.",
+		throw new CrimsonNotInstalled(
+			`Crimson is not installed at ${browserPath ?? crimsonPath()}. ` +
+				"Please run `crimson fetch` to install.",
 		);
 	}
 	return execPath;
@@ -1237,14 +1237,14 @@ export function launchPath(browserPath?: string): string {
 
 /**
  * The executable of the installed build `specifier` names (the `browser`
- * launch option). Like `camouwolf set`, it overrides the pairing: it never
+ * launch option). Like `crimson set`, it overrides the pairing: it never
  * downloads, and it warns when the build is not the paired one.
  */
 export function selectedLaunchPath(specifier: string): string {
 	const installPath = findInstalledVersion(specifier);
 	if (installPath === null) {
 		throw new ValueError(
-			`Browser version '${specifier}' not found. Run \`camouwolf list\` to see installed versions.`,
+			`Browser version '${specifier}' not found. Run \`crimson list\` to see installed versions.`,
 		);
 	}
 	const version = Version.fromPath(installPath);

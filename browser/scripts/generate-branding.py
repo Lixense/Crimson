@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Render every Camouwolf icon in the tree from the one canonical vector.
+"""Render every Crimson icon in the tree from the one canonical vector.
 
 Single source of truth:
 
-    browser/assets/CamouwolfLogo.svg     (traced from the chosen artwork; cropped to it)
+    browser/assets/CrimsonLogo.svg     (traced from the chosen artwork; cropped to it)
 
 Two destinations, both committed:
 
@@ -11,7 +11,7 @@ Two destinations, both committed:
                                      apply-patches.sh copies this over the
                                      upstream art before the build, so the
                                      window icon, the task-switcher icon and
-                                     chrome://-page logos are Camouwolf's.
+                                     chrome://-page logos are Crimson's.
 
     browser/settings/linux-desktop/icons/
                                      the hicolor theme icons install-desktop.sh
@@ -205,7 +205,7 @@ def build() -> dict:
 
     # Raw-SVG resources: IDR_PRODUCT_LOGO_SVG and IDR_PRODUCT_LOGO_ANIMATION_SVG.
     # The animation one is replaced by a static mark on purpose -- it is the
-    # Chromium ball's spin, it has no Camouwolf equivalent, and a still frame is a
+    # Chromium ball's spin, it has no Crimson equivalent, and a still frame is a
     # correct SVG where a leftover ball would be a stray Chromium tell.
     # Extents match the upstream files they stand in for.
     desired[BRANDING_DIR / "chromium/product_logo.svg"] = _square_svg(256)
@@ -217,9 +217,9 @@ def build() -> dict:
 
     # The XDG hicolor set. The scalable SVG is what modern GNOME actually picks
     # up; the PNGs are the fallback for DEs without librsvg.
-    desired[DESKTOP_ICON_DIR / "camouwolf.svg"] = _square_svg(256)
+    desired[DESKTOP_ICON_DIR / "crimson.svg"] = _square_svg(256)
     for size in DESKTOP_ICON_SIZES:
-        desired[DESKTOP_ICON_DIR / f"camouwolf_{size}.png"] = _square_png(size)
+        desired[DESKTOP_ICON_DIR / f"crimson_{size}.png"] = _square_png(size)
 
     return desired
 

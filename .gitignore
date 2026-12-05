@@ -9,10 +9,10 @@
 # The checkout is ~100GB and fully regenerable: build.sh fetches a pristine tag
 # and applies browser/patches/. The .pristine mirror and .work tree are
 # likewise regenerable (fetch-sources.sh).
-/.camouwolf-build/
+/.crimson-build/
 /browser/.pristine/
 /browser/.work/
-/browser/**/.camouwolf-patched
+/browser/**/.crimson-patched
 
 # --- out-of-git build inputs ----------------------------------------------
 # Bundled fonts are camoufox's release asset, unpacked on demand by

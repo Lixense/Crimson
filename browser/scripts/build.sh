@@ -1,48 +1,48 @@
 #!/usr/bin/env bash
-# Full Camouwolf browser build: depot_tools, sync to the pinned tag, apply the patch
+# Full Crimson browser build: depot_tools, sync to the pinned tag, apply the patch
 # series, configure, compile.
 #
 # Usage:  bash browser/scripts/build.sh [workdir]
-#   workdir defaults to $CAMOUWOLF_BUILD_DIR or ./.camouwolf-build
+#   workdir defaults to $CRIMSON_BUILD_DIR or ./.crimson-build
 #
 # Needs ~100 GB free and, cold, several hours. Warm rebuilds after a patch edit
-# are ~10-20 min (see scripts/build-camouwolf-incremental.sh).
+# are ~10-20 min (see scripts/build-crimson-incremental.sh).
 #
 # Env:
 #   CHROMIUM_VERSION  override the pin in browser/upstream.sh
-#   CAMOUWOLF_BUILD_DIR   where the checkout lives
-#   CAMOUWOLF_TARGET  linux (default), windows or macos; always built on a
+#   CRIMSON_BUILD_DIR   where the checkout lives
+#   CRIMSON_TARGET  linux (default), windows or macos; always built on a
 #                     Linux host (docs/CROSS-COMPILING.md). windows needs
-#                     CAMOUWOLF_WIN_TOOLCHAIN_ZIP, the <hash>.zip that
+#                     CRIMSON_WIN_TOOLCHAIN_ZIP, the <hash>.zip that
 #                     browser/scripts/pack-win-toolchain.sh writes; macos needs
-#                     CAMOUWOLF_MAC_SDK_DIR, an Xcode.app-shaped directory holding
+#                     CRIMSON_MAC_SDK_DIR, an Xcode.app-shaped directory holding
 #                     Contents/version.plist and the MacOSX.sdk
 #                     (browser/scripts/pack-mac-sdk.sh).
-#   CAMOUWOLF_ARCH    x86_64 (default), arm64 or i686 (windows only)
-#   CAMOUWOLF_OUT     the out/ directory name (default Camouwolf)
-#   CAMOUWOLF_BUILD_SECONDS  stop the compile after this long and exit 0 with
-#                     out/<dir>/.camouwolf-unfinished in place: a hosted CI job
+#   CRIMSON_ARCH    x86_64 (default), arm64 or i686 (windows only)
+#   CRIMSON_OUT     the out/ directory name (default Crimson)
+#   CRIMSON_BUILD_SECONDS  stop the compile after this long and exit 0 with
+#                     out/<dir>/.crimson-unfinished in place: a hosted CI job
 #                     has a time limit, so a release build is a chain of jobs,
 #                     each resuming the previous one's out/ directory.
 #   TMPDIR            point at real disk; a tmpfs /tmp WILL fill and fail the link
 #
 # Resource caps — for building on a box that is doing something else:
-#   CAMOUWOLF_NINJA_JOBS  cap ninja parallelism (default: all cores)
-#   CAMOUWOLF_NICE=1      run the compile under `nice -n 19` + `ionice -c3`
-#   CAMOUWOLF_START_FREE_GB refuse to start with less free than this (default 130)
-#   CAMOUWOLF_MIN_FREE_GB abort if free space on the work volume drops below this
+#   CRIMSON_NINJA_JOBS  cap ninja parallelism (default: all cores)
+#   CRIMSON_NICE=1      run the compile under `nice -n 19` + `ionice -c3`
+#   CRIMSON_START_FREE_GB refuse to start with less free than this (default 130)
+#   CRIMSON_MIN_FREE_GB abort if free space on the work volume drops below this
 #                     (default 40). A Chromium link that runs the disk to zero
 #                     takes the whole machine's other tenants down with it, so
 #                     this is checked continuously, not just at startup.
 #
 # Network:
-#   CAMOUWOLF_INSTALL_DEPS=1  run Chromium's install-build-deps.sh (uses sudo)
-#   CAMOUWOLF_RATE_LIMIT_MB  cap the whole sync's download speed, in MB/s.
+#   CRIMSON_INSTALL_DEPS=1  run Chromium's install-build-deps.sh (uses sudo)
+#   CRIMSON_RATE_LIMIT_MB  cap the whole sync's download speed, in MB/s.
 #                     gclient, git, cipd and gsutil have no limit of their own;
 #                     this routes them through browser/scripts/ratecap-proxy.py.
 #
 # Stages:
-#   CAMOUWOLF_STAGES  space-separated subset of "sync patch build" (default:
+#   CRIMSON_STAGES  space-separated subset of "sync patch build" (default:
 #                     all three). "sync" alone prepares a checkout while the
 #                     patch series is still being worked on.
 set -euo pipefail
@@ -51,38 +51,38 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO/browser/upstream.sh"
 
-WORK="${1:-${CAMOUWOLF_BUILD_DIR:-$REPO/.camouwolf-build}}"
+WORK="${1:-${CRIMSON_BUILD_DIR:-$REPO/.crimson-build}}"
 VER="${CHROMIUM_VERSION:-$version}"
-OUT="${CAMOUWOLF_OUT:-Camouwolf}"
-TARGET="${CAMOUWOLF_TARGET:-linux}"
-ARCH="${CAMOUWOLF_ARCH:-x86_64}"
+OUT="${CRIMSON_OUT:-Crimson}"
+TARGET="${CRIMSON_TARGET:-linux}"
+ARCH="${CRIMSON_ARCH:-x86_64}"
 case "$TARGET" in
   linux) GCLIENT_OS="" ;;
   windows) GCLIENT_OS="win" ;;
   macos) GCLIENT_OS="mac" ;;
-  *) echo "!! CAMOUWOLF_TARGET must be linux, windows or macos, not $TARGET" >&2; exit 2 ;;
+  *) echo "!! CRIMSON_TARGET must be linux, windows or macos, not $TARGET" >&2; exit 2 ;;
 esac
 # GCLIENT_CPU is Chromium's name for the CPU; empty for the host's own.
 case "$ARCH" in
   x86_64) GCLIENT_CPU="" ;;
   arm64) GCLIENT_CPU="arm64" ;;
   i686) GCLIENT_CPU="x86" ;;
-  *) echo "!! CAMOUWOLF_ARCH must be x86_64, arm64 or i686, not $ARCH" >&2; exit 2 ;;
+  *) echo "!! CRIMSON_ARCH must be x86_64, arm64 or i686, not $ARCH" >&2; exit 2 ;;
 esac
 export TMPDIR="${TMPDIR:-$WORK/tmp}"
 mkdir -p "$WORK" "$TMPDIR"
 
 # ------------------------------------------------------------- resource caps
 NPROC="$(nproc)"
-JOBS="${CAMOUWOLF_NINJA_JOBS:-$NPROC}"
-MIN_FREE_GB="${CAMOUWOLF_MIN_FREE_GB:-40}"
-START_FREE_GB="${CAMOUWOLF_START_FREE_GB:-130}"
+JOBS="${CRIMSON_NINJA_JOBS:-$NPROC}"
+MIN_FREE_GB="${CRIMSON_MIN_FREE_GB:-40}"
+START_FREE_GB="${CRIMSON_START_FREE_GB:-130}"
 
 # nice/ionice are applied to the COMPILE only, not to the sync. `gclient sync`
 # is network-bound and already polite; niceing it just makes the slowest phase
 # slower without freeing anything a co-tenant wants.
 NICE=()
-if [ "${CAMOUWOLF_NICE:-0}" = 1 ]; then
+if [ "${CRIMSON_NICE:-0}" = 1 ]; then
   NICE=(nice -n 19)
   command -v ionice >/dev/null && NICE+=(ionice -c3)
 fi
@@ -96,11 +96,11 @@ AVAIL="$(free_gb)"
 if [ "$AVAIL" -lt "$START_FREE_GB" ]; then
   echo "!! only ${AVAIL}G free on $(df --output=target "$WORK" | tail -1)." >&2
   echo "   A cold Chromium checkout + official build needs ~120G." >&2
-  echo "   Point CAMOUWOLF_BUILD_DIR at a bigger volume." >&2
+  echo "   Point CRIMSON_BUILD_DIR at a bigger volume." >&2
   exit 1
 fi
 
-echo "==> Camouwolf $release | Chromium $VER | $TARGET $ARCH | out/$OUT | $WORK"
+echo "==> Crimson $release | Chromium $VER | $TARGET $ARCH | out/$OUT | $WORK"
 echo "    ${JOBS}/${NPROC} jobs${NICE:+ | niced}| ${AVAIL}G free | abort below ${MIN_FREE_GB}G"
 
 # ----------------------------------------------------------- disk watchdog
@@ -124,15 +124,15 @@ watchdog &
 WATCHDOG_PID=$!
 trap 'kill "$WATCHDOG_PID" 2>/dev/null || true' EXIT
 
-STAGES=" ${CAMOUWOLF_STAGES:-sync patch build} "
+STAGES=" ${CRIMSON_STAGES:-sync patch build} "
 stage() { case "$STAGES" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # ----------------------------------------------------------------- rate limit
-if [ -n "${CAMOUWOLF_RATE_LIMIT_MB:-}" ] && stage sync; then
+if [ -n "${CRIMSON_RATE_LIMIT_MB:-}" ] && stage sync; then
   PORT_FILE="$TMPDIR/ratecap-port.$$"
   rm -f "$PORT_FILE"
   python3 "$REPO/browser/scripts/ratecap-proxy.py" \
-    --mb-per-s "$CAMOUWOLF_RATE_LIMIT_MB" --port-file "$PORT_FILE" &
+    --mb-per-s "$CRIMSON_RATE_LIMIT_MB" --port-file "$PORT_FILE" &
   RATECAP_PID=$!
   trap 'kill "$WATCHDOG_PID" "$RATECAP_PID" 2>/dev/null || true' EXIT
   for _ in $(seq 50); do [ -s "$PORT_FILE" ] && break; sleep 0.1; done
@@ -140,7 +140,7 @@ if [ -n "${CAMOUWOLF_RATE_LIMIT_MB:-}" ] && stage sync; then
   export https_proxy="http://127.0.0.1:$(cat "$PORT_FILE")"
   export http_proxy="$https_proxy" HTTPS_PROXY="$https_proxy" HTTP_PROXY="$https_proxy"
   export no_proxy="localhost,127.0.0.1" NO_PROXY="localhost,127.0.0.1"
-  echo "    downloads capped at ${CAMOUWOLF_RATE_LIMIT_MB} MB/s"
+  echo "    downloads capped at ${CRIMSON_RATE_LIMIT_MB} MB/s"
 fi
 
 # ---------------------------------------------------------------- depot_tools
@@ -184,7 +184,7 @@ if stage sync; then
 # patches, which is what makes a rebuild reproducible rather than cumulative.
 git fetch --depth 1 origin "refs/tags/$VER:refs/tags/$VER"
 git checkout -f "tags/$VER"
-rm -f .camouwolf-patched
+rm -f .crimson-patched
 
 # A cross build needs the target's DEPS (its toolchain hooks, the deps gated on
 # checkout_win/checkout_mac/checkout_arm64, such as the arm64 Linux sysroot) on
@@ -196,7 +196,7 @@ sed -i '/^target_os *=/d; /^target_cpu *=/d' ../.gclient
 # The sync's win_toolchain hook unpacks the Visual Studio zip named for this
 # tag's TOOLCHAIN_HASH; GYP_MSVS_HASH_<that> maps it to the zip packed here.
 if [ "$TARGET" = windows ]; then
-  ZIP="${CAMOUWOLF_WIN_TOOLCHAIN_ZIP:?windows needs CAMOUWOLF_WIN_TOOLCHAIN_ZIP}"
+  ZIP="${CRIMSON_WIN_TOOLCHAIN_ZIP:?windows needs CRIMSON_WIN_TOOLCHAIN_ZIP}"
   [ -f "$ZIP" ] || { echo "!! no toolchain zip at $ZIP" >&2; exit 1; }
   PIN="$(sed -nE "s/^TOOLCHAIN_HASH = '(.*)'/\1/p" build/vs_toolchain.py)"
   export DEPOT_TOOLS_WIN_TOOLCHAIN=1
@@ -215,7 +215,7 @@ fi
 # throws away the whole run. gclient sync is incremental — already-fetched repos
 # are kept — so each attempt resumes rather than restarting, and the backoff
 # halves parallelism each time to climb back under whatever limit was tripped.
-SYNC_JOBS="${CAMOUWOLF_SYNC_JOBS:-16}"
+SYNC_JOBS="${CRIMSON_SYNC_JOBS:-16}"
 SYNC_OK=0
 for attempt in 1 2 3 4; do
   echo "--> gclient sync (attempt $attempt, -j $SYNC_JOBS)"
@@ -238,7 +238,7 @@ fi
 
 # Installs system packages with sudo, so it is opt-in: a build box that serves
 # other work should not have its packages changed by a browser build.
-if [ "${CAMOUWOLF_INSTALL_DEPS:-0}" = 1 ]; then
+if [ "${CRIMSON_INSTALL_DEPS:-0}" = 1 ]; then
   ./build/install-build-deps.sh --no-prompt
 fi
 fi  # sync
@@ -254,9 +254,9 @@ stage build || { echo "==> stages done:$STAGES"; exit 0; }
 # ask for point at the one SDK.
 if [ "$TARGET" = macos ]; then
   XCODE="build/mac_files/xcode_binaries"
-  [ -f "${CAMOUWOLF_MAC_SDK_DIR:?macos needs CAMOUWOLF_MAC_SDK_DIR}/Contents/version.plist" ] \
-    || { echo "!! $CAMOUWOLF_MAC_SDK_DIR has no Contents/version.plist" >&2; exit 1; }
-  rm -rf "$XCODE" && mkdir -p "$(dirname "$XCODE")" && ln -s "$CAMOUWOLF_MAC_SDK_DIR" "$XCODE"
+  [ -f "${CRIMSON_MAC_SDK_DIR:?macos needs CRIMSON_MAC_SDK_DIR}/Contents/version.plist" ] \
+    || { echo "!! $CRIMSON_MAC_SDK_DIR has no Contents/version.plist" >&2; exit 1; }
+  rm -rf "$XCODE" && mkdir -p "$(dirname "$XCODE")" && ln -s "$CRIMSON_MAC_SDK_DIR" "$XCODE"
   SDKS="$XCODE/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
   for v in $(sed -nE 's/^ *mac_sdk_official(_universal)?_version = "(.*)"/\2/p' build/config/mac/mac_sdk.gni); do
     [ -e "$SDKS/MacOSX$v.sdk" ] || ln -s MacOSX.sdk "$SDKS/MacOSX$v.sdk"
@@ -273,21 +273,21 @@ NINJA_TARGETS=(chrome)
 
 # `ninja -j`, not `autoninja`. autoninja recomputes its own job count from the
 # machine (and from reclient/goma when configured), which silently overrides the
-# cap — the whole point of CAMOUWOLF_NINJA_JOBS on a shared box.
+# cap — the whole point of CRIMSON_NINJA_JOBS on a shared box.
 #
-# With CAMOUWOLF_BUILD_SECONDS, SIGINT at the deadline: ninja stops starting
+# With CRIMSON_BUILD_SECONDS, SIGINT at the deadline: ninja stops starting
 # steps, lets the running ones finish or removes their partial outputs, and
 # saves its log, so the next job resumes exactly where this one stopped.
-UNFINISHED="out/$OUT/.camouwolf-unfinished"
+UNFINISHED="out/$OUT/.crimson-unfinished"
 touch "$UNFINISHED"
 LIMIT=()
-[ -n "${CAMOUWOLF_BUILD_SECONDS:-}" ] && LIMIT=(timeout --signal=INT --kill-after=600 "$CAMOUWOLF_BUILD_SECONDS")
+[ -n "${CRIMSON_BUILD_SECONDS:-}" ] && LIMIT=(timeout --signal=INT --kill-after=600 "$CRIMSON_BUILD_SECONDS")
 set +e
 "${LIMIT[@]}" "${NICE[@]}" ninja -C "out/$OUT" -j "$JOBS" "${NINJA_TARGETS[@]}"
 code=$?
 set -e
 if [ "$code" = 124 ] && [ ${#LIMIT[@]} -gt 0 ]; then
-  echo "==> stopped at the ${CAMOUWOLF_BUILD_SECONDS}s limit; the next stage resumes out/$OUT"
+  echo "==> stopped at the ${CRIMSON_BUILD_SECONDS}s limit; the next stage resumes out/$OUT"
   exit 0
 fi
 [ "$code" = 0 ] || exit "$code"
@@ -301,12 +301,12 @@ BIN="$WORK/chromium/src/out/$OUT/chrome"
 echo "==> built: $BIN"
 "$BIN" --version
 
-# A build that reports its own version but cannot start under CAMOU_CONFIG is
+# A build that reports its own version but cannot start under CRIMSON_CONFIG is
 # worse than one that fails to link, because it looks fine. Smoke it.
 # --no-sandbox as Playwright launches it: a host that restricts unprivileged
 # user namespaces otherwise aborts before the config is read.
 echo "==> config smoke test"
-CAMOU_CONFIG_1='{"navigator.platform":"Win32"}' \
+CRIMSON_CONFIG_1='{"navigator.platform":"Win32"}' \
   "$BIN" --headless=new --disable-gpu --no-sandbox --dump-dom about:blank >/dev/null \
   && echo "    ok" \
-  || { echo "    FAILED to start with CAMOU_CONFIG set" >&2; exit 1; }
+  || { echo "    FAILED to start with CRIMSON_CONFIG set" >&2; exit 1; }

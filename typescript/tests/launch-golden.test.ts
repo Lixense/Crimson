@@ -5,7 +5,7 @@
  * re-records them, and `--check` there fails when they are stale).
  *
  * Compared exactly: the executable, args, the whole environment (so the
- * CAMOU_CONFIG_<n> chunks byte for byte, and with them every config value and
+ * CRIMSON_CONFIG_<n> chunks byte for byte, and with them every config value and
  * its order), headless, ignoreDefaultArgs, proxy, passed-through Playwright
  * options, every warning (category and text, in order), the `debug` lines for
  * dropped switches, and for a refused launch the error's type and message.
@@ -20,7 +20,7 @@
  *    the same ones. A production launch is not reproducible from a seed in
  *    either launcher: this only makes the comparison possible.
  *  - debug=True's config dump. Python prints pprint(config); the layout of
- *    util.inspect() differs, so only the "[camouwolf] dropped ..." lines of
+ *    util.inspect() differs, so only the "[crimson] dropped ..." lines of
  *    the output are compared.
  */
 import * as fs from "node:fs";
@@ -126,7 +126,7 @@ describe.skipIf(!MODEL.ok)(
 					run.warnings.map((w) => [w.category, portable(w.message)]),
 				).toEqual(golden.warnings);
 				expect(
-					printed.filter((line) => line.startsWith("[camouwolf]")),
+					printed.filter((line) => line.startsWith("[crimson]")),
 				).toEqual(golden.stdout);
 				if (golden.error) {
 					expect(run.error, "Python refused this launch").toBeDefined();
@@ -150,8 +150,8 @@ describe.skipIf(!MODEL.ok)(
 				expect(utils.launchConfig({ env: result.env })).toEqual(
 					utils.launchConfig({ env: golden.result?.env }),
 				);
-				expect(utils.camouConfigBlob({ env: result.env })).toBe(
-					utils.camouConfigBlob({ env: golden.result?.env }),
+				expect(utils.crimsonConfigBlob({ env: result.env })).toBe(
+					utils.crimsonConfigBlob({ env: golden.result?.env }),
 				);
 				expect(result).toEqual(golden.result);
 				expect(Object.keys(result.env)).toEqual(

@@ -1,5 +1,5 @@
 /**
- * Camouwolf()/NewBrowser()/NewContext() against a fake Playwright browser
+ * Crimson()/NewBrowser()/NewContext() against a fake Playwright browser
  * type: what is launched, and the defaults every context gets. Twin of
  * python/tests/test_contexts.py and the launch-path tests of
  * test_launch_options.py that the goldens cannot hold.
@@ -116,7 +116,7 @@ describe.skipIf(!MODEL.ok)("NewBrowser", () => {
 		const [launched] = type.launches;
 		expect(launched.executablePath).toBe(BUNDLE_EXE);
 		expect(launched.headless).toBe(true);
-		expect(Object.keys(launched.env)).toContain("CAMOU_CONFIG_1");
+		expect(Object.keys(launched.env)).toContain("CRIMSON_CONFIG_1");
 		expect(launched).not.toHaveProperty("firefoxUserPrefs");
 	});
 
@@ -197,7 +197,7 @@ describe.skipIf(!MODEL.ok)("NewBrowser", () => {
 
 	it("warns that addons on a non-persistent launch will not run", async () => {
 		const type = new FakeBrowserType();
-		const addon = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-addon-"));
+		const addon = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-addon-"));
 		fs.writeFileSync(path.join(addon, "manifest.json"), "{}");
 		const { warnings: caught } = await warnings.recordWarnings(() =>
 			NewBrowser(type as any, { ...base(), addons: [addon] }),
@@ -415,7 +415,7 @@ describe.skipIf(!MODEL.ok)("NewContext", () => {
 		).toThrow("found 2");
 	});
 
-	it("needs a Camouwolf browser", async () => {
+	it("needs a Crimson browser", async () => {
 		await expect(NewContext(new FakeBrowser() as any)).rejects.toThrow(
 			"NewBrowser",
 		);
@@ -519,21 +519,21 @@ describe.skipIf(!MODEL.ok)("launchOptions", () => {
 		]);
 	});
 
-	it("takes the binary from CAMOUWOLF_EXECUTABLE_PATH", async () => {
+	it("takes the binary from CRIMSON_EXECUTABLE_PATH", async () => {
 		utils.utilsDeps.environ = () => ({
-			CAMOUWOLF_EXECUTABLE_PATH: ` ${BUNDLE_EXE} `,
+			CRIMSON_EXECUTABLE_PATH: ` ${BUNDLE_EXE} `,
 		});
 		const { executable_path: _path, ...options } = base();
 		const launch = await utils.launchOptions(options);
 		expect(launch.executablePath).toBe(BUNDLE_EXE);
 		await expect(
 			utils.launchOptions({ ...options, browser: "official/alpha.1" }),
-		).rejects.toThrow(/CAMOUWOLF_EXECUTABLE_PATH names a binary too/);
+		).rejects.toThrow(/CRIMSON_EXECUTABLE_PATH names a binary too/);
 	});
 
 	it("uses the installed browser when none is named, installing it first", async () => {
 		const order: string[] = [];
-		utils.utilsDeps.ensureCamouwolfInstalled = (async () => {
+		utils.utilsDeps.ensureCrimsonInstalled = (async () => {
 			order.push("install");
 		}) as any;
 		utils.utilsDeps.launchPath = (() => {
@@ -799,7 +799,7 @@ describe.skipIf(!MODEL.ok)("launchOptions", () => {
 	});
 
 	it("writes chromium_prefs into the profile", async () => {
-		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-prefs-"));
+		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-prefs-"));
 		fs.mkdirSync(path.join(profile, "Default"));
 		fs.writeFileSync(
 			path.join(profile, "Default", "Preferences"),

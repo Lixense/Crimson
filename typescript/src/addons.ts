@@ -3,10 +3,10 @@
  *
  * Chromium has no Manifest V2, so the default ad blocker is uBlock Origin Lite
  * (Manifest V3) where Camoufox ships uBlock Origin. It is not vendored and not
- * part of the browser bundle: `camouwolf fetch` downloads the release pinned in
+ * part of the browser bundle: `crimson fetch` downloads the release pinned in
  * data/ubo.json (version, url, sha256) and unpacks it under the cache directory.
  *
- * TypeScript twin of python/src/camouwolf/addons.py.
+ * TypeScript twin of python/src/crimson/addons.py.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -21,7 +21,7 @@ export const addonsDeps = {
 };
 
 /**
- * Default addons. `camouwolf fetch` installs them, unpacked, under
+ * Default addons. `crimson fetch` installs them, unpacked, under
  * <cache>/addons/<name>/.
  */
 export const DefaultAddons = {
@@ -82,7 +82,7 @@ export function isInstalled(addon: DefaultAddon): boolean {
 	let installed: any;
 	try {
 		installed = JSON.parse(
-			fs.readFileSync(path.join(dir, ".camouwolf-addon.json"), "utf8"),
+			fs.readFileSync(path.join(dir, ".crimson-addon.json"), "utf8"),
 		);
 	} catch {
 		return false;
@@ -111,7 +111,7 @@ export async function fetchDefaultAddons(replace = false): Promise<string[]> {
 			// Verified against the pinned sha256.
 			unzip(archive, staging, undefined, false);
 			fs.writeFileSync(
-				path.join(staging, ".camouwolf-addon.json"),
+				path.join(staging, ".crimson-addon.json"),
 				JSON.stringify({ version: pin.version, sha256: pin.sha256 }),
 			);
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -133,7 +133,7 @@ export function addDefaultAddons(
 	for (const name of Object.keys(DefaultAddons) as DefaultAddon[]) {
 		if (excludeList?.includes(name)) continue;
 		const addonPath = getAddonPath(name);
-		// Installed by `camouwolf fetch`. Without it the browser still
+		// Installed by `crimson fetch`. Without it the browser still
 		// launches, but not as the browser asked for.
 		if (!fs.existsSync(path.join(addonPath, "manifest.json"))) {
 			warn(

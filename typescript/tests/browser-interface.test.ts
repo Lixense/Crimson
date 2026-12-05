@@ -19,7 +19,7 @@ let served: Map<string, unknown>;
 let fetched: string[];
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-iface-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-iface-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = tmp;
 	vi.resetModules();
@@ -42,7 +42,7 @@ afterEach(() => {
 function release(tag: string, build: string, manifest?: object) {
 	const assets: Array<Record<string, unknown>> = [
 		{
-			name: `camouwolf-156.0.1-${build}-lin.x86_64.zip`,
+			name: `crimson-156.0.1-${build}-lin.x86_64.zip`,
 			browser_download_url: `https://example.invalid/${tag}/browser.zip`,
 		},
 	];
@@ -78,10 +78,10 @@ describe("choosing a browser", () => {
 		const pkgman = await import("../src/pkgman.js");
 		const pin = await import("../src/browser-pin.js");
 		vi.spyOn(pin, "effectivePin").mockReturnValue(null);
-		const fetcher = Object.create(pkgman.CamouwolfFetcher.prototype);
+		const fetcher = Object.create(pkgman.CrimsonFetcher.prototype);
 		fetcher.repoConfig = pkgman.RepoConfig.getDefault();
 		fetcher.pattern = fetcher.repoConfig.buildPattern("lin", "x86_64");
-		fetcher.githubRepos = ["CamouBrowser/camouwolf"];
+		fetcher.githubRepos = ["Lixense/Crimson"];
 		fetcher.getReleases = async () => [
 			release("v156.0.1-beta.40", "beta.40", { interface: NEWER }),
 			release("v156.0.1-beta.39", "beta.39", {
@@ -95,7 +95,7 @@ describe("choosing a browser", () => {
 
 	it("lists only browsers this library can drive", async () => {
 		const pkgman = await import("../src/pkgman.js");
-		served.set("https://api.github.com/repos/CamouBrowser/camouwolf/releases", [
+		served.set("https://api.github.com/repos/Lixense/Crimson/releases", [
 			release("v156.0.1-beta.40", "beta.40", { interface: NEWER }),
 			release("v156.0.1-beta.39", "beta.39", {
 				interface: CONSTRAINTS.INTERFACE,
@@ -144,8 +144,8 @@ describe("launching", () => {
 
 	it("refuses an installed browser this library cannot drive", async () => {
 		const { pkgman } = await activeInstall(NEWER);
-		expect(() => pkgman.camouwolfPath()).toThrow(
-			/npm install camouwolf@latest/,
+		expect(() => pkgman.crimsonPath()).toThrow(
+			/npm install crimson@latest/,
 		);
 	});
 
@@ -154,7 +154,7 @@ describe("launching", () => {
 		[CONSTRAINTS.INTERFACE],
 	])("keeps a browser it can drive (version.json interface %j)", async (iface) => {
 		const { pkgman, dir } = await activeInstall(iface);
-		expect(pkgman.camouwolfPath()).toBe(dir);
+		expect(pkgman.crimsonPath()).toBe(dir);
 	});
 });
 
@@ -195,7 +195,7 @@ describe("upgrade warning", () => {
 		pkgman.warnIfPackageOutdated();
 		expect(seen).toHaveLength(1);
 		expect(seen[0]).toMatch(
-			/v156\.0\.1-beta\.41 needs a newer camouwolf package.*npm install camouwolf@latest/,
+			/v156\.0\.1-beta\.41 needs a newer crimson package.*npm install crimson@latest/,
 		);
 	});
 

@@ -16,7 +16,7 @@ name: Build the browser
 # SDK, or Xcode's macOS SDK -- is Microsoft's or Apple's licensed software, and
 # may not be redistributed. It is never committed and never published: the
 # `toolchain` job packs it from the hosted Windows or macOS runner's own install,
-# encrypts it with the CAMOUWOLF_TOOLCHAIN_KEY repository secret, and passes it
+# encrypts it with the CRIMSON_TOOLCHAIN_KEY repository secret, and passes it
 # to the build jobs as an artifact of this run that expires after one day.
 
 on:
@@ -43,11 +43,11 @@ permissions: {}
 
 env:
   PYTHON_VERSION: "3.12"
-  CAMOUWOLF_BUILD_DIR: ${{ github.workspace }}/.camouwolf-build
+  CRIMSON_BUILD_DIR: ${{ github.workspace }}/.crimson-build
   # A hosted runner has a fraction of the disk build.sh asks a workstation for,
   # and a Windows cross-compile unpacks the VS SDK before the build stage runs.
-  CAMOUWOLF_START_FREE_GB: "25"
-  CAMOUWOLF_MIN_FREE_GB: "4"
+  CRIMSON_START_FREE_GB: "25"
+  CRIMSON_MIN_FREE_GB: "4"
 
 jobs:
   toolchain:
@@ -69,7 +69,7 @@ jobs:
           KEY: ${{ secrets.toolchain_key }}
           TARGET: ${{ inputs.target }}
         run: |
-          [ -n "$KEY" ] || { echo "::error::the CAMOUWOLF_TOOLCHAIN_KEY secret is not set"; exit 1; }
+          [ -n "$KEY" ] || { echo "::error::the CRIMSON_TOOLCHAIN_KEY secret is not set"; exit 1; }
           mkdir -p "$RUNNER_TEMP/tc" enc
           if [ "$TARGET" = windows ]; then
             bash browser/scripts/pack-win-toolchain.sh "$RUNNER_TEMP/tc"
@@ -528,14 +528,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: out-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/camouwolf/out
+          path: /mnt/crimson/out
       - name: Restore out/
         run: |
-          mkdir -p "$CAMOUWOLF_BUILD_DIR/chromium/src/out"
-          tar -C "$CAMOUWOLF_BUILD_DIR/chromium/src/out" --zstd -xf /mnt/camouwolf/out/out.tar.zst
+          mkdir -p "$CRIMSON_BUILD_DIR/chromium/src/out"
+          tar -C "$CRIMSON_BUILD_DIR/chromium/src/out" --zstd -xf /mnt/crimson/out/out.tar.zst
       - name: Package
         # The fonts, fontconfig and version.json go in beside the binary, as
-        # for every build (scripts/release-camouwolf.sh).
+        # for every build (scripts/release-crimson.sh).
         run: python3 -m ci.run_build --target "${{ inputs.target }}" --arch "${{ inputs.arch }}" --package-only
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -544,7 +544,7 @@ jobs:
           compression-level: 0 # already a zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: CamouwolfBuilds-${{ inputs.target }}-${{ inputs.arch }}
+          name: CrimsonBuilds-${{ inputs.target }}-${{ inputs.arch }}
           path: |
             browser/dist/*.zip
             browser/dist/*.sha256

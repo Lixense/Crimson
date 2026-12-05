@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 
        status: "stable",
      },
      {
-+      // CAMOUWOLF: never let the automation bit reach a web-visible surface.
++      // CRIMSON: never let the automation bit reach a web-visible surface.
 +      //
 +      // `settable_from_internals` stays false so internals cannot flip the bit
 +      // at runtime. `public` MUST stay true so Blink still emits
@@ -31,7 +31,7 @@ diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.
 -      {wrf::EnableAutomationControlled, switches::kEnableAutomation, true},
 -      {wrf::EnableAutomationControlled, switches::kHeadless, true},
 -      {wrf::EnableAutomationControlled, switches::kRemoteDebuggingPipe, true},
-+      // CAMOUWOLF: never enable AutomationControlled from automation/headless
++      // CRIMSON: never enable AutomationControlled from automation/headless
 +      // or remote-debugging switches, even on zero-flag or vanilla driver runs.
 +      {wrf::EnableAutomationControlled, switches::kEnableAutomation, false},
 +      {wrf::EnableAutomationControlled, switches::kHeadless, false},
@@ -44,7 +44,7 @@ diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.
      int port;
      if (base::StringToInt(port_str, &port) && port == 0) {
 -      WebRuntimeFeatures::EnableAutomationControlled(true);
-+      // CAMOUWOLF: keep AutomationControlled off for ephemeral CDP ports too.
++      // CRIMSON: keep AutomationControlled off for ephemeral CDP ports too.
 +      WebRuntimeFeatures::EnableAutomationControlled(false);
      }
    }
@@ -66,7 +66,7 @@ diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/star
 -        AutomationInfoBarDelegate::Create();
 -      }
 -    }
-+    // CAMOUWOLF: never display the "controlled by automated test software"
++    // CRIMSON: never display the "controlled by automated test software"
 +    // infobar (which also shrinks window.innerHeight when a driver passes
 +    // --enable-automation without stripping it).
    }

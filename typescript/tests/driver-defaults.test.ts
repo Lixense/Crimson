@@ -191,7 +191,7 @@ describe("fill clicks first", () => {
 		expect(calls()).toEqual(CLICKED);
 	});
 
-	it("leaves a browser Camouwolf did not launch alone", async () => {
+	it("leaves a browser Crimson did not launch alone", async () => {
 		const { frame, handle, calls } = client({ launched: false });
 		await frame.fill("#a", "x");
 		await handle.fill("x");
@@ -209,7 +209,7 @@ describe("screenshot caret", () => {
 		).toEqual(["initial", "hide"]);
 	});
 
-	it("leaves a browser Camouwolf did not launch alone", async () => {
+	it("leaves a browser Crimson did not launch alone", async () => {
 		const { handle, sent } = client({ launched: false });
 		await handle.screenshot();
 		expect(sent.find((m) => m.method === "screenshot").params.caret).toBe(

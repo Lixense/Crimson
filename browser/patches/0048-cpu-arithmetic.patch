@@ -6,7 +6,7 @@ diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
      "//third_party/boringssl",
      "//third_party/icu",
 +
-+    # CAMOUWOLF: InitializeSkia sets Opus's CPU identity.
++    # CRIMSON: InitializeSkia sets Opus's CPU identity.
 +    "//third_party/opus",
      "//third_party/re2",
      "//ui/base",
@@ -18,7 +18,7 @@ diff --git a/content/common/DEPS b/content/common/DEPS
    "+third_party/blink/public/web/web_drag_status.h",
    "+third_party/blink/public/web/web_frame_owner_properties.h",
    "+third_party/blink/public/web/win/web_font_rendering.h",
-+  # CAMOUWOLF: InitializeSkia sets Opus's CPU identity.
++  # CRIMSON: InitializeSkia sets Opus's CPU identity.
 +  "+third_party/opus/src/include/opus_cpu_identity.h",
  ]
  specific_include_rules = {
@@ -31,8 +31,8 @@ diff --git a/third_party/opus/BUILD.gn b/third_party/opus/BUILD.gn
      "src/celt/bands.c",
      "src/celt/bands.h",
 +
-+    # CAMOUWOLF: the CPU identity the embedder sets (opus_cpu_identity.h).
-+    "src/celt/camouwolf_cpu_identity.c",
++    # CRIMSON: the CPU identity the embedder sets (opus_cpu_identity.h).
++    "src/celt/crimson_cpu_identity.c",
      "src/celt/celt.c",
      "src/celt/celt.h",
      "src/celt/celt_decoder.c",
@@ -49,7 +49,7 @@ diff --git a/third_party/opus/BUILD.gn b/third_party/opus/BUILD.gn
        "src/celt/x86/celt_lpc_sse.h",
        "src/celt/x86/celt_lpc_sse4_1.c",
 +
-+      # CAMOUWOLF: Chromium arm64's float kernels, for an arm64 identity.
++      # CRIMSON: Chromium arm64's float kernels, for an arm64 identity.
 +      "src/celt/x86/celt_neonemu.c",
 +      "src/celt/x86/celt_neonemu.h",
        "src/celt/x86/pitch_sse.c",
@@ -62,7 +62,7 @@ diff --git a/third_party/opus/src/celt/cpu_support.h b/third_party/opus/src/celt
   * arch[4] -> avx
   */
  #define OPUS_ARCHMASK 7
-+/* CAMOUWOLF: arch[5] runs Chromium arm64's float kernels on x86
++/* CRIMSON: arch[5] runs Chromium arm64's float kernels on x86
 +   (x86/celt_neonemu.c), for an identity that claims an arm64 CPU. */
 +#define OPUS_ARCH_X86_NEONEMU 5
  int opus_select_arch(void);
@@ -84,7 +84,7 @@ diff --git a/third_party/opus/src/celt/x86/pitch_sse.h b/third_party/opus/src/ce
      ((void)arch, xcorr_kernel_sse4_1(x, y, sum, len))
  
  #elif defined(OPUS_X86_PRESUME_SSE) && !defined(FIXED_POINT)
-+/* CAMOUWOLF: Chromium arm64 runs the float xcorr_kernel and comb filter as C,
++/* CRIMSON: Chromium arm64 runs the float xcorr_kernel and comb filter as C,
 +   and celt_inner_prod and dual_inner_prod as NEON (x86/celt_neonemu.c). */
  #define OVERRIDE_XCORR_KERNEL
  #define xcorr_kernel(x, y, sum, len, arch) \
@@ -119,7 +119,7 @@ diff --git a/third_party/opus/src/celt/x86/pitch_sse.h b/third_party/opus/src/ce
 +         ? comb_filter_const_c(y, x, T, N, g10, g11, g12) \
 +         : comb_filter_const_sse(y, x, T, N, g10, g11, g12))
 +
-+/* CAMOUWOLF: celt.c compiles comb_filter_const_c only when this is set. */
++/* CRIMSON: celt.c compiles comb_filter_const_c only when this is set. */
 +#define NON_STATIC_COMB_FILTER_CONST_C
  #elif defined(OPUS_HAVE_RTCD)
  
@@ -137,7 +137,7 @@ diff --git a/third_party/opus/src/celt/x86/vq_sse.h b/third_party/opus/src/celt/
  
  #if defined(OPUS_X86_PRESUME_SSE2)
  
-+/* CAMOUWOLF: an emulated arm64 CPU runs the C search, as Chromium arm64 does. */
++/* CRIMSON: an emulated arm64 CPU runs the C search, as Chromium arm64 does. */
  #define OVERRIDE_OP_PVQ_SEARCH
  #define op_pvq_search(x, iy, K, N, arch) \
 -    (op_pvq_search_sse2(x, iy, K, N, arch))
@@ -159,7 +159,7 @@ diff --git a/third_party/opus/src/celt/x86/vq_sse2.c b/third_party/opus/src/celt
  
  #ifndef FIXED_POINT
 +
-+/* CAMOUWOLF: RCPPS/RSQRTPS as the identity's x86 vendor computes them, from
++/* CRIMSON: RCPPS/RSQRTPS as the identity's x86 vendor computes them, from
 +   the recorded table the embedder set (opus_cpu_identity.h). */
 +static __m128 estimate_as(__m128 v, int rsqrt)
 +{
@@ -203,7 +203,7 @@ diff --git a/third_party/opus/src/celt/x86/x86_celt_map.c b/third_party/opus/src
    celt_pitch_xcorr_c,
 -  MAY_HAVE_AVX2(celt_pitch_xcorr)
 +  MAY_HAVE_AVX2(celt_pitch_xcorr),
-+  celt_pitch_xcorr_neonemu   /* CAMOUWOLF: emulated arm64 */
++  celt_pitch_xcorr_neonemu   /* CRIMSON: emulated arm64 */
  };
  
  #endif
@@ -226,7 +226,7 @@ diff --git a/third_party/opus/src/celt/x86/x86cpu.c b/third_party/opus/src/celt/
 -    int arch = opus_select_arch_impl();
 +    int arch;
 +#if defined(OPUS_X86_NEONEMU)
-+    /* CAMOUWOLF: an emulated arm64 CPU runs its kernels whatever this CPU has. */
++    /* CRIMSON: an emulated arm64 CPU runs its kernels whatever this CPU has. */
 +    if (opus_cpu_emulates_arm64())
 +        return OPUS_ARCH_X86_NEONEMU;
 +#endif
@@ -243,7 +243,7 @@ diff --git a/third_party/opus/src/silk/x86/x86_silk_map.c b/third_party/opus/src
    MAY_HAVE_SSE4_1( silk_VAD_GetSA_Q8 ), /* sse4.1 */
 -  MAY_HAVE_SSE4_1( silk_VAD_GetSA_Q8 )  /* avx */
 +  MAY_HAVE_SSE4_1( silk_VAD_GetSA_Q8 ), /* avx */
-+  silk_VAD_GetSA_Q8_c                   /* CAMOUWOLF: emulated arm64 */
++  silk_VAD_GetSA_Q8_c                   /* CRIMSON: emulated arm64 */
  };
  
  void (*const SILK_NSQ_IMPL[ OPUS_ARCHMASK + 1 ] )(
@@ -253,7 +253,7 @@ diff --git a/third_party/opus/src/silk/x86/x86_silk_map.c b/third_party/opus/src
    MAY_HAVE_SSE4_1( silk_NSQ ), /* sse4.1 */
 -  MAY_HAVE_SSE4_1( silk_NSQ )  /* avx */
 +  MAY_HAVE_SSE4_1( silk_NSQ ), /* avx */
-+  silk_NSQ_c                   /* CAMOUWOLF: emulated arm64 */
++  silk_NSQ_c                   /* CRIMSON: emulated arm64 */
  };
  
  void (*const SILK_VQ_WMAT_EC_IMPL[ OPUS_ARCHMASK + 1 ] )(
@@ -263,7 +263,7 @@ diff --git a/third_party/opus/src/silk/x86/x86_silk_map.c b/third_party/opus/src
    MAY_HAVE_SSE4_1( silk_VQ_WMat_EC ), /* sse4.1 */
 -  MAY_HAVE_SSE4_1( silk_VQ_WMat_EC )  /* avx */
 +  MAY_HAVE_SSE4_1( silk_VQ_WMat_EC ), /* avx */
-+  silk_VQ_WMat_EC_c                   /* CAMOUWOLF: emulated arm64 */
++  silk_VQ_WMat_EC_c                   /* CRIMSON: emulated arm64 */
  };
  
  void (*const SILK_NSQ_DEL_DEC_IMPL[ OPUS_ARCHMASK + 1 ] )(
@@ -273,7 +273,7 @@ diff --git a/third_party/opus/src/silk/x86/x86_silk_map.c b/third_party/opus/src
    MAY_HAVE_SSE4_1( silk_NSQ_del_dec ), /* sse4.1 */
 -  MAY_HAVE_AVX2( silk_NSQ_del_dec )  /* avx */
 +  MAY_HAVE_AVX2( silk_NSQ_del_dec ), /* avx */
-+  silk_NSQ_del_dec_c                 /* CAMOUWOLF: emulated arm64 */
++  silk_NSQ_del_dec_c                 /* CRIMSON: emulated arm64 */
  };
  
  #if defined(FIXED_POINT)
@@ -283,7 +283,7 @@ diff --git a/third_party/opus/src/silk/x86/x86_silk_map.c b/third_party/opus/src
    silk_inner_product_FLP_c, /* sse4.1 */
 -  MAY_HAVE_AVX2( silk_inner_product_FLP )  /* avx */
 +  MAY_HAVE_AVX2( silk_inner_product_FLP ), /* avx */
-+  silk_inner_product_FLP_c                 /* CAMOUWOLF: emulated arm64 */
++  silk_inner_product_FLP_c                 /* CRIMSON: emulated arm64 */
  };
  
  #endif
@@ -295,7 +295,7 @@ diff --git a/third_party/opus/src/src/opus_multistream_encoder.c b/third_party/o
        {
           opus_val32 sum;
 -         sum = celt_inner_prod(in, in, frame_size+overlap, 0);
-+         /* CAMOUWOLF: the encoder's arch, so an emulated CPU's kernel runs. */
++         /* CRIMSON: the encoder's arch, so an emulated CPU's kernel runs. */
 +         sum = celt_inner_prod(in, in, frame_size+overlap, arch);
           /* This should filter out both NaNs and ridiculous signals that could
              cause NaNs further down. */
@@ -308,7 +308,7 @@ diff --git a/skia/BUILD.gn b/skia/BUILD.gn
    defines = []
    sources = skia_core_sources
 +
-+  # CAMOUWOLF: the CPU whose arithmetic Skia reproduces (cpu:identity).
++  # CRIMSON: the CPU whose arithmetic Skia reproduces (cpu:identity).
 +  sources += [ "//third_party/skia/src/core/SkCpuEstimates.cpp" ]
    sources += skia_colorfilters_sources
    sources += skia_effects_sources
@@ -318,7 +318,7 @@ diff --git a/skia/BUILD.gn b/skia/BUILD.gn
      visibility = [ ":skia_opts" ]
    }
 +
-+  # CAMOUWOLF: Skia's AArch64 code built against SkNeonEmu.h, for an identity
++  # CRIMSON: Skia's AArch64 code built against SkNeonEmu.h, for an identity
 +  # whose CPU is ARM64.
 +  skia_source_set("skia_opts_neonemu") {
 +    sources = [
@@ -352,7 +352,7 @@ diff --git a/content/common/skia_utils.cc b/content/common/skia_utils.cc
  
  #include "content/common/skia_utils.h"
  
-+#include "base/camouwolf_config.h"
++#include "base/crimson_config.h"
  #include "base/command_line.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/system/sys_info.h"
@@ -370,17 +370,17 @@ diff --git a/content/common/skia_utils.cc b/content/common/skia_utils.cc
  
    // Make sure that any switches used here are propagated to the renderer and
    // GPU processes.
-+  // CAMOUWOLF: Skia draws with the identity's CPU's arithmetic. Its tiers are
++  // CRIMSON: Skia draws with the identity's CPU's arithmetic. Its tiers are
 +  // chosen in SkGraphics::Init(), so it is told first.
-+  const base::CamouwolfConfig& config = base::CamouwolfConfig::Get();
-+  using Cpu = base::CamouwolfConfig::Cpu;
++  const base::CrimsonConfig& config = base::CrimsonConfig::Get();
++  using Cpu = base::CrimsonConfig::Cpu;
 +  const Cpu cpu = config.EmulatedCpu();
 +  sk_cpu_set_identity(config.GetString("cpu:identity").has_value(),
 +                      cpu == Cpu::kIntel   ? SK_CPU_VENDOR_INTEL
 +                      : cpu == Cpu::kAmd   ? SK_CPU_VENDOR_AMD
 +                      : cpu == Cpu::kArm64 ? SK_CPU_IDENTITY_ARM64
 +                                           : SK_CPU_VENDOR_HOST);
-+  // CAMOUWOLF: Opus encodes and decodes with the same CPU's arithmetic, from
++  // CRIMSON: Opus encodes and decodes with the same CPU's arithmetic, from
 +  // Skia's state so the two cannot disagree. Every renderer gets here before
 +  // Blink or media start, so before any Opus encoder or decoder exists.
 +  opus_cpu_set_identity(sk_cpu_estimates(), sk_cpu_emulates_arm64());
@@ -411,7 +411,7 @@ diff --git a/third_party/skia/src/core/SkBitmapProcState_opts.cpp b/third_party/
          #if SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_SSSE3
              if (SkCpu::Supports(SkX64::SSSE3)) { Init_BitmapProcState_ssse3(); }
          #endif
-+        // CAMOUWOLF: cpu:identity arm64: Skia's AArch64 code, emulated.
++        // CRIMSON: cpu:identity arm64: Skia's AArch64 code, emulated.
 +        if (sk_cpu_emulates_arm64()) { Init_BitmapProcState_neonemu(); }
      #elif defined(SK_CPU_LOONGARCH)
          #if SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LASX
@@ -439,7 +439,7 @@ diff --git a/third_party/skia/src/core/SkBlitMask_opts.cpp b/third_party/skia/sr
          #if SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_SSSE3
              if (SkCpu::Supports(SkX64::SSSE3)) { Init_BlitMask_ssse3(); }
          #endif
-+        // CAMOUWOLF: cpu:identity arm64: Skia's AArch64 code, emulated.
++        // CRIMSON: cpu:identity arm64: Skia's AArch64 code, emulated.
 +        if (sk_cpu_emulates_arm64()) { Init_BlitMask_neonemu(); }
      #endif
        return true;
@@ -605,7 +605,7 @@ diff --git a/third_party/skia/src/core/SkBlitRow_D32.cpp b/third_party/skia/src/
      flags &= std::size(kProcs) - 1;  // just to be safe
  
 +#if defined(SK_CPU_X86) && !defined(SK_ENABLE_OPTIMIZE_SIZE)
-+    // CAMOUWOLF: cpu:identity arm64: the NEON blends, emulated.
++    // CRIMSON: cpu:identity arm64: the NEON blends, emulated.
 +    if (sk_cpu_emulates_arm64() && (flags == 1 || flags == 3)) {
 +        return flags == 1 ? SkOpts::neonemu_blit_row_s32_blend
 +                          : SkOpts::neonemu_blit_row_s32a_blend;
@@ -638,7 +638,7 @@ diff --git a/third_party/skia/src/core/SkBlitRow_opts.cpp b/third_party/skia/src
          #if SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_AVX2
              if (SkCpu::Supports(SkX64::ML3)) { Init_BlitRow_ml3(); }
          #endif
-+        // CAMOUWOLF: cpu:identity arm64: Skia's AArch64 code, emulated.
++        // CRIMSON: cpu:identity arm64: Skia's AArch64 code, emulated.
 +        if (sk_cpu_emulates_arm64()) { Init_BlitRow_neonemu(); }
      #elif defined(SK_CPU_LOONGARCH)
          #if SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LASX
@@ -688,12 +688,12 @@ diff --git a/third_party/skia/src/core/SkOpts.cpp b/third_party/skia/src/core/Sk
              // TODO(kjlubick): Remove the SK_ENABLE_AVX512_OPTS flag in favor of the disable one
              #if defined(SK_ENABLE_AVX512_OPTS) && !defined(SK_DISABLE_AVX512_OPTS)
 -                if (SkCpu::Supports(SkX64::ML4)) { Init_ml4(); }
-+                // CAMOUWOLF: an identity's CPU is drawn as an AVX2 machine.
++                // CRIMSON: an identity's CPU is drawn as an AVX2 machine.
 +                if (SkCpu::Supports(SkX64::ML4) && !sk_cpu_pinned()) { Init_ml4(); }
              #endif
          #endif
  
-+        // CAMOUWOLF: cpu:identity arm64: Skia's AArch64 code, emulated.
++        // CRIMSON: cpu:identity arm64: Skia's AArch64 code, emulated.
 +        if (sk_cpu_emulates_arm64()) { Init_neonemu(); }
      #elif defined(SK_CPU_LOONGARCH)
          #if SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LASX
@@ -721,7 +721,7 @@ diff --git a/third_party/skia/src/core/SkSwizzler_opts.cpp b/third_party/skia/sr
          #if SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_AVX2
              if (SkCpu::Supports(SkX64::ML3)) { Init_Swizzler_ml3(); }
          #endif
-+        // CAMOUWOLF: cpu:identity arm64: Skia's AArch64 code, emulated.
++        // CRIMSON: cpu:identity arm64: Skia's AArch64 code, emulated.
 +        if (sk_cpu_emulates_arm64()) { Init_Swizzler_neonemu(); }
      #elif defined(SK_CPU_LOONGARCH)
          #if SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LASX
@@ -804,7 +804,7 @@ diff --git a/third_party/skia/src/opts/SkRasterPipeline_opts.h b/third_party/ski
      SI F   ceil_(F v)        { return _mm256_ceil_ps(v);     }
 -    SI F   rcp_approx(F v)   { return _mm256_rcp_ps  (v);    }  // use rcp_fast instead
 -    SI F   rsqrt_approx(F v) { return _mm256_rsqrt_ps(v);    }
-+    // CAMOUWOLF: another vendor's estimates, when cpu:identity names one (SkCpuEstimates.h).
++    // CRIMSON: another vendor's estimates, when cpu:identity names one (SkCpuEstimates.h).
 +    template <uint32_t (*Op)(const uint32_t*, uint32_t)>
 +    SI F estimate_as(const uint32_t* table, F v) {
 +        U32 bits = sk_bit_cast<U32>(v);
@@ -827,7 +827,7 @@ diff --git a/third_party/skia/src/opts/SkRasterPipeline_opts.h b/third_party/ski
      SI I32 abs_(I32 v)         { return max(v, -v); }
  #endif
 -    SI F   rcp_approx(F v)     { return _mm_rcp_ps  (v);    }  // use rcp_fast instead
-+    // CAMOUWOLF: another vendor's estimates, when cpu:identity names one (SkCpuEstimates.h).
++    // CRIMSON: another vendor's estimates, when cpu:identity names one (SkCpuEstimates.h).
 +    template <uint32_t (*Op)(const uint32_t*, uint32_t)>
 +    SI F estimate_as(const uint32_t* table, F v) {
 +        U32 bits = sk_bit_cast<U32>(v);

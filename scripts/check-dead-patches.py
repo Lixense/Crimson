@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test every hunk in the Camouwolf series against a pristine Chromium tree.
+"""Test every hunk in the Crimson series against a pristine Chromium tree.
 
 Run this after EVERY Chromium bump, before attempting a build. A bump moves code
 around; a patch whose context drifted does one of three things, and only the
@@ -125,7 +125,7 @@ def main() -> int:
     args = ap.parse_args()
 
     version, release = pinned()
-    print(f"== Camouwolf {release} vs Chromium {version}\n")
+    print(f"== Crimson {release} vs Chromium {version}\n")
 
     if args.src:
         origin = pathlib.Path(args.src)
@@ -142,7 +142,7 @@ def main() -> int:
             return 2
     # The series is applied as it is checked, so it runs on a throwaway copy of
     # the files it touches, never on the checkout: ~40k lines, not 100 GB.
-    tmp = tempfile.mkdtemp(prefix="camouwolf-deadpatch-")
+    tmp = tempfile.mkdtemp(prefix="crimson-deadpatch-")
     src = pathlib.Path(tmp) / "src"
     touched = {f for name in series() if (PATCHES / name).exists()
                for f in FILE_RE.findall((PATCHES / name).read_text())}

@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/modules/battery/battery_dispatcher.cc b/
  
  #include "third_party/blink/renderer/modules/battery/battery_dispatcher.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "services/device/public/mojom/battery_status.mojom-blink.h"
  #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
  #include "third_party/blink/public/platform/platform.h"
@@ -13,11 +13,11 @@ diff --git a/third_party/blink/renderer/modules/battery/battery_dispatcher.cc b/
  
  void BatteryDispatcher::StartListening(LocalDOMWindow* window) {
    DCHECK(!monitor_.is_bound());
-+  // CAMOUWOLF: the identity's device answers, never this host's battery. The
++  // CRIMSON: the identity's device answers, never this host's battery. The
 +  // claimed state is stationary, so no change events follow the first answer.
 +  // Chrome reports chargingTime 0 only for a full battery on charge, and no
 +  // platform estimate otherwise.
-+  const base::CamouwolfConfig& config = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& config = base::CrimsonConfig::Get();
 +  std::optional<double> level = config.GetDouble("battery:level");
 +  std::optional<bool> charging = config.GetBool("battery:charging");
 +  if (level && charging) {

@@ -2,27 +2,27 @@
 launch_options() resolves the browser it will launch before reading its version.
 
 It used to read the version of the active install first and resolve the binary
-last. With nothing installed that raised CamouwolfNotInstalled ("run `camouwolf
-fetch`") before the download in camouwolf_path() was ever reached (#835), while
+last. With nothing installed that raised CrimsonNotInstalled ("run `crimson
+fetch`") before the download in crimson_path() was ever reached (#835), while
 the TypeScript launcher downloaded. With an outdated install it generated the
 identity for the old Chromium version and then launched the upgraded one.
 """
 
 import pytest
 
-from camouwolf import DefaultAddons, utils
-from camouwolf.exceptions import CamouwolfNotInstalled
+from crimson import DefaultAddons, utils
+from crimson.exceptions import CrimsonNotInstalled
 
 
 @pytest.fixture
 def nothing_installed(monkeypatch, tmp_path):
     """No active install; launch_path() is where the download happens."""
-    binary = tmp_path / "camouwolf-bin"
+    binary = tmp_path / "crimson-bin"
     downloads = []
 
     def installed_verstr():
         if not downloads:
-            raise CamouwolfNotInstalled("Official is not installed. Please run `camouwolf fetch` to install.")
+            raise CrimsonNotInstalled("Official is not installed. Please run `crimson fetch` to install.")
         return "157.0-beta.34"
 
     def launch_path(*_args, **_kwargs):

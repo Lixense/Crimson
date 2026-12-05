@@ -1,5 +1,5 @@
 /**
- * TypeScript twin of python/src/camouwolf/async_api.py.
+ * TypeScript twin of python/src/crimson/async_api.py.
  *
  * playwright-core has a single, promise-based API, so the async entry points
  * are the same functions as sync_api.ts under Python's async names. The
@@ -7,7 +7,6 @@
  * there already.
  */
 export {
-	Camouwolf as AsyncCamouwolf,
 	Crimson as AsyncCrimson,
 	NewBrowser as AsyncNewBrowser,
 	type NewBrowserOptions,

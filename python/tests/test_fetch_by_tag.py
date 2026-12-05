@@ -1,4 +1,4 @@
-"""`camouwolf fetch` installs a named build with one GitHub API call, and fails loudly.
+"""`crimson fetch` installs a named build with one GitHub API call, and fails loudly.
 
 A fetch that names its build, explicitly or through the release's browser pin,
 reads that build's release by tag instead of syncing every repository first.
@@ -14,12 +14,12 @@ import pytest
 import requests
 from click.testing import CliRunner
 
-from camouwolf import __main__ as cli
-from camouwolf import browser_pin, multiversion, pkgman
-from camouwolf.__version__ import CONSTRAINTS
+from crimson import __main__ as cli
+from crimson import browser_pin, multiversion, pkgman
+from crimson.__version__ import CONSTRAINTS
 
-API = "https://api.github.com/repos/CamouBrowser/camouwolf/releases"
-UPDATE = cli.CamouwolfUpdate
+API = "https://api.github.com/repos/Lixense/Crimson/releases"
+UPDATE = cli.CrimsonUpdate
 
 
 @pytest.fixture
@@ -62,8 +62,8 @@ def installs(tmp_path, monkeypatch):
         def update(self, replace=False, i_know_what_im_doing=False):
             installed.append((self.repo_config.name, self.selected.version.full_string, i_know_what_im_doing))
 
-    monkeypatch.setattr(cli, "CamouwolfUpdate", Update)
-    monkeypatch.setattr("camouwolf.addons.fetch_default_addons", lambda *args, **kwargs: [])
+    monkeypatch.setattr(cli, "CrimsonUpdate", Update)
+    monkeypatch.setattr("crimson.addons.fetch_default_addons", lambda *args, **kwargs: [])
     for name in ("remove_incompatible_data", "ensure_fpgen_model", "download_mmdb"):
         monkeypatch.setattr(cli, name, lambda *a, **k: None)
     monkeypatch.setattr(multiversion, "REPO_CACHE_FILE", tmp_path / "repo_cache.json")
@@ -79,7 +79,7 @@ def _release(served, tag, build, version="156.0.1", prerelease=False):
         "tag_name": tag,
         "prerelease": prerelease,
         "assets": [
-            {"name": f"camouwolf-{version}-{build}-lin.x86_64.zip",
+            {"name": f"crimson-{version}-{build}-lin.x86_64.zip",
              "browser_download_url": f"https://example.invalid/{tag}/browser.zip",
              "digest": "sha256:" + "ab" * 32,
              "created_at": "2026-10-01T00:00:00Z"},
@@ -106,7 +106,7 @@ def test_a_named_build_is_fetched_with_one_api_call(github, installs):
 def test_the_paired_build_is_fetched_with_one_api_call(github, installs, tmp_path):
     served, requested = github
     (tmp_path / "browser-pin.json").write_text(json.dumps({
-        "tag": "v156.0.1-beta.33", "repo": "CamouBrowser/camouwolf", "repo_name": "Official",
+        "tag": "v156.0.1-beta.33", "repo": "Lixense/Crimson", "repo_name": "Official",
         "version": "156.0.1", "build": "beta.33",
     }))
     served[f"{API}/tags/v156.0.1-beta.33"] = _release(served, "v156.0.1-beta.33", "beta.33", prerelease=True)
@@ -151,7 +151,7 @@ def test_a_failed_install_fails_the_fetch(github, installs, monkeypatch):
     def broken(self, replace=False, i_know_what_im_doing=False):
         raise requests.HTTPError("404 Client Error: Not Found for url: https://example.invalid/browser.zip")
 
-    monkeypatch.setattr(cli.CamouwolfUpdate, "update", broken)
+    monkeypatch.setattr(cli.CrimsonUpdate, "update", broken)
 
     result = CliRunner().invoke(cli.cli, ["fetch", "official/156.0.1-beta.33"])
 
@@ -183,9 +183,9 @@ def test_an_unconfirmed_prerelease_fails_the_fetch(github, installs, monkeypatch
     """CI has no terminal to answer the prerelease prompt; the fetch must not pass."""
     served, _ = github
     served[f"{API}/tags/v158.0-beta.40"] = _release(served, "v158.0-beta.40", "beta.40", version="158.0", prerelease=True)
-    monkeypatch.setattr(cli, "CamouwolfUpdate", UPDATE)
+    monkeypatch.setattr(cli, "CrimsonUpdate", UPDATE)
     monkeypatch.setattr(cli, "installed_verstr", lambda: None)
-    monkeypatch.setattr(pkgman.CamouwolfFetcher, "install", lambda self, replace=False: installs.append(self.verstr))
+    monkeypatch.setattr(pkgman.CrimsonFetcher, "install", lambda self, replace=False: installs.append(self.verstr))
 
     result = CliRunner().invoke(cli.cli, ["fetch", "official/158.0-beta.40"], input="")
 

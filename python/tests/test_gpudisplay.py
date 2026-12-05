@@ -1,5 +1,5 @@
 """
-Tests for camouwolf.gpudisplay (headless='virtual-gpu') that need no GPU:
+Tests for crimson.gpudisplay (headless='virtual-gpu') that need no GPU:
 enumeration and selection on a fake sysfs tree, the generated xorg.conf, the
 Xorg argv, the browser's environment and prefs, the identity's GPU probe, the
 VT guard, the GPU-use check, and teardown.
@@ -19,9 +19,9 @@ from unittest import mock
 
 import pytest
 
-from camouwolf import gpudisplay, host_rendering, sync_api, utils
-from camouwolf._warnings import LeakWarning
-from camouwolf.exceptions import (
+from crimson import gpudisplay, host_rendering, sync_api, utils
+from crimson._warnings import LeakWarning
+from crimson.exceptions import (
     AmbiguousGpuSelection,
     CannotExecuteXorg,
     CannotFindXorg,
@@ -31,7 +31,7 @@ from camouwolf.exceptions import (
     NoGpuFound,
     VirtualDisplayError,
 )
-from camouwolf.gpudisplay import (
+from crimson.gpudisplay import (
     GPU_SWITCHES,
     GpuDevice,
     GpuDisplay,
@@ -145,19 +145,19 @@ class TestSelection:
         assert select_gpu('6f:00.0', HOST) == AMD
 
     def test_the_environment_names_the_card_when_the_option_does_not(self, monkeypatch):
-        monkeypatch.setenv('CAMOUWOLF_GPU', '6f:00.0')
+        monkeypatch.setenv('CRIMSON_GPU', '6f:00.0')
         assert select_gpu(None, HOST) == AMD
 
     def test_the_option_wins_over_the_environment(self, monkeypatch):
-        monkeypatch.setenv('CAMOUWOLF_GPU', '6f:00.0')
+        monkeypatch.setenv('CRIMSON_GPU', '6f:00.0')
         assert select_gpu('01:00.0', HOST) == NVIDIA
 
     def test_a_lone_gpu_needs_no_selector(self, monkeypatch):
-        monkeypatch.delenv('CAMOUWOLF_GPU', raising=False)
+        monkeypatch.delenv('CRIMSON_GPU', raising=False)
         assert select_gpu(None, [AMD]) == AMD
 
     def test_several_gpus_and_no_selector_is_ambiguous(self, monkeypatch):
-        monkeypatch.delenv('CAMOUWOLF_GPU', raising=False)
+        monkeypatch.delenv('CRIMSON_GPU', raising=False)
         with pytest.raises(AmbiguousGpuSelection, match='3 GPUs'):
             select_gpu(None, HOST)
 
@@ -211,10 +211,10 @@ class TestXorgConfig:
         assert 'renderD' not in xorg_config(NVIDIA)
 
     def test_the_file_is_named_by_pci_address(self):
-        assert config_name(NVIDIA) == 'camouwolf-gpu-0000_01_00_0.conf'
+        assert config_name(NVIDIA) == 'crimson-gpu-0000_01_00_0.conf'
 
     def test_the_cli_prints_it(self, monkeypatch, capsys):
-        from camouwolf.__main__ import cli
+        from crimson.__main__ import cli
 
         monkeypatch.setattr(gpudisplay, 'enumerate_gpus', lambda: HOST)
         with pytest.raises(SystemExit) as exit:
@@ -245,7 +245,7 @@ class TestSetup:
         message = str(error)
         assert f'{xwrapper} has allowed_users=console, needs allowed_users=anybody' in message
         assert f'{xwrapper} has needs_root_rights=unset, needs needs_root_rights=yes' in message
-        assert message.endswith('python -m camouwolf gpu-setup 0000:6f:00.0 | sudo sh')
+        assert message.endswith('python -m crimson gpu-setup 0000:6f:00.0 | sudo sh')
 
     def test_a_missing_wrapper_is_named(self, xwrapper, monkeypatch, tmp_path):
         xwrapper.write_text('allowed_users=anybody\nneeds_root_rights=yes\n')
@@ -265,12 +265,12 @@ class TestSetup:
         script = gpudisplay.setup_script(gpu)
         assert subprocess.run(['sh', '-n'], input=script, text=True).returncode == 0
         config = gpudisplay.SYSTEM_CONFIG_DIR / config_name(gpu)
-        assert f"cat > {config} <<'CAMOUWOLF_XORG_CONF'\n{xorg_config(gpu)}CAMOUWOLF_XORG_CONF\n" in script
+        assert f"cat > {config} <<'CRIMSON_XORG_CONF'\n{xorg_config(gpu)}CRIMSON_XORG_CONF\n" in script
         assert "printf 'allowed_users=anybody\\nneeds_root_rights=yes\\n'" in script
         assert ('nvidia_drv.so' in script) is (gpu.xorg_driver == 'nvidia')
 
     def test_the_cli_prints_it(self, monkeypatch, capsys):
-        from camouwolf.__main__ import cli
+        from crimson.__main__ import cli
 
         monkeypatch.setattr(gpudisplay, 'enumerate_gpus', lambda: HOST)
         with pytest.raises(SystemExit) as exit:
@@ -291,7 +291,7 @@ class TestCommand:
         (tmp_path / config_name(NVIDIA)).write_text(xorg_config(NVIDIA))
 
         assert GpuDisplay(NVIDIA)._command() == [
-            '/usr/bin/Xorg', '-config', 'camouwolf-gpu-0000_01_00_0.conf',
+            '/usr/bin/Xorg', '-config', 'crimson-gpu-0000_01_00_0.conf',
             '-terminate', '2', '-nolisten', 'tcp', '-sharevts', '-novtswitch',
         ]
 
@@ -301,7 +301,7 @@ class TestCommand:
 
         with pytest.raises(CannotExecuteXorg) as error:
             GpuDisplay(NVIDIA)._command()
-        assert str(error.value).endswith('python -m camouwolf gpu-setup 0000:01:00.0 | sudo sh')
+        assert str(error.value).endswith('python -m crimson gpu-setup 0000:01:00.0 | sudo sh')
 
     def test_a_missing_xorg_says_how_to_set_the_machine_up(self, monkeypatch):
         monkeypatch.setattr(gpudisplay, 'which', lambda name: None)
@@ -309,7 +309,7 @@ class TestCommand:
         with pytest.raises(CannotFindXorg) as error:
             GpuDisplay(AMD).xorg_path
         # As root the script needs no sudo.
-        assert str(error.value).endswith('python -m camouwolf gpu-setup 0000:6f:00.0 | sh')
+        assert str(error.value).endswith('python -m crimson gpu-setup 0000:6f:00.0 | sh')
 
     def test_as_root_a_temporary_config_and_log_are_used_and_removed(self, xorg, monkeypatch):
         monkeypatch.setattr(os, 'geteuid', lambda: 0)
@@ -378,10 +378,10 @@ class TestLaunch:
         calls = []
         monkeypatch.setattr(host_rendering, '_host_gpu', lambda *args: calls.append(args))
         host_rendering.host_gpu(
-            '/x/camouwolf', False, {'DISPLAY': ':77', 'CAMOU_CONFIG_1': '{}', 'FONTCONFIG_FILE': '/f'}, GPU_SWITCHES
+            '/x/crimson', False, {'DISPLAY': ':77', 'CRIMSON_CONFIG_1': '{}', 'FONTCONFIG_FILE': '/f'}, GPU_SWITCHES
         )
 
-        assert calls == [('/x/camouwolf', False, (('DISPLAY', ':77'),), GPU_SWITCHES)]
+        assert calls == [('/x/crimson', False, (('DISPLAY', ':77'),), GPU_SWITCHES)]
 
     def test_a_failed_launch_tears_the_display_down(self, monkeypatch):
         display = mock.Mock()
@@ -451,7 +451,7 @@ class TestGpuProof:
     def test_the_wait_is_overridable(self, monkeypatch):
         display = GpuDisplay(NVIDIA)
         monkeypatch.setattr(display, 'uses_gpu', lambda: False)
-        monkeypatch.setenv('CAMOUWOLF_GPU_WAIT_S', '0.3')
+        monkeypatch.setenv('CRIMSON_GPU_WAIT_S', '0.3')
         start = time.monotonic()
         assert display.wait_for_gpu() is False
         assert time.monotonic() - start < 5

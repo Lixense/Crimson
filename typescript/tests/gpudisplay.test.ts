@@ -79,7 +79,7 @@ const HOST = [NVIDIA, AMD, AMD_IGPU];
 
 const scratch: string[] = [];
 function tmpdir(): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-gpu-test-"));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-gpu-test-"));
 	scratch.push(dir);
 	return dir;
 }
@@ -181,18 +181,18 @@ describe("selection", () => {
 	});
 
 	it("the environment names the card when the option does not", () => {
-		vi.stubEnv("CAMOUWOLF_GPU", "6f:00.0");
+		vi.stubEnv("CRIMSON_GPU", "6f:00.0");
 		expect(selectGpu(undefined, HOST)).toEqual(AMD);
 		expect(selectGpu("01:00.0", HOST)).toEqual(NVIDIA);
 	});
 
 	it("a lone GPU needs no selector", () => {
-		vi.stubEnv("CAMOUWOLF_GPU", "");
+		vi.stubEnv("CRIMSON_GPU", "");
 		expect(selectGpu(undefined, [AMD])).toEqual(AMD);
 	});
 
 	it("several GPUs and no selector is ambiguous", () => {
-		vi.stubEnv("CAMOUWOLF_GPU", "");
+		vi.stubEnv("CRIMSON_GPU", "");
 		expect(() => selectGpu(undefined, HOST)).toThrow(AmbiguousGpuSelection);
 	});
 
@@ -243,7 +243,7 @@ describe("xorg.conf", () => {
 	});
 
 	it("is named by PCI address", () => {
-		expect(configName(NVIDIA)).toBe("camouwolf-gpu-0000_01_00_0.conf");
+		expect(configName(NVIDIA)).toBe("crimson-gpu-0000_01_00_0.conf");
 	});
 });
 
@@ -273,7 +273,7 @@ describe("the Xorg command", () => {
 		expect(display(NVIDIA).command()).toEqual([
 			"/usr/bin/Xorg",
 			"-config",
-			"camouwolf-gpu-0000_01_00_0.conf",
+			"crimson-gpu-0000_01_00_0.conf",
 			"-terminate",
 			"2",
 			"-nolisten",
@@ -288,8 +288,8 @@ describe("the Xorg command", () => {
 		const dir = configDir();
 		expect(() => display(NVIDIA).command()).toThrow(CannotExecuteXorg);
 		expect(() => display(NVIDIA).command()).toThrow(
-			`needs ${dir}/camouwolf-gpu-0000_01_00_0.conf. Set this machine up with:\n` +
-				"  npx camouwolf gpu-setup 0000:01:00.0 | sudo sh",
+			`needs ${dir}/crimson-gpu-0000_01_00_0.conf. Set this machine up with:\n` +
+				"  npx crimson gpu-setup 0000:01:00.0 | sudo sh",
 		);
 	});
 
@@ -306,7 +306,7 @@ describe("the Xorg command", () => {
 			}
 		}).toThrow(
 			// As root the script needs no sudo.
-			/needs the Xorg server\. Set this machine up with:\n {2}npx camouwolf gpu-setup 0000:6f:00\.0 \| sh$/,
+			/needs the Xorg server\. Set this machine up with:\n {2}npx crimson gpu-setup 0000:6f:00\.0 \| sh$/,
 		);
 	});
 
@@ -487,7 +487,7 @@ describe("setting a machine up", () => {
 			`${config} has needs_root_rights=unset, needs needs_root_rights=yes`,
 		);
 		expect(error.message).toMatch(
-			/npx camouwolf gpu-setup 0000:6f:00\.0 \| sudo sh$/,
+			/npx crimson gpu-setup 0000:6f:00\.0 \| sudo sh$/,
 		);
 	});
 
@@ -516,7 +516,7 @@ describe("setting a machine up", () => {
 		).not.toThrow();
 		const config = path.join(GpuDisplay.configDir, configName(gpu));
 		expect(script).toContain(
-			`cat > ${config} <<'CAMOUWOLF_XORG_CONF'\n${xorgConfig(gpu)}CAMOUWOLF_XORG_CONF\n`,
+			`cat > ${config} <<'CRIMSON_XORG_CONF'\n${xorgConfig(gpu)}CRIMSON_XORG_CONF\n`,
 		);
 		expect(script).toContain(
 			"printf 'allowed_users=anybody\\nneeds_root_rights=yes\\n'",

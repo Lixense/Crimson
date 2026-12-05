@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backin
  #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
  #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
  #include "third_party/skia/include/core/SkImage.h"
-+#include "third_party/skia/include/core/SkPixmap.h"  // CAMOUWOLF
++#include "third_party/skia/include/core/SkPixmap.h"  // CRIMSON
  #include "ui/gfx/geometry/skia_conversions.h"
  
  namespace blink {
@@ -13,7 +13,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backin
                                         int src_y) {
    CHECK(thread_checker_.CalledOnValidThread());
    gpu::raster::RasterInterface* ri = context_provider_->RasterInterface();
-+  // CAMOUWOLF: unpremultiply on the CPU. Ganesh would do it in a shader, which
++  // CRIMSON: unpremultiply on the CPU. Ganesh would do it in a shader, which
 +  // rounds low-alpha pixels differently from the CPU copy getImageData reads
 +  // from its second call on, so a canvas's first read differed from its rest.
 +  if (dst_info.alphaType() == kUnpremul_SkAlphaType &&

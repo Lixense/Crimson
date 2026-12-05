@@ -102,7 +102,7 @@ def validate_skiplist(path: Optional[Path] = None) -> List[str]:
     """Every skip needs a reason, and every `replaced-by` has to point at a real
     file. Returns the problems found.
 
-    A `replaced-by` entry claims a Camouwolf-owned test took over guarding the
+    A `replaced-by` entry claims a Crimson-owned test took over guarding the
     behaviour; if that file is renamed or deleted the claim silently becomes
     false and the behaviour stops being tested by anything.
     """
@@ -140,7 +140,7 @@ def render(merged: Dict[str, dict], required: List[str], problems: List[str], me
     lines = [
         "## " + ("✅ Tests passed" if ok else "❌ Tests failed"),
         "",
-        f"Camouwolf `{meta.get('browser_version', '?')}` "
+        f"Crimson `{meta.get('browser_version', '?')}` "
         f"(`{meta.get('browser_release') or 'no release tag'}`), tested against Playwright "
         f"`{meta.get('playwright_tag', '?')}` — "
         # Say WHY that tag: Playwright pins one Chromium per release, and the
@@ -196,7 +196,7 @@ def render(merged: Dict[str, dict], required: List[str], problems: List[str], me
         "",
         "<sub>The Playwright suite is upstream playwright-python at the tag above, "
         "fetched fresh, with [`tests/playwright/`](tests/playwright) overlaid, and every "
-        "launch made through this tree's launcher. No test is retried. Tests Camouwolf does not pass by "
+        "launch made through this tree's launcher. No test is retried. Tests Crimson does not pass by "
         "design are deselected via [`ci/skiplist.yml`](ci/skiplist.yml), each with a "
         "stated reason. The stealth check reports a grade only; its per-vector detail is "
         "deliberately never published.</sub>",

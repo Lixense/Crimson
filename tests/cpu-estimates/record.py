@@ -27,7 +27,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-OPTS = ROOT / "browser" / "additions" / "camouwolfskia" / "src" / "opts"
+OPTS = ROOT / "browser" / "additions" / "crimsonskia" / "src" / "opts"
 RECORDED = HERE / "recorded"
 PROVENANCE = HERE / "provenance.json"
 VENDORS = {"1": "intel", "2": "amd"}

@@ -1,23 +1,23 @@
 <div align="center">
 
-# Crimson (`crimson` / `camouwolf`) — Python & TypeScript SDK Reference
+# Crimson (`crimson` / `crimson`) — Python & TypeScript SDK Reference
 
 #### Launcher and session multiplexer for the Crimson anti-detect Chromium browser.
 
 </div>
 
-The Python package ships both the first-class **`crimson`** namespace (`from crimson import Crimson, AsyncCrimson, NewContext, ContextPool, CrimsonChrome`) and the **`camouwolf`** namespace (`100%` backwards-compatible). On every launch it draws a coherent Chrome device identity from [fpgen](https://github.com/scrapfly/fingerprint-generator), validates cross-surface coherence, and passes the identity to the C++ browser engine via `CAMOU_CONFIG_n` environment variables (zero injected JavaScript).
+The Python package ships both the first-class **`crimson`** namespace (`from crimson import Crimson, AsyncCrimson, NewContext, ContextPool, CrimsonChrome`) and the **`crimson`** namespace (`100%` backwards-compatible). On every launch it draws a coherent Chrome device identity from [fpgen](https://github.com/scrapfly/fingerprint-generator), validates cross-surface coherence, and passes the identity to the C++ browser engine via `CRIMSON_CONFIG_n` environment variables (zero injected JavaScript).
 
 ## Install
 
 ```bash
-pip install -U "camouwolf[geoip]"
-crimson fetch        # or: camouwolf fetch
+pip install -U "crimson[geoip]"
+crimson fetch        # or: crimson fetch
 ```
 
-`crimson fetch` (alias `camouwolf fetch`) installs the browser release, the
+`crimson fetch` (alias `crimson fetch`) installs the browser release, the
 fpgen model, the GeoIP database, and the default addon (uBlock Origin Lite,
-pinned in `src/camouwolf/data/ubo.json`).
+pinned in `src/crimson/data/ubo.json`).
 
 The parts that do not depend on the browser engine -- locales, GeoIP, proxy
 lookup, the fpgen model pin, the virtual display -- come from
@@ -53,21 +53,21 @@ with Crimson(
 with `async with`. `NewBrowser(playwright, ...)` / `AsyncNewBrowser` launch on a
 Playwright instance you own, `humanize_browser(browser)` attaches humanized
 input to an existing Playwright browser, and `launch_options(...)` builds raw
-options for `playwright.chromium.launch()`. Legacy imports (`from camouwolf.sync_api import Camouwolf`) remain 100% supported.
+options for `playwright.chromium.launch()`. Legacy imports (`from crimson.sync_api import Crimson`) remain 100% supported.
 
 ### Options
 
 | Option | What it does |
 |---|---|
 | `os` | `"windows"`, `"macos"`, `"linux"`, or a list. Default: what the host can pass for (its own OS; on Linux also Windows). Another pairing raises `UnsupportedOSSpoof` unless `allow_os_mismatch=True`. |
-| `screen`, `window` | Constrain the drawn screen (`camouwolf.fingerprints.Screen`); fix the outer window size. |
+| `screen`, `window` | Constrain the drawn screen (`crimson.fingerprints.Screen`); fix the outer window size. |
 | `fingerprint` | An fpgen Chrome fingerprint to use instead of drawing one. |
 | `webgl_config` | A `(vendor, renderer)` pair fpgen has recorded from Chrome on `os`; the identity is drawn from a machine with that GPU. |
 | `fingerprint_preset` | A device recorded from real Chrome, in Camoufox's preset format (user agent, cores, touch points, screen, GPU, timezone); the rest is drawn from a machine fpgen recorded with that GPU. |
 | `cpu` | `{"arch": "x86" \| "arm", "manufacturer": "intel" \| "amd" \| "apple" \| "qualcomm"}`, either key optional. Narrows the drawn machine: the GPU it comes with, the OS, and `userAgentData`'s architecture; a CPU no machine has with the GPU raises `ValueError`. The drawn CPU also sets `cpu:identity`, so Skia and Opus compute as that CPU does (0048); an x86 identity on an ARM host can only be the host's arithmetic and warns. |
 | `config` | Config keys set directly; they win over drawn values. An unknown key raises `UnknownProperty`. |
 | `locale` | The UI and `Intl` locale (`--lang`), `navigator.languages`, and the `Accept-Language` header. One locale claims Chrome's default list for it (`de-DE` is `de-DE, de, en-US, en`); a non-persistent context serves that default for the first of a longer list, as Chrome does off the record. The identity is drawn from a machine set up in that language where fpgen records one, so its voices and fonts follow it; with `geoip`, the place's language does the same. |
-| `geoip`, `proxy`, `webrtc_ip` | `proxy` accepts Playwright proxy dicts or inline URLs (`"socks5://user:pass@host:1080"`, `"http://user:pass@host:8080"`). SOCKS5 credentials go inside `CAMOU_CONFIG_n` (`proxy:socks5Credentials`, RFC 1929), never on the command line. `geoip=True` resolves the exit IP once and sets timezone, locale, geolocation, and WebRTC exit IP (`webrtc:ipv4` / `webrtc:ipv6`) with zero extra network calls; `webrtc_ip="auto"` does the same when `geoip` is omitted. |
+| `geoip`, `proxy`, `webrtc_ip` | `proxy` accepts Playwright proxy dicts or inline URLs (`"socks5://user:pass@host:1080"`, `"http://user:pass@host:8080"`). SOCKS5 credentials go inside `CRIMSON_CONFIG_n` (`proxy:socks5Credentials`, RFC 1929), never on the command line. `geoip=True` resolves the exit IP once and sets timezone, locale, geolocation, and WebRTC exit IP (`webrtc:ipv4` / `webrtc:ipv6`) with zero extra network calls; `webrtc_ip="auto"` does the same when `geoip` is omitted. |
 | `headless` | `True` (Chromium headless), `False`, `"virtual"` (headed on Xvfb), `"virtual-gpu"` (headed on a headless Xorg bound to `gpu`; `require_gpu`). |
 | `humanize` | `True` (myuri on every channel), `neuromotor_all()` (Sigma-Lognormal + Fitts's Law + VSync-coalesced ~6–17 ms cadence + 35–115 ms target-settle dwell + 0–1 px press micro-stabilization), or a per-channel dict. Automatically waits for target elements to be visible, enabled, and layout-stable, and accepts per-call `human_config={...}` (or `human_config=False`) on individual interactions. |
 | `fonts`, `custom_fonts_only` | Extra font families to report installed; or only those. |
@@ -83,24 +83,24 @@ options for `playwright.chromium.launch()`. Legacy imports (`from camouwolf.sync
 | `canvas_noise` | Brave's canvas farbling. Unset, it is on (with a warning) only when the identity is on another OS than this host. On the host's OS the launcher claims the host's GPU where fpgen recorded it, by starting the browser once (not for a `headless='virtual'` or `'virtual-gpu'` display, which starts after the draw), and leaves the canvas alone. `True` or `False` forces it. |
 | `pin_cpu_cores` | Pin the browser to as many cores as the identity reports. |
 | `args`, `env` | Extra switches and environment. |
-| `executable_path` | A specific build; `CAMOUWOLF_EXECUTABLE_PATH` does the same. |
+| `executable_path` | A specific build; `CRIMSON_EXECUTABLE_PATH` does the same. |
 | `persistent_context`, `from_options`, `debug`, `i_know_what_im_doing` | As in Camoufox. `debug` also sends Chromium's log to stderr, and prints the config with proxy passwords masked. |
 
 ### How the identity reaches the browser
 
-The identity is JSON in the environment variables `CAMOU_CONFIG_1..N`, never on
+The identity is JSON in the environment variables `CRIMSON_CONFIG_1..N`, never on
 the command line: argv is readable in `/proc/<pid>/cmdline` and Chromium copies
 much of it to its renderers. The keys and their types are in
-[`src/camouwolf/data/properties.json`](src/camouwolf/data/properties.json).
+[`src/crimson/data/properties.json`](src/crimson/data/properties.json).
 Keys marked `"carriedBy": "launcher"` are not read by the browser: the launcher
 turns them into `--window-size` / `--window-position` and the context's
 geolocation.
 
-`camouwolf.switches` audits the command line: automation markers
+`crimson.switches` audits the command line: automation markers
 (`--enable-automation`) and switches a page can measure (`--disable-web-security`)
 are dropped, and a switch that would contradict the identity (`--user-agent`,
 `--lang`, `--window-size`, ...) raises, naming the option to use instead.
-`camouwolf.clienthints` derives the user agent and every `Sec-CH-UA-*` value
+`crimson.clienthints` derives the user agent and every `Sec-CH-UA-*` value
 from one identity and refuses a launch where they disagree.
 
 ### Contexts
@@ -177,7 +177,7 @@ import {
   humanizeBrowser,
   launchCrimson,
   launchPuppeteer,
-} from "camouwolf";
+} from "crimson";
 
 const browser = await launchCrimson({
   os: "windows",
@@ -196,7 +196,7 @@ await pool.use(async (context) => {
 await pool.close();
 await browser.close();
 
-// Or launch via Puppeteer with full CAMOU_CONFIG_n stealth + proxy auth:
+// Or launch via Puppeteer with full CRIMSON_CONFIG_n stealth + proxy auth:
 const pptrBrowser = await launchPuppeteer({
   os: "windows",
   proxy: "http://user:pass@proxy.example:8080",
@@ -207,7 +207,7 @@ await pptrBrowser.close();
 
 ### Differences from Camoufox
 
-| Camoufox | Camouwolf |
+| Camoufox | Crimson |
 |---|---|
 | `firefox_user_prefs` | Raises `NotImplementedError`; use `args`, or `chromium_prefs` with a persistent context. |
 | `ff_version` | Raises `NotImplementedError`; use `chrome_version`. |
@@ -216,24 +216,24 @@ await pptrBrowser.close();
 | `showcursor` draws the pointer | `show_cursor` shows where clicks land, not where the pointer is: Chromium's DevTools click visualization. |
 | `memorysaver` | Not ported: Camoufox removed it. |
 | `main_world_eval` | Accepted, nothing to enable: Playwright evaluates in the main world on Chromium, and an isolated-world `evaluate` is not available. |
-| `addons` take `.xpi`-style extracted Firefox addons; uBlock Origin is bundled | Unpacked Chrome extensions; uBlock Origin Lite, installed by `camouwolf fetch`. |
+| `addons` take `.xpi`-style extracted Firefox addons; uBlock Origin is bundled | Unpacked Chrome extensions; uBlock Origin Lite, installed by `crimson fetch`. |
 | `NewContext()` draws an identity per context | The same, on the browser's OS, screen, window and core count. `preset`, `ff_version` and `chrome_version` raise `NotImplementedError`: every context runs the browser's own build. |
 | SOCKS5 proxy authentication | Supported (RFC 1929), for page traffic and WebRTC's UDP relay. A per-context `proxy` takes no SOCKS5 password. |
-| Xvfb screen `1x1` | The identity's screen in device pixels (screen × `devicePixelRatio`): the browser's real window renders at that ratio. `CAMOUWOLF_VIRTUAL_DISPLAY_SIZE` fixes the size instead, and the screen is then kept within it. |
+| Xvfb screen `1x1` | The identity's screen in device pixels (screen × `devicePixelRatio`): the browser's real window renders at that ratio. `CRIMSON_VIRTUAL_DISPLAY_SIZE` fixes the size instead, and the screen is then kept within it. |
 
 ## CLI
 
 ```
-camouwolf fetch [version]     install the browser, fpgen model, GeoIP data, default addon
-camouwolf sync                refresh the list of available releases
-camouwolf set [specifier]     choose a channel or pin a build (--geoip for the GeoIP source)
-camouwolf active | list | remove | version | path
-camouwolf test [url]          open a browser with the Playwright inspector
-camouwolf server              launch a Playwright server and print its endpoint
-camouwolf gpu-setup | gpu-xorg-config [gpu]
+crimson fetch [version]     install the browser, fpgen model, GeoIP data, default addon
+crimson sync                refresh the list of available releases
+crimson set [specifier]     choose a channel or pin a build (--geoip for the GeoIP source)
+crimson active | list | remove | version | path
+crimson test [url]          open a browser with the Playwright inspector
+crimson server              launch a Playwright server and print its endpoint
+crimson gpu-setup | gpu-xorg-config [gpu]
 ```
 
-A client that connects to `camouwolf server` gets Playwright's context defaults;
+A client that connects to `crimson server` gets Playwright's context defaults;
 pass `no_viewport=True` to `new_context()` there.
 
 ## Tests

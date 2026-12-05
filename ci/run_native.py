@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Camouwolf's own suite: settled decisions, leaks, crashes, proxies and launch options.
+"""Crimson's own suite: settled decisions, leaks, crashes, proxies and launch options.
 
 Everything the Playwright suite cannot ask about. Split in two so the cheap
 half gives fast feedback:
@@ -17,7 +17,7 @@ half gives fast feedback:
 
 Run:
     python3 -m ci.run_native --subset rules
-    python3 -m ci.run_native --subset browser --binary path/to/camouwolf
+    python3 -m ci.run_native --subset browser --binary path/to/crimson
 """
 
 from __future__ import annotations

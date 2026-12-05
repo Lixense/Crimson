@@ -1,13 +1,13 @@
-diff --git a/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h b/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h
+diff --git a/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h b/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h
 new file mode 100644
 --- /dev/null
-+++ b/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h
++++ b/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h
 @@ -0,0 +1,45 @@
-+// Copyright 2026 The Camouwolf Authors.
++// Copyright 2026 The Crimson Authors.
 +// Use of this source code is governed by a BSD-style license.
 +
-+#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CAMOUWOLF_FARBLING_H_
-+#define THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CAMOUWOLF_FARBLING_H_
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CRIMSON_FARBLING_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CRIMSON_FARBLING_H_
 +
 +#include <array>
 +#include <cstdint>
@@ -23,44 +23,44 @@ new file mode 100644
 +
 +class ExecutionContext;
 +
-+using CamouwolfFarblingToken = std::array<uint8_t, 16>;
++using CrimsonFarblingToken = std::array<uint8_t, 16>;
 +
 +// Brave's canvas farbling, for an identity whose canvas is not the host's
 +// (docs/PATCHES.md, 0047). The token is the context's top-level site keyed by
 +// the launch's canvas:farblingToken; nullopt when the launch has none, or for
 +// a page Brave leaves alone (not http or https).
-+CORE_EXPORT std::optional<CamouwolfFarblingToken> CamouwolfCanvasFarblingToken(
++CORE_EXPORT std::optional<CrimsonFarblingToken> CrimsonCanvasFarblingToken(
 +    ExecutionContext* context);
 +
 +// Brave's PerturbPixels, in place: flips the low bit of up to 512 bytes,
 +// chosen by an HMAC of the pixels, so the same pixels on the same site always
 +// farble the same way.
-+CORE_EXPORT void CamouwolfPerturbPixels(const CamouwolfFarblingToken& token,
++CORE_EXPORT void CrimsonPerturbPixels(const CrimsonFarblingToken& token,
 +                                        const SkPixmap& pixmap);
 +
 +// A farbled copy of `pixmap`, for pixels that may be the canvas's own snapshot,
 +// which a write in place would change for every later read. Null when the copy
 +// cannot be allocated.
-+CORE_EXPORT sk_sp<SkImage> CamouwolfPerturbedCopy(
-+    const CamouwolfFarblingToken& token,
++CORE_EXPORT sk_sp<SkImage> CrimsonPerturbedCopy(
++    const CrimsonFarblingToken& token,
 +    const SkPixmap& pixmap);
 +
 +}  // namespace blink
 +
-+#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CAMOUWOLF_FARBLING_H_
-diff --git a/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.cc b/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.cc
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_CRIMSON_FARBLING_H_
+diff --git a/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.cc b/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.cc
 new file mode 100644
 --- /dev/null
-+++ b/third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.cc
++++ b/third_party/blink/renderer/core/canvas_interventions/crimson_farbling.cc
 @@ -0,0 +1,124 @@
-+// Copyright 2026 The Camouwolf Authors.
++// Copyright 2026 The Crimson Authors.
 +// Use of this source code is governed by a BSD-style license.
 +
-+#include "third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h"
++#include "third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h"
 +
 +#include <string>
 +
-+#include "base/camouwolf_config.h"
++#include "base/crimson_config.h"
 +#include "base/numerics/byte_conversions.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "crypto/hmac.h"
@@ -108,13 +108,13 @@ new file mode 100644
 +
 +}  // namespace
 +
-+std::optional<CamouwolfFarblingToken> CamouwolfCanvasFarblingToken(
++std::optional<CrimsonFarblingToken> CrimsonCanvasFarblingToken(
 +    ExecutionContext* context) {
 +  if (!context) {
 +    return std::nullopt;
 +  }
 +  std::optional<std::string> hex =
-+      base::CamouwolfConfig::Get().GetString("canvas:farblingToken");
++      base::CrimsonConfig::Get().GetString("canvas:farblingToken");
 +  if (!hex) {
 +    return std::nullopt;
 +  }
@@ -135,13 +135,13 @@ new file mode 100644
 +    }
 +  }
 +  auto keyed = crypto::hmac::SignSha256(launch_token, base::as_byte_span(site));
-+  CamouwolfFarblingToken token;
++  CrimsonFarblingToken token;
 +  base::span(token).copy_from(base::span(keyed).first<16u>());
 +  return token;
 +}
 +
 +// Brave's BraveSessionCache::PerturbPixelsInternal.
-+void CamouwolfPerturbPixels(const CamouwolfFarblingToken& token,
++void CrimsonPerturbPixels(const CrimsonFarblingToken& token,
 +                            const SkPixmap& pixmap) {
 +  base::span<uint8_t> pixels = gfx::SkPixmapToWritableSpan(pixmap);
 +  const size_t pixel_count = pixels.size() / 4;
@@ -165,13 +165,13 @@ new file mode 100644
 +  }
 +}
 +
-+sk_sp<SkImage> CamouwolfPerturbedCopy(const CamouwolfFarblingToken& token,
++sk_sp<SkImage> CrimsonPerturbedCopy(const CrimsonFarblingToken& token,
 +                                      const SkPixmap& pixmap) {
 +  SkBitmap copy;
 +  if (!copy.tryAllocPixels(pixmap.info()) || !copy.writePixels(pixmap)) {
 +    return nullptr;
 +  }
-+  CamouwolfPerturbPixels(token, copy.pixmap());
++  CrimsonPerturbPixels(token, copy.pixmap());
 +  copy.setImmutable();
 +  return copy.asImage();
 +}
@@ -184,8 +184,8 @@ diff --git a/third_party/blink/renderer/core/canvas_interventions/build.gni b/th
  # found in the LICENSE file.
  
  blink_core_sources_canvas_interventions = [
-+  "camouwolf_farbling.cc",
-+  "camouwolf_farbling.h",
++  "crimson_farbling.cc",
++  "crimson_farbling.h",
    "noise_hash.cc",
    "noise_hash.h",
    "noise_helper.cc",
@@ -196,7 +196,7 @@ diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_c
  #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_font_variant_caps.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_text_rendering.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_draw_element_image_options.h"
-+#include "third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h"  // CAMOUWOLF
++#include "third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h"  // CRIMSON
  #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
  #include "third_party/blink/renderer/core/css/style_change_reason.h"
  #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
@@ -204,8 +204,8 @@ diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_c
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
      }
    }
-+  if (auto token = CamouwolfCanvasFarblingToken(GetExecutionContext())) {
-+    CamouwolfPerturbPixels(*token, image_data->GetSkPixmap());
++  if (auto token = CrimsonCanvasFarblingToken(GetExecutionContext())) {
++    CrimsonPerturbPixels(*token, image_data->GetSkPixmap());
 +  }
  
    return image_data;
@@ -217,7 +217,7 @@ diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc 
  #include "third_party/blink/renderer/bindings/core/v8/v8_image_encode_options.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_union_element_elementimage.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_update_element_geometry_options.h"
-+#include "third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h"  // CAMOUWOLF
++#include "third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h"  // CRIMSON
  #include "third_party/blink/renderer/core/css/css_font_selector.h"
  #include "third_party/blink/renderer/core/css/style_change_reason.h"
  #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -225,9 +225,9 @@ diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc 
          ImageDataBuffer::Create(image_bitmap);
      if (!data_buffer)
        return String("data:,");
-+    if (auto token = CamouwolfCanvasFarblingToken(GetExecutionContext())) {
++    if (auto token = CrimsonCanvasFarblingToken(GetExecutionContext())) {
 +      if (!data_buffer->ReplacePixels(
-+              CamouwolfPerturbedCopy(*token, data_buffer->Pixmap()))) {
++              CrimsonPerturbedCopy(*token, data_buffer->Pixmap()))) {
 +        return String("data:,");
 +      }
 +    }
@@ -241,7 +241,7 @@ diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creat
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
-+#include "third_party/blink/renderer/core/canvas_interventions/camouwolf_farbling.h"  // CAMOUWOLF
++#include "third_party/blink/renderer/core/canvas_interventions/crimson_farbling.h"  // CRIMSON
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
  #include "third_party/blink/renderer/core/fileapi/blob.h"
  #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
@@ -252,8 +252,8 @@ diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creat
 +    }
 +  }
 +  if (static_bitmap_image_loaded_) {
-+    if (auto token = CamouwolfCanvasFarblingToken(context)) {
-+      skia_image_ = CamouwolfPerturbedCopy(*token, src_data_);
++    if (auto token = CrimsonCanvasFarblingToken(context)) {
++      skia_image_ = CrimsonPerturbedCopy(*token, src_data_);
 +      static_bitmap_image_loaded_ =
 +          skia_image_ && skia_image_->peekPixels(&src_data_);
      }

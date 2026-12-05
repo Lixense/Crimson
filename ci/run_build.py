@@ -3,13 +3,13 @@
 
 Two steps, each recorded:
 
-  build     browser/scripts/build.sh with CAMOUWOLF_STAGES (default
+  build     browser/scripts/build.sh with CRIMSON_STAGES (default
             "sync patch build"; "build" alone after ci.run_prepare)
   fonts     browser/scripts/fetch-fonts.py --extract: camoufox's pinned font
-            bundle, cached in CAMOUWOLF_FONT_CACHE; a package without it
+            bundle, cached in CRIMSON_FONT_CACHE; a package without it
             cannot render the fonts its identities claim
-  package   scripts/release-camouwolf.sh --skip-build --no-release, which
-            writes browser/dist/camouwolf-<version>-<release>-<target>.zip and
+  package   scripts/release-crimson.sh --skip-build --no-release, which
+            writes browser/dist/crimson-<version>-<release>-<target>.zip and
             its .sha256
 
 The gate passes when the archive and its checksum exist and agree. Nothing is
@@ -35,7 +35,7 @@ from ._util import BROWSER_ROOT, REPO_ROOT, RESULTS_DIR, read_upstream_sh, run, 
 from .run_prepare import BUILD_SH, build_env
 from .targets import archive_name, require_enabled
 
-PACKAGE_SH = REPO_ROOT / "scripts" / "release-camouwolf.sh"
+PACKAGE_SH = REPO_ROOT / "scripts" / "release-crimson.sh"
 FETCH_FONTS = BROWSER_ROOT / "scripts" / "fetch-fonts.py"
 DIST = BROWSER_ROOT / "dist"
 
@@ -56,8 +56,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", default="linux")
     parser.add_argument("--arch", default="x86_64")
-    parser.add_argument("--stages", default="sync patch build", help="CAMOUWOLF_STAGES for build.sh")
-    parser.add_argument("--jobs", type=int, help="CAMOUWOLF_NINJA_JOBS")
+    parser.add_argument("--stages", default="sync patch build", help="CRIMSON_STAGES for build.sh")
+    parser.add_argument("--jobs", type=int, help="CRIMSON_NINJA_JOBS")
     parser.add_argument("--no-package", action="store_true", help="stop after the build")
     parser.add_argument("--package-only", action="store_true",
                         help="package an out/ directory a chain of build jobs already finished")
@@ -106,7 +106,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     packaged = package.ok and checksum_ok(archive)
     result.record("package", results.PASS if packaged else results.FAIL)
     if not packaged:
-        result.note(f"scripts/release-camouwolf.sh exited {package.code}; "
+        result.note(f"scripts/release-crimson.sh exited {package.code}; "
                     f"{archive.name} {'exists' if archive.is_file() else 'is missing'}, "
                     "and the gate needs it with a matching .sha256")
         result.finish(results.FAIL).save(args.results_dir)

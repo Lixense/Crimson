@@ -5,7 +5,7 @@ diff --git a/v8/src/inspector/value-mirror.h b/v8/src/inspector/value-mirror.h
  
  static constexpr uint32_t kMaxArrayLength = 10'000'000;
  
-+// CAMOUWOLF: active only while V8ConsoleMessage::wrapArguments serializes
++// CRIMSON: active only while V8ConsoleMessage::wrapArguments serializes
 +// console.* arguments, suppressing Error.stack/name getters and array length
 +// traps without affecting uncaught exceptions or Runtime.evaluate.
 +class ScopedConsoleWrap {
@@ -32,21 +32,21 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
  using protocol::Response;
 +
 +namespace {
-+thread_local bool g_camouwolf_in_console_wrap = false;
++thread_local bool g_crimson_in_console_wrap = false;
 +}  // namespace
 +
 +ScopedConsoleWrap::ScopedConsoleWrap()
-+    : previous_(g_camouwolf_in_console_wrap) {
-+  g_camouwolf_in_console_wrap = true;
++    : previous_(g_crimson_in_console_wrap) {
++  g_crimson_in_console_wrap = true;
 +}
 +
 +ScopedConsoleWrap::~ScopedConsoleWrap() {
-+  g_camouwolf_in_console_wrap = previous_;
++  g_crimson_in_console_wrap = previous_;
 +}
 +
 +// static
 +bool ScopedConsoleWrap::IsActive() {
-+  return g_camouwolf_in_console_wrap;
++  return g_crimson_in_console_wrap;
 +}
  using protocol::Runtime::EntryPreview;
  using protocol::Runtime::ObjectPreview;
@@ -55,7 +55,7 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
    v8::TryCatch tryCatch(isolate);
    v8::MicrotasksScope microtasksScope(context,
                                        v8::MicrotasksScope::kDoNotRunMicrotasks);
-+  // CAMOUWOLF: during console.* serialization, read pure data properties only
++  // CRIMSON: during console.* serialization, read pure data properties only
 +  // (walking prototypes without invoking getters or proxies) so detectors
 +  // cannot observe Error.prepareStackTrace or name/stack getter traps.
 +  if (ScopedConsoleWrap::IsActive()) {
@@ -113,7 +113,7 @@ diff --git a/v8/src/inspector/v8-console-message.cc b/v8/src/inspector/v8-consol
    auto args =
        std::make_unique<protocol::Array<protocol::Runtime::RemoteObject>>();
  
-+  // CAMOUWOLF: guard console argument wrapping against getter traps and skip
++  // CRIMSON: guard console argument wrapping against getter traps and skip
 +  // deep 2D preview building for console.table (which otherwise adds multi-second
 +  // timing lag detectable as an open DevTools / CDP session).
 +  ScopedConsoleWrap consoleWrapScope;

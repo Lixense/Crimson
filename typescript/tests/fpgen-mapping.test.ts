@@ -260,8 +260,8 @@ describe("fromFpgen", () => {
 	});
 
 	it("reads the product the build states", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-product-"));
-		const binary = path.join(dir, "camouwolf");
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-product-"));
+		const binary = path.join(dir, "crimson");
 		expect(utils.buildProduct(binary)).toBe("chromium");
 		fs.writeFileSync(
 			path.join(dir, "version.json"),

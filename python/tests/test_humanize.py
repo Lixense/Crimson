@@ -4,8 +4,8 @@ per channel, run by the driver. Nothing of it reaches the browser's config."""
 
 import pytest
 
-from camouwolf import utils
-from camouwolf.humanize import CHANNELS, cursory, myuri, normalize, raw
+from crimson import utils
+from crimson.humanize import CHANNELS, cursory, myuri, normalize, raw
 
 
 def noop(*_args, **_kwargs):

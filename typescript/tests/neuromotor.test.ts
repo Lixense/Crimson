@@ -246,5 +246,62 @@ describe("neuromotor", () => {
 		expect(
 			typed.some((s) => s[0] === "key" && s[1] === "Tab" && s[2] === "down"),
 		).toBe(true);
+		const shiftDownIdx = typed.findIndex(
+			(s) => s[0] === "key" && s[1] === "Shift" && s[2] === "down",
+		);
+		const aDownIdx = typed.findIndex(
+			(s) => s[0] === "key" && s[1] === "A" && s[2] === "down",
+		);
+		const aUpIdx = typed.findIndex(
+			(s) => s[0] === "key" && s[1] === "A" && s[2] === "up",
+		);
+		const shiftUpIdx = typed.findIndex(
+			(s) => s[0] === "key" && s[1] === "Shift" && s[2] === "up",
+		);
+		expect(shiftDownIdx).toBeGreaterThanOrEqual(0);
+		expect(shiftDownIdx).toBeLessThan(aDownIdx);
+		expect(aDownIdx).toBeLessThan(aUpIdx);
+		expect(aUpIdx).toBeLessThan(shiftUpIdx);
+	});
+
+	it("clamps trajectory coordinates to viewport bounds and snaps scroll ticks to OS notches", () => {
+		const steps = generateTrajectory([5, 5], [2, 2], {
+			rng: seededRng(9),
+			overshootProb: 1.0,
+			viewport: [800, 600],
+		});
+		for (const s of steps) {
+			expect(s.x).toBeGreaterThanOrEqual(0);
+			expect(s.x).toBeLessThan(800);
+			expect(s.y).toBeGreaterThanOrEqual(0);
+			expect(s.y).toBeLessThan(600);
+		}
+		const edgeSteps = generateTrajectory([10, 10], [799, 2], {
+			rng: seededRng(13),
+			overshootProb: 1.0,
+			viewport: [800, 600],
+		});
+		for (const s of edgeSteps) {
+			expect(s.x).toBeGreaterThanOrEqual(0);
+			expect(s.x).toBeLessThan(800);
+			expect(s.y).toBeGreaterThanOrEqual(0);
+			expect(s.y).toBeLessThan(600);
+		}
+
+		for (const [os, notch] of [
+			["windows", 100],
+			["linux", 120],
+			["macos", 40],
+		] as const) {
+			const ticks = generateScrollSteps(0, 600, seededRng(21), 1, os);
+			expect(ticks.length).toBeGreaterThanOrEqual(3);
+			for (const tick of ticks) {
+				expect(tick.dx).toBe(0);
+				expect(Number.isInteger(tick.dy)).toBe(true);
+				expect(tick.dy % notch).toBe(0);
+				expect(tick.dy).toBeGreaterThan(0);
+			}
+			expect(ticks.reduce((a, t) => a + t.dy, 0)).toBe(600);
+		}
 	});
 });

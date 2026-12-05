@@ -12,8 +12,8 @@ reason the file gives. A category the driver emits that the policy names in
 neither list fails the run, so a new category cannot arrive ungated by default.
 
 Run:
-    python3 -m ci.run_build_tester --binary path/to/camouwolf
-    python3 -m ci.run_build_tester --binary path/to/camouwolf --profiles 1 --os linux
+    python3 -m ci.run_build_tester --binary path/to/crimson
+    python3 -m ci.run_build_tester --binary path/to/crimson --profiles 1 --os linux
 """
 
 from __future__ import annotations

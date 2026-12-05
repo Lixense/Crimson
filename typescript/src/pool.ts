@@ -1,6 +1,6 @@
 /**
  * Session-multiplexing pool around `NewContext()` (0034).
- * TypeScript twin of `python/src/camouwolf/pool.py`.
+ * TypeScript twin of `python/src/crimson/pool.py`.
  *
  * Multiplexes isolated browser contexts across a single Chromium process so
  * concurrent tasks each receive a distinct C++-enforced device identity

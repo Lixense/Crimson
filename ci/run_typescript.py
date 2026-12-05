@@ -73,7 +73,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     env = dict(os.environ)
     # `pnpm golden` and the golden tests record from this interpreter.
-    env["CAMOUWOLF_PYTHON"] = str(args.python.absolute())
+    env["CRIMSON_PYTHON"] = str(args.python.absolute())
 
     # Every test input must be something a checkout gets. A git-ignored file
     # under src/, tests/ or scripts/ exists on the machine that made it and

@@ -1,7 +1,7 @@
 # browser/branding
 
 **Generated. Do not hand-edit.** Every file here is rendered from
-`browser/assets/CamouwolfLogo.svg` by:
+`browser/assets/CrimsonLogo.svg` by:
 
 ```bash
 python3 browser/scripts/generate-branding.py
@@ -24,7 +24,7 @@ memory, because the resolution rules are not what they look like:
 | `default_200_percent/chromium/…` | the same, at 2x | HiDPI |
 | `chromium/linux/product_logo_{64,128,256}.png` | `IDR_PRODUCT_LOGO_{64,128,256}` | `_NET_WM_ICON`, about pages, shortcut art |
 | `chromium/product_logo.svg` | `IDR_PRODUCT_LOGO_SVG` | `chrome://` UI that wants a vector |
-| `chromium/product_logo_animation.svg` | `IDR_PRODUCT_LOGO_ANIMATION_SVG` | replaced by a still mark — the original is the Chromium ball's spin, which has no Camouwolf equivalent |
+| `chromium/product_logo_animation.svg` | `IDR_PRODUCT_LOGO_ANIMATION_SVG` | replaced by a still mark — the original is the Chromium ball's spin, which has no Crimson equivalent |
 
 Two traps worth writing down:
 

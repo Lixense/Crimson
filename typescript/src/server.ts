@@ -1,7 +1,7 @@
 /**
  * Playwright server mode.
  *
- * TypeScript twin of python/src/camouwolf/server.py. Python has to shell out to
+ * TypeScript twin of python/src/crimson/server.py. Python has to shell out to
  * the Node runtime bundled with its Playwright driver (and hand it a base64
  * config frame over stdin, via launchServer.js) because there is no Python
  * binding for BrowserServer. Here we already are that runtime, so this calls
@@ -50,7 +50,7 @@ export function toCamelCaseDict(
 }
 
 /**
- * Launch a Playwright server. Takes the same options as `Camouwolf()`.
+ * Launch a Playwright server. Takes the same options as `Crimson()`.
  *
  * Note: persistent contexts are not servable. Playwright's `launchServer`
  * routes through `BrowserType.launch()`, and its `PlaywrightServer` only
@@ -67,7 +67,7 @@ export async function launchServer({
 			throw new ValueError(
 				`launch_server() does not support '${unsupported}': Playwright cannot ` +
 					"serve a persistent context over a websocket endpoint. Use " +
-					"Camouwolf(persistent_context=True, ...) in-process instead.",
+					"Crimson(persistent_context=True, ...) in-process instead.",
 			);
 		}
 		delete options[unsupported];

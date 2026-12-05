@@ -21,7 +21,7 @@ import yaml
 from ci import _pytest as pytest_helpers
 from ci import release, results, run_build, run_build_tester, run_install, run_playwright, summarize, targets, versions
 from ci._util import BINARY_ENV, REPO_ROOT, binary_from, read_upstream_sh
-from ci.pw_camouwolf_plugin import load_skiplist, merge_launch, parse_shard, shard_of, skip_reason
+from ci.pw_crimson_plugin import load_skiplist, merge_launch, parse_shard, shard_of, skip_reason
 from ci.run_prepare import is_transient
 from ci.run_skiplist_audit import targets as audit_targets
 
@@ -52,18 +52,18 @@ def test_binary_from_env_and_argument(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 def test_merge_launch_layers_the_test_over_the_launcher() -> None:
-    options = {"executable_path": "/b/camouwolf", "args": ["--a"], "ignore_default_args": ["--enable-automation"],
-               "env": {"CAMOU_CONFIG_1": "x", "TZ": "UTC"}, "headless": True}
+    options = {"executable_path": "/b/crimson", "args": ["--a"], "ignore_default_args": ["--enable-automation"],
+               "env": {"CRIMSON_CONFIG_1": "x", "TZ": "UTC"}, "headless": True}
     merged = merge_launch({"args": ["--t"], "env": {"TZ": "Asia/Tokyo"}, "ignoreDefaultArgs": ["--mute-audio"]}, options)
-    assert merged["executablePath"] == "/b/camouwolf"
+    assert merged["executablePath"] == "/b/crimson"
     assert merged["args"] == ["--a", "--t"]
     assert merged["ignoreDefaultArgs"] == ["--enable-automation", "--mute-audio"]
-    assert merged["env"] == {"CAMOU_CONFIG_1": "x", "TZ": "Asia/Tokyo"}
+    assert merged["env"] == {"CRIMSON_CONFIG_1": "x", "TZ": "Asia/Tokyo"}
     assert merged["headless"] is True
 
 
 def test_merge_launch_keeps_a_tests_own_executable_and_headless() -> None:
-    options = {"executable_path": "/b/camouwolf", "headless": True}
+    options = {"executable_path": "/b/crimson", "headless": True}
     merged = merge_launch({"executablePath": "/other", "headless": False, "ignoreDefaultArgs": True}, options)
     assert merged["executablePath"] == "/other"
     assert merged["headless"] is False
@@ -75,7 +75,7 @@ def test_a_test_draws_the_same_identity_on_every_run(monkeypatch) -> None:
     # drawn devicePixelRatio (wheel deltas, screenshots) passed or failed by luck.
     import random
 
-    from ci import pw_camouwolf_plugin as plugin
+    from ci import pw_crimson_plugin as plugin
 
     def run(test: str, launches: int) -> list:
         monkeypatch.setattr(plugin, "_LAUNCHES", {})
@@ -98,9 +98,9 @@ def test_remote_servers_launch_the_build_through_the_launcher(monkeypatch, tmp_p
     # stock Chromium that was not installed and printed no endpoint.
     import types
 
-    from ci import browser, pw_camouwolf_plugin
+    from ci import browser, pw_crimson_plugin
 
-    options = {"executable_path": "/b/camouwolf", "args": ["--a"], "env": {"CAMOU_CONFIG_1": "x"}, "headless": True}
+    options = {"executable_path": "/b/crimson", "args": ["--a"], "env": {"CRIMSON_CONFIG_1": "x"}, "headless": True}
     monkeypatch.setattr(browser, "launcher_options", lambda *a, **k: options)
     seen = []
 
@@ -109,14 +109,14 @@ def test_remote_servers_launch_the_build_through_the_launcher(monkeypatch, tmp_p
             seen.append((browser_name, launch_server_options))
 
     conftest = types.SimpleNamespace(RemoteServer=RemoteServer)
-    assert pw_camouwolf_plugin.install_remote_server(Path("/b/camouwolf"), "linux", [conftest])
+    assert pw_crimson_plugin.install_remote_server(Path("/b/crimson"), "linux", [conftest])
     RemoteServer("chromium", {"headless": True, "args": ["--t"]}, tmp_path / "s.json")
     RemoteServer("firefox", {"headless": True}, tmp_path / "f.json")
-    assert seen[0][1]["executablePath"] == "/b/camouwolf"
+    assert seen[0][1]["executablePath"] == "/b/crimson"
     assert seen[0][1]["args"] == ["--a", "--t"]
-    assert seen[0][1]["env"] == {"CAMOU_CONFIG_1": "x"}
+    assert seen[0][1]["env"] == {"CRIMSON_CONFIG_1": "x"}
     assert seen[1][1] == {"headless": True}
-    assert not pw_camouwolf_plugin.install_remote_server(Path("/b/camouwolf"), "linux", [types.SimpleNamespace()])
+    assert not pw_crimson_plugin.install_remote_server(Path("/b/crimson"), "linux", [types.SimpleNamespace()])
 
 
 def test_shards_partition_the_suite() -> None:
@@ -263,7 +263,7 @@ def test_every_upstream_path_is_run_or_excluded(tmp_path: Path) -> None:
 
 def test_playwright_runs_through_the_plugin_as_full_chromium() -> None:
     args = run_playwright.BASE_ARGS
-    assert args[args.index("-p") + 1] == "ci.pw_camouwolf_plugin"
+    assert args[args.index("-p") + 1] == "ci.pw_crimson_plugin"
     assert args[args.index("--browser") + 1] == "chromium"
     assert args[args.index("--browser-channel") + 1] == "chromium"
     assert "--timeout" in args, "one hung test must not hold its group"
@@ -274,14 +274,14 @@ def test_playwright_runs_through_the_plugin_as_full_chromium() -> None:
 
 def test_build_tester_imports_the_launcher_from_the_tree() -> None:
     # CI's suite Python does not have the launcher installed, so a plain
-    # `import camouwolf` in the driver fails there and nowhere else.
+    # `import crimson` in the driver fails there and nowhere else.
     import ast  # noqa: PLC0415
 
     tree = ast.parse((REPO_ROOT / "tests" / "build-tester" / "run_tests.py").read_text())
     named = [node.lineno for node in ast.walk(tree)
-             if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "camouwolf"
-             or isinstance(node, ast.Import) and any(a.name.split(".")[0] == "camouwolf" for a in node.names)]
-    assert not named, f"run_tests.py imports camouwolf directly at lines {named}; use ci.browser.import_launcher()"
+             if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "crimson"
+             or isinstance(node, ast.Import) and any(a.name.split(".")[0] == "crimson" for a in node.names)]
+    assert not named, f"run_tests.py imports crimson directly at lines {named}; use ci.browser.import_launcher()"
 
 
 def test_build_tester_policy_names_every_category_once() -> None:
@@ -337,7 +337,7 @@ def test_every_target_the_launchers_fetch_is_built_as_camoufox_releases() -> Non
     import ast
 
     # Read from the source: ci's tests run without the launcher installed.
-    pkgman = ast.parse((REPO_ROOT / "python" / "src" / "camouwolf" / "pkgman.py").read_text())
+    pkgman = ast.parse((REPO_ROOT / "python" / "src" / "crimson" / "pkgman.py").read_text())
     node = next(n for n in ast.walk(pkgman) if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "OS_ARCH_MATRIX")
     OS_ARCH_MATRIX = ast.literal_eval(node.value)
     # camoufox releases every launcher arch but Linux i686, which Chromium dropped.
@@ -369,12 +369,12 @@ def test_release_builds_every_enabled_target_but_the_tested_one() -> None:
 
 
 def test_archive_name_matches_the_packaging_script() -> None:
-    script = (REPO_ROOT / "scripts" / "release-camouwolf.sh").read_text()
+    script = (REPO_ROOT / "scripts" / "release-crimson.sh").read_text()
     assert 'ARCHIVE="${PREFIX}-${OS_SHORT}.${ARCH}.zip"' in script
     for os_name, short in targets.OS_SHORT.items():
         assert f"{os_name}) " in script and f"OS_SHORT={short};" in script
     up = read_upstream_sh()
-    assert targets.archive_name(targets.TARGETS["linux-x86_64"]) == f"camouwolf-{up['version']}-{up['release']}-lin.x86_64.zip"
+    assert targets.archive_name(targets.TARGETS["linux-x86_64"]) == f"crimson-{up['version']}-{up['release']}-lin.x86_64.zip"
     assert targets.archive_name(targets.TARGETS["macos-arm64"]).endswith("-mac.arm64.zip")
 
 
@@ -398,14 +398,14 @@ def test_unpack_refuses_an_escaping_entry_and_a_flat_archive(tmp_path: Path) -> 
         run_install.unpack(bad, tmp_path / "out1")
     flat = tmp_path / "flat.zip"
     with zipfile.ZipFile(flat, "w") as archive:
-        archive.writestr("camouwolf", "x")
+        archive.writestr("crimson", "x")
         archive.writestr("other", "x")
     with pytest.raises(ValueError):
         run_install.unpack(flat, tmp_path / "out2")
     good = tmp_path / "good.zip"
     with zipfile.ZipFile(good, "w") as archive:
-        archive.writestr("camouwolf-1/camouwolf", "x")
-    assert run_install.unpack(good, tmp_path / "out3") == tmp_path / "out3" / "camouwolf-1" / "camouwolf"
+        archive.writestr("crimson-1/crimson", "x")
+    assert run_install.unpack(good, tmp_path / "out3") == tmp_path / "out3" / "crimson-1" / "crimson"
 
 
 def test_only_network_failures_are_retried() -> None:
@@ -437,8 +437,8 @@ def test_stable_refuses_a_published_version() -> None:
 def test_stamp_writes_both_packages(tmp_path: Path) -> None:
     (tmp_path / "python").mkdir()
     (tmp_path / "typescript").mkdir()
-    (tmp_path / "python" / "pyproject.toml").write_text('[tool.poetry]\nname = "camouwolf"\nversion = "0.1.0"\n')
-    (tmp_path / "typescript" / "package.json").write_text('{\n  "name": "camouwolf",\n  "version": "0.1.0"\n}\n')
+    (tmp_path / "python" / "pyproject.toml").write_text('[tool.poetry]\nname = "crimson"\nversion = "0.1.0"\n')
+    (tmp_path / "typescript" / "package.json").write_text('{\n  "name": "crimson",\n  "version": "0.1.0"\n}\n')
     (tmp_path / "typescript" / "src").mkdir()
     (tmp_path / "typescript" / "src" / "__version__.ts").write_text('export const LIBRARY_VERSION = "0.1.0";\n')
     release.stamp("0.1.0.dev3", "0.1.0-dev.3", tmp_path)
@@ -635,8 +635,8 @@ def test_fetch_sources_retries_a_throttled_file_and_reads_only_404_as_missing(tm
         def fetch(*paths: str) -> subprocess.CompletedProcess:
             files = tmp_path / "files.txt"
             files.write_text("\n".join(paths) + "\n")
-            env = {"PATH": "/usr/bin:/bin", "CAMOUWOLF_FILELIST": str(files),
-                   "CAMOUWOLF_SOURCE_BASE": f"http://127.0.0.1:{server.server_port}"}
+            env = {"PATH": "/usr/bin:/bin", "CRIMSON_FILELIST": str(files),
+                   "CRIMSON_SOURCE_BASE": f"http://127.0.0.1:{server.server_port}"}
             return subprocess.run(["bash", str(REPO_ROOT / "browser" / "scripts" / "fetch-sources.sh"), str(tmp_path / "m")],
                                   env=env, capture_output=True, text=True, timeout=120)
 

@@ -1,5 +1,5 @@
 {
-  "name": "camouwolf",
+  "name": "crimson",
   "version": "0.2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,17 +12,17 @@
     "typecheck": "tsc --noEmit",
     "prepare": "pnpm build",
     "check:pack": "node scripts/check-pack.mjs",
-    "golden": "${CAMOUWOLF_PYTHON:-$HOME/.cache/camouwolf-venv/bin/python} scripts/golden/launch_golden.py"
+    "golden": "${CRIMSON_PYTHON:-$HOME/.cache/crimson-venv/bin/python} scripts/golden/launch_golden.py"
   },
   "bin": {
-    "camouwolf": "dist/__main__.js"
+    "crimson": "dist/__main__.js"
   },
   "files": [
     "dist"
   ],
   "type": "module",
   "keywords": [
-    "camouwolf",
+    "crimson",
     "chromium",
     "playwright",
     "fingerprint",
@@ -32,17 +32,17 @@
   "author": "JWriter20",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/CamouBrowser/camouwolf.git",
+    "url": "git+https://github.com/Lixense/Crimson.git",
     "directory": "typescript"
   },
   "bugs": {
-    "url": "https://github.com/CamouBrowser/camouwolf/issues"
+    "url": "https://github.com/Lixense/Crimson/issues"
   },
   "engines": {
     "node": ">= 22.15"
   },
   "license": "MIT",
-  "description": "Camouwolf: TypeScript launcher for the Camouwolf anti-detect Chromium browser. A port of the Python launcher.",
+  "description": "Crimson: TypeScript launcher for the Crimson anti-detect Chromium browser. A port of the Python launcher.",
   "//playwright-core": "Range mirrors python/pyproject.toml's `playwright = \"<1.63\"`: src/switches.ts restates the --disable-features list of Playwright's Chromium launch, so the ceiling is bumped deliberately, checking chromiumSwitches against PLAYWRIGHT_DISABLED_FEATURES. The dev pin (1.62.0) is the version the Python venv resolves, so the goldens compare like with like.",
   "//@jwriter20/myuri": "Pinned to the release python/pyproject.toml pins, so a humanize seed plans the same input in both launchers.",
   "packageManager": "pnpm@10.33.4",

@@ -26,6 +26,8 @@ import {
 	drivenChannels,
 	type MyuriOptions,
 	myuri,
+	neuromotor,
+	neuromotorAll,
 	normalize,
 	raw,
 } from "../src/humanize.js";
@@ -776,5 +778,97 @@ describe("the setting", () => {
 		await expect(
 			launchServer({ humanize: { mouse: myuri() } }),
 		).rejects.toThrow("launch_server() cannot run humanize engines");
+	});
+});
+
+describe("humanization fixes", () => {
+	it("neuromotor dblclick sends clickCount 1 then 2", async () => {
+		const { browser, page } = await attachedPage(neuromotorAll({ seed: 7 }));
+		await page.locator("#near").dblclick();
+		const downs = browser.events.filter((e) => e[0] === "mouse.down");
+		const ups = browser.events.filter((e) => e[0] === "mouse.up");
+		expect(downs).toEqual([
+			["mouse.down", "left", 1],
+			["mouse.down", "left", 2],
+		]);
+		expect(ups).toEqual([
+			["mouse.up", "left", 1],
+			["mouse.up", "left", 2],
+		]);
+	});
+
+	it("neuromotor syncs start cursor after a raw humanConfig: false move", async () => {
+		const { browser, page } = await attachedPage({
+			mouse: neuromotor(),
+			keyboard: raw(),
+			scroll: raw(),
+		});
+		await page.mouse.move(700, 500, { humanConfig: false });
+		const beforeCount = browser.events.length;
+		await page.mouse.move(720, 510);
+		const newMoves = browser.events
+			.slice(beforeCount)
+			.filter((e) => e[0] === "mouse.move") as [string, number, number][];
+		expect(newMoves.length).toBeGreaterThan(0);
+		expect(Math.hypot(newMoves[0][1] - 700, newMoves[0][2] - 500)).toBeLessThan(
+			35,
+		);
+		expect(newMoves.at(-1)).toEqual(["mouse.move", 720, 510]);
+	});
+
+	it("per-call humanConfig preserves cursor across override and applies wpm on overridden keyboard", async () => {
+		const { browser, page } = await attachedPage({
+			mouse: myuri(),
+			keyboard: raw(),
+			scroll: raw(),
+		});
+		await page.mouse.move(400, 300, { humanConfig: false });
+		const beforeMove = browser.events.length;
+		await page.mouse.move(420, 310, { humanConfig: { seed: 99 } });
+		const firstMove = browser.events
+			.slice(beforeMove)
+			.find((e) => e[0] === "mouse.move") as [string, number, number];
+		expect(Math.hypot(firstMove[1] - 400, firstMove[2] - 300)).toBeLessThan(35);
+
+		// Base actions cursor must be updated to (420, 310), not stale (400, 300).
+		const afterOverride = browser.events.length;
+		await page.mouse.move(430, 315);
+		const nextMove = browser.events
+			.slice(afterOverride)
+			.find((e) => e[0] === "mouse.move") as [string, number, number];
+		expect(Math.hypot(nextMove[1] - 420, nextMove[2] - 310)).toBeLessThan(20);
+
+		// Overriding keyboard from raw() to myuri() with wpm should apply wpm without error.
+		const beforeType = browser.events.length;
+		await page.keyboard.type("ab", {
+			humanConfig: { keyboard: myuri(), wpm: 200, seed: 5 },
+		});
+		const keyEvents = browser.events
+			.slice(beforeType)
+			.filter((e) => e[0] === "keyboard.down");
+		expect(keyEvents.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("locator.type and pressSequentially click to focus instead of raw DOM focus", async () => {
+		const { browser, page } = await attachedPage({
+			mouse: myuri(),
+			keyboard: myuri({ wpm: 200 }),
+			scroll: raw(),
+		});
+		await page.locator("#name").type("hi");
+		const kinds = names(browser);
+		expect(kinds).toContain("mouse.move");
+		expect(kinds).toContain("mouse.down");
+		expect(kinds).not.toContain("locator.focus");
+		expect(kinds.indexOf("mouse.up")).toBeLessThan(
+			kinds.indexOf("keyboard.down"),
+		);
+
+		page.focused = null;
+		const beforeSeq = browser.events.length;
+		await page.locator("#name").pressSequentially("ok");
+		const seqKinds = browser.events.slice(beforeSeq).map((e) => e[0]);
+		expect(seqKinds).toContain("mouse.down");
+		expect(seqKinds).not.toContain("locator.focus");
 	});
 });

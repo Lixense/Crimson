@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.h b/thir
    AtomicString FamilyNameFromSettings(const FontDescription&,
                                        const FontFamily& generic_family_name);
 +
-+  // CAMOUWOLF: whether the identity claims this family is installed.
++  // CRIMSON: whether the identity claims this family is installed.
 +  //
 +  // The installed-font SET is the highest-entropy fingerprint a page can read
 +  // without a permission prompt, and it is read two ways: by MEASURING text in
@@ -23,7 +23,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.h b/thir
 +  //
 +  // Returns true (allow) when the launch carried no font list, so an
 +  // unconfigured build behaves exactly like upstream Chromium.
-+  static bool CamouwolfFamilyInstalled(const FontFamily& family);
++  static bool CrimsonFamilyInstalled(const FontFamily& family);
 +
    Member<FontFaceCache> font_face_cache_;
    GenericFontFamilySettings generic_font_family_settings_;
@@ -35,14 +35,14 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
  
  #include "third_party/blink/renderer/core/css/css_font_selector_base.h"
  
-+#include <algorithm>  // CAMOUWOLF
-+#include <cctype>     // CAMOUWOLF
-+#include <string>     // CAMOUWOLF
-+#include <vector>     // CAMOUWOLF
++#include <algorithm>  // CRIMSON
++#include <cctype>     // CRIMSON
++#include <string>     // CRIMSON
++#include <vector>     // CRIMSON
 +
-+#include "base/containers/flat_set.h"  // CAMOUWOLF
-+#include "base/camouwolf_config.h"         // CAMOUWOLF
-+#include "base/no_destructor.h"        // CAMOUWOLF
++#include "base/containers/flat_set.h"  // CRIMSON
++#include "base/crimson_config.h"         // CRIMSON
++#include "base/no_destructor.h"        // CRIMSON
  #include "build/build_config.h"
  #include "third_party/blink/renderer/core/css/css_segmented_font_face.h"
  #include "third_party/blink/renderer/core/frame/web_feature.h"
@@ -53,26 +53,26 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
 +
 +namespace {
 +
-+// CAMOUWOLF: the identity's installed-font set, parsed once per process.
++// CRIMSON: the identity's installed-font set, parsed once per process.
 +//
 +// Hoisted into a NoDestructor because this is consulted on every font lookup —
 +// once per family per FontDescription — and re-walking the config there would
 +// show up in layout. Null when the launch carried no "fonts" key, which is the
 +// signal to leave upstream behavior alone.
 +//
-+// Names are compared ASCII-lowercased, matching CamouwolfConfig::GetStringListLower
++// Names are compared ASCII-lowercased, matching CrimsonConfig::GetStringListLower
 +// byte for byte, because CSS family matching is case-insensitive: a page asking
 +// for "segoe ui" must get the same answer as one asking for "Segoe UI".
-+const base::flat_set<std::string>* CamouwolfInstalledFonts() {
++const base::flat_set<std::string>* CrimsonInstalledFonts() {
 +  static const base::NoDestructor<base::flat_set<std::string>> kInstalled([] {
 +    const std::vector<std::string> fonts =
-+        base::CamouwolfConfig::Get().GetStringListLower("fonts");
++        base::CrimsonConfig::Get().GetStringListLower("fonts");
 +    return base::flat_set<std::string>(fonts.begin(), fonts.end());
 +  }());
 +  return kInstalled->empty() ? nullptr : kInstalled.get();
 +}
 +
-+std::string CamouwolfAsciiLower(const AtomicString& name) {
++std::string CrimsonAsciiLower(const AtomicString& name) {
 +  std::string utf8 = name.Utf8();
 +  std::transform(utf8.begin(), utf8.end(), utf8.begin(), [](unsigned char c) {
 +    return static_cast<char>(std::tolower(c));
@@ -83,7 +83,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
 +}  // namespace
 +
 +// static
-+bool CSSFontSelectorBase::CamouwolfFamilyInstalled(const FontFamily& family) {
++bool CSSFontSelectorBase::CrimsonFamilyInstalled(const FontFamily& family) {
 +  // A CSS generic keyword (serif, sans-serif, monospace, cursive, fantasy,
 +  // system-ui, math) is not an installed face — it is a request for whatever
 +  // the platform maps that keyword to. Blocking one would leave a document with
@@ -92,7 +92,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
 +  if (family.FamilyIsGeneric()) {
 +    return true;
 +  }
-+  const base::flat_set<std::string>* installed = CamouwolfInstalledFonts();
++  const base::flat_set<std::string>* installed = CrimsonInstalledFonts();
 +  if (!installed) {
 +    return true;
 +  }
@@ -100,7 +100,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
 +  if (name.empty()) {
 +    return true;
 +  }
-+  return installed->contains(CamouwolfAsciiLower(name));
++  return installed->contains(CrimsonAsciiLower(name));
 +}
  
  AtomicString CSSFontSelectorBase::FamilyNameFromSettings(
@@ -109,11 +109,11 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thi
  bool CSSFontSelectorBase::IsPlatformFamilyMatchAvailable(
      const FontDescription& font_description,
      const FontFamily& passed_family) {
-+  // CAMOUWOLF: the direct presence oracle — document.fonts.check() and
++  // CRIMSON: the direct presence oracle — document.fonts.check() and
 +  // @font-face src:local() both land here. Answering it from the platform
 +  // while the measurement path is filtered would let a page find a font it
 +  // cannot render, which is a sharper signal than either answer alone.
-+  if (!CamouwolfFamilyInstalled(passed_family)) {
++  if (!CrimsonFamilyInstalled(passed_family)) {
 +    return false;
 +  }
    AtomicString family = FamilyNameFromSettings(font_description, passed_family);
@@ -126,7 +126,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector.cc b/third_pa
      }
    }
  
-+  // CAMOUWOLF: a locally-installed family the identity does not claim must not
++  // CRIMSON: a locally-installed family the identity does not claim must not
 +  // resolve — this is the MEASUREMENT half of the font fingerprint, the one a
 +  // page reads by rendering a string in a named family and comparing the
 +  // advance against a fallback. It has to agree with
@@ -135,7 +135,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector.cc b/third_pa
 +  //
 +  // Placed AFTER the @font-face lookup, so a web font the page downloaded is
 +  // untouched: that is a font the page shipped, not evidence about this host.
-+  if (!CamouwolfFamilyInstalled(font_family)) {
++  if (!CrimsonFamilyInstalled(font_family)) {
 +    return nullptr;
 +  }
 +
@@ -149,7 +149,7 @@ diff --git a/third_party/blink/renderer/core/css/offscreen_font_selector.cc b/th
      return face->GetFontData(font_description);
    }
  
-+  // CAMOUWOLF: a locally-installed family the identity does not claim must not
++  // CRIMSON: a locally-installed family the identity does not claim must not
 +  // resolve — this is the MEASUREMENT half of the font fingerprint, the one a
 +  // page reads by rendering a string in a named family and comparing the
 +  // advance against a fallback. It has to agree with
@@ -158,7 +158,7 @@ diff --git a/third_party/blink/renderer/core/css/offscreen_font_selector.cc b/th
 +  //
 +  // Placed AFTER the @font-face lookup, so a web font the page downloaded is
 +  // untouched: that is a font the page shipped, not evidence about this host.
-+  if (!CamouwolfFamilyInstalled(font_family)) {
++  if (!CrimsonFamilyInstalled(font_family)) {
 +    return nullptr;
 +  }
 +

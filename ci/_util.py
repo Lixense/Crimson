@@ -38,12 +38,12 @@ EVIDENCE_DIR = RESULTS_DIR
 # The binary under test. Every browser stage takes `--binary` and falls back to
 # this; none of them has a default path, so a stage never tests a browser nobody
 # chose.
-BINARY_ENV = "CAMOUWOLF_BINARY"
+BINARY_ENV = "CRIMSON_BINARY"
 
 
 # Salt for the HMACs that stand in for sundial's private vector names. A repo
 # constant on purpose: inverting it still needs the private vector list.
-DEFAULT_ID_SALT = "camouwolf-ci/v1"
+DEFAULT_ID_SALT = "crimson-ci/v1"
 
 
 # --------------------------------------------------------------------------
@@ -222,7 +222,7 @@ def http_json(url: str, *, timeout: int = 30, headers: Optional[Dict[str, str]] 
     """GET a URL and parse JSON. Stdlib only so this works pre-pip."""
     import urllib.request
 
-    req = urllib.request.Request(url, headers={"User-Agent": "camouwolf-ci", **(headers or {})})
+    req = urllib.request.Request(url, headers={"User-Agent": "crimson-ci", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return json.loads(resp.read().decode("utf-8"))
 
@@ -269,13 +269,13 @@ STOCK_UA = re.compile(
 
 
 def binary_from(arg: Optional[Path]) -> Path:
-    """The browser under test: `--binary`, else $CAMOUWOLF_BINARY. Never a default."""
+    """The browser under test: `--binary`, else $CRIMSON_BINARY. Never a default."""
     raw = str(arg) if arg else os.environ.get(BINARY_ENV, "").strip()
     if not raw:
         raise FileNotFoundError(
             f"no browser to test: pass --binary or set {BINARY_ENV}. A build tree's is "
-            "<CAMOUWOLF_BUILD_DIR>/chromium/src/out/Camouwolf/chrome; a package's is "
-            "camouwolf-<version>-<release>/camouwolf."
+            "<CRIMSON_BUILD_DIR>/chromium/src/out/Crimson/chrome; a package's is "
+            "crimson-<version>-<release>/crimson."
         )
     path = Path(raw).expanduser()
     if not path.is_file():

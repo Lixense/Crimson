@@ -1,0 +1,16 @@
+diff --git a/v8/src/inspector/v8-runtime-agent-impl.cc b/v8/src/inspector/v8-runtime-agent-impl.cc
+--- a/v8/src/inspector/v8-runtime-agent-impl.cc
++++ b/v8/src/inspector/v8-runtime-agent-impl.cc
+@@ -1142,8 +1142,10 @@
+       m_session->contextGroupId());
+   m_enabled = true;
+   m_state->setBoolean(V8RuntimeAgentImplState::runtimeEnabled, true);
+-  m_inspector->debugger()->setMaxCallStackSizeToCapture(
+-      this, V8StackTraceImpl::kDefaultMaxCallStackSizeToCapture);
++  // CRIMSON: keep uncaught-exception stack capture off on Runtime.enable so
++  // new Error() and caught throws stay O(Error.stackTraceLimit) instead of
++  // walking 200 frames and leaking CDP attachment via timing.
++  m_inspector->debugger()->setMaxCallStackSizeToCapture(this, 0);
+   m_session->reportAllContexts(this);
+   V8ConsoleMessageStorage* storage =
+       m_inspector->ensureConsoleMessageStorage(m_session->contextGroupId());

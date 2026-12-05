@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 import random
 
-from camouwolf.humanize import neuromotor, neuromotor_all, neuromotor_keyboard, normalize
-from camouwolf.neuromotor import (
+from crimson.humanize import neuromotor, neuromotor_all, neuromotor_keyboard, normalize
+from crimson.neuromotor import (
     fitts_duration_ms,
     generate_idle_drift,
     generate_scroll_steps,
@@ -217,4 +217,26 @@ def test_neuromotor_keyboard_handles_unicode_and_newlines():
     assert ('text', 'é') in [(s[0], s[1]) for s in recorded]
     assert ('key', 'Enter', 'down') in [(s[0], s[1], s[2]) for s in recorded]
     assert ('key', 'Tab', 'down') in [(s[0], s[1], s[2]) for s in recorded]
+    keys = [(s[0], s[1], s[2]) for s in recorded if s[0] == 'key']
+    assert keys.index(('key', 'Shift', 'down')) < keys.index(('key', 'A', 'down'))
+    assert keys.index(('key', 'A', 'down')) < keys.index(('key', 'A', 'up'))
+    assert keys.index(('key', 'A', 'up')) < keys.index(('key', 'Shift', 'up'))
+
+
+def test_trajectory_viewport_clamping_and_os_notch_scroll():
+    for start, end, seed in [((5.0, 5.0), (2.0, 2.0), 9), ((10.0, 10.0), (799.0, 2.0), 13)]:
+        steps = generate_trajectory(
+            start, end, rng=random.Random(seed), overshoot_prob=1.0, viewport=(800.0, 600.0)
+        )
+        for s in steps:
+            assert 0.0 <= s.x < 800.0
+            assert 0.0 <= s.y < 600.0
+
+    for os_name, notch in [('windows', 100), ('linux', 120), ('macos', 40)]:
+        ticks = generate_scroll_steps(0.0, 600.0, rng=random.Random(21), os=os_name)
+        assert len(ticks) >= 3
+        for tick in ticks:
+            assert tick.dx == 0.0
+            assert tick.dy > 0 and tick.dy % notch == 0
+        assert sum(t.dy for t in ticks) == 600.0
 

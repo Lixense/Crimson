@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
  
  #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
 +
  #include <tuple>
  
@@ -14,7 +14,7 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
  void SpeechSynthesis::OnSetVoiceList(
      Vector<mojom::blink::SpeechSynthesisVoicePtr> mojom_voices) {
    voice_list_.clear();
-+  // CAMOUWOLF: replace the host's TTS voices with the identity's.
++  // CRIMSON: replace the host's TTS voices with the identity's.
 +  //
 +  // speechSynthesis.getVoices() is one of the sharpest OS tells there is,
 +  // because the voice set is installed BY the OS and is not something a browser
@@ -26,7 +26,7 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
 +  //
 +  // The list comes whole from the identity's recorded device. A present key
 +  // replaces the host's list even when empty, so no launch falls through to it.
-+  const base::CamouwolfConfig& config = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& config = base::CrimsonConfig::Get();
 +  if (config.Has("voices")) {
 +    for (const std::string& packed : config.GetStringList("voices")) {
 +      // "name|lang|uri|local|default"

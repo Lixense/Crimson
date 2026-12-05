@@ -16,7 +16,7 @@ export function assertNodeFloor(
 ): void {
 	if (typeof z.zstdDecompressSync !== "function") {
 		throw new Error(
-			`camouwolf needs Node.js >= ${NODE_FLOOR} (node:zlib zstd, which the ` +
+			`crimson needs Node.js >= ${NODE_FLOOR} (node:zlib zstd, which the ` +
 				`fpgen model archive needs); this is Node.js ${version}.`,
 		);
 	}

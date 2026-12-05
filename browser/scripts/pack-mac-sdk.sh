@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the part of Xcode a Linux host needs to cross-compile Chromium for
 # macOS: Contents/version.plist and the MacOSX SDK, in Xcode.app's layout
-# (build.sh's CAMOUWOLF_MAC_SDK_DIR). Runs on a Mac. It picks the installed
+# (build.sh's CRIMSON_MAC_SDK_DIR). Runs on a Mac. It picks the installed
 # Xcode whose SDK is one the pinned Chromium asks for (build/config/mac/mac_sdk.gni).
 # The SDK is Apple's licensed software: never publish it.
 #

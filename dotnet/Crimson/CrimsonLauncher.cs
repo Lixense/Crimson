@@ -9,7 +9,7 @@ using System.Text.Json;
 namespace Crimson;
 
 /// <summary>
-/// Builds audited launch arguments and chunked <c>CAMOU_CONFIG_n</c> environment
+/// Builds audited launch arguments and chunked <c>CRIMSON_CONFIG_n</c> environment
 /// variables for the Crimson anti-detect Chromium binary.
 /// </summary>
 public static class CrimsonLauncher
@@ -131,7 +131,7 @@ public static class CrimsonLauncher
     };
 
     /// <summary>
-    /// Serializes a config dictionary into <c>CAMOU_CONFIG_1..N</c> environment variables.
+    /// Serializes a config dictionary into <c>CRIMSON_CONFIG_1..N</c> environment variables.
     /// Splits at 2047 characters on Windows and 32767 characters elsewhere.
     /// </summary>
     public static Dictionary<string, string> SerializeConfigEnv(
@@ -155,7 +155,7 @@ public static class CrimsonLauncher
         for (var offset = 0; offset < json.Length; offset += size)
         {
             var len = Math.Min(size, json.Length - offset);
-            result[$"CAMOU_CONFIG_{index++}"] = json.Substring(offset, len);
+            result[$"CRIMSON_CONFIG_{index++}"] = json.Substring(offset, len);
         }
 
         return result;
@@ -201,20 +201,19 @@ public static class CrimsonLauncher
     }
 
     /// <summary>
-    /// Resolves the browser binary path from <see cref="LaunchOptions.ExecutablePath"/>,
-    /// <c>CRIMSON_EXECUTABLE_PATH</c>, or <c>CAMOUWOLF_EXECUTABLE_PATH</c>.
+    /// Resolves the browser binary path from <see cref="LaunchOptions.ExecutablePath"/>
+    /// or <c>CRIMSON_EXECUTABLE_PATH</c>.
     /// </summary>
     public static string ResolveExecutablePath(LaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         var candidate = options.ExecutablePath
-            ?? Environment.GetEnvironmentVariable("CRIMSON_EXECUTABLE_PATH")
-            ?? Environment.GetEnvironmentVariable("CAMOUWOLF_EXECUTABLE_PATH");
+            ?? Environment.GetEnvironmentVariable("CRIMSON_EXECUTABLE_PATH");
 
         if (string.IsNullOrWhiteSpace(candidate))
         {
             throw new InvalidOperationException(
-                "No Crimson binary specified. Set LaunchOptions.ExecutablePath, CRIMSON_EXECUTABLE_PATH, or CAMOUWOLF_EXECUTABLE_PATH.");
+                "No Crimson binary specified. Set LaunchOptions.ExecutablePath or CRIMSON_EXECUTABLE_PATH.");
         }
 
         return Path.GetFullPath(candidate.Trim());
@@ -222,7 +221,7 @@ public static class CrimsonLauncher
 
     /// <summary>
     /// Builds Playwright / Selenium / process-ready launch options with full
-    /// <c>CAMOU_CONFIG_n</c> serialization, SOCKS5/HTTP proxy handling,
+    /// <c>CRIMSON_CONFIG_n</c> serialization, SOCKS5/HTTP proxy handling,
     /// <c>extension_paths</c>, switch auditing, and <c>CRIMSON_LICENSE_KEY</c> plumbing.
     /// </summary>
     public static BuiltLaunchOptions BuildLaunchOptions(LaunchOptions? options = null)

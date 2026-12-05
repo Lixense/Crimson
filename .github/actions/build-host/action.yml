@@ -51,20 +51,20 @@ runs:
         sudo apt-get update
         sudo apt-get install -y zstd fuse libfuse2t64 || sudo apt-get install -y zstd fuse libfuse2
         python3 -m pip install -q -r ci/requirements.txt
-        sudo mkdir -p /mnt/camouwolf && sudo chown "$USER" /mnt/camouwolf
+        sudo mkdir -p /mnt/crimson && sudo chown "$USER" /mnt/crimson
 
     - name: Create swap space
       shell: bash
       # The link step is OOM-killed on a standard runner without this, and
       # reports as a bare SIGTERM that looks nothing like out-of-memory. The
       # swap shares the disk with the build, so it takes only what the build
-      # (CAMOUWOLF_START_FREE_GB) leaves, up to 16G.
+      # (CRIMSON_START_FREE_GB) leaves, up to 16G.
       run: |
         avail=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
-        swap=$(( avail - ${CAMOUWOLF_START_FREE_GB:-45} - 1 ))
+        swap=$(( avail - ${CRIMSON_START_FREE_GB:-45} - 1 ))
         if [ "$swap" -gt 16 ]; then swap=16; fi
         if [ "$swap" -lt 4 ]; then
-          echo "::error::${avail}G free; the build needs ${CAMOUWOLF_START_FREE_GB:-45}G and the swap at least 4G"
+          echo "::error::${avail}G free; the build needs ${CRIMSON_START_FREE_GB:-45}G and the swap at least 4G"
           exit 1
         fi
         sudo fallocate -l "${swap}G" /mnt/swapfile

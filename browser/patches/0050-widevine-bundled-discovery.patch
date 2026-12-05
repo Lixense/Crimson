@@ -6,7 +6,7 @@ diff --git a/chrome/common/media/cdm_registration.cc b/chrome/common/media/cdm_r
          // BUILDFLAG(IS_CHROMEOS))
  
 -#if BUILDFLAG(BUNDLE_WIDEVINE_CDM) && \
-+// CAMOUWOLF: discover a WidevineCdm directory placed beside the binary even
++// CRIMSON: discover a WidevineCdm directory placed beside the binary even
 +// when is_chrome_branded=false (BUNDLE_WIDEVINE_CDM=false), returning nullptr
 +// cleanly when absent.
 +#if (BUILDFLAG(BUNDLE_WIDEVINE_CDM) || \

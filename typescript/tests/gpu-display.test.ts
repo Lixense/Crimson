@@ -1,11 +1,11 @@
 /**
  * headless="virtual-gpu" on a real GPU, through the TypeScript API.
  *
- * Opt-in, like e2e.test.ts: it needs the card CAMOUWOLF_GPU names, Xorg with
+ * Opt-in, like e2e.test.ts: it needs the card CRIMSON_GPU names, Xorg with
  * the card's driver and, without root, the machine set up for it
- * (`npx camouwolf gpu-setup <gpu> | sudo sh`). CI has no GPU runner.
+ * (`npx crimson gpu-setup <gpu> | sudo sh`). CI has no GPU runner.
  *
- *   CAMOUWOLF_GPU=01:00.0 CAMOUWOLF_EXECUTABLE=/path/to/camouwolf-bin pnpm test tests/gpu-display.test.ts
+ *   CRIMSON_GPU=01:00.0 CRIMSON_EXECUTABLE=/path/to/crimson-bin pnpm test tests/gpu-display.test.ts
  *
  * Twin of browser/tests/native/test_gpu_display.py. The GPU-free half is
  * gpudisplay.test.ts.
@@ -16,10 +16,10 @@ import { chromium } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gpuVendor, selectGpu } from "../src/gpudisplay.js";
 import { launchServer } from "../src/server.js";
-import { Camouwolf } from "../src/sync_api.js";
+import { Crimson } from "../src/sync_api.js";
 
-const ENABLED = Boolean(process.env.CAMOUWOLF_GPU?.trim());
-const EXECUTABLE = process.env.CAMOUWOLF_EXECUTABLE ?? "";
+const ENABLED = Boolean(process.env.CRIMSON_GPU?.trim());
+const EXECUTABLE = process.env.CRIMSON_EXECUTABLE ?? "";
 const ACTIVE_VT = "/sys/class/tty/tty0/active";
 
 const READ_GPU = () => {
@@ -55,7 +55,7 @@ async function waitUntilGone(pids: Set<number>): Promise<number[]> {
 
 describe.runIf(ENABLED)("headless='virtual-gpu' on a real GPU", () => {
 	if (ENABLED && !EXECUTABLE) {
-		throw new Error("CAMOUWOLF_EXECUTABLE must name the browser to test");
+		throw new Error("CRIMSON_EXECUTABLE must name the browser to test");
 	}
 	const vendor = () => gpuVendor(selectGpu()).toLowerCase();
 	let vt: string | null = null;
@@ -76,7 +76,7 @@ describe.runIf(ENABLED)("headless='virtual-gpu' on a real GPU", () => {
 
 	it("renders on the named card and leaves no server behind", async () => {
 		const before = xorgServers();
-		const browser = await Camouwolf({
+		const browser = await Crimson({
 			headless: "virtual-gpu",
 			os: "linux",
 			executable_path: EXECUTABLE,

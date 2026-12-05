@@ -7,9 +7,9 @@ import warnings
 
 import pytest
 
-from camouwolf import DefaultAddons, addons, coherence, switches, utils, webgl
-from camouwolf._warnings import LeakWarning
-from camouwolf.exceptions import (
+from crimson import DefaultAddons, addons, coherence, switches, utils, webgl
+from crimson._warnings import LeakWarning
+from crimson.exceptions import (
     IncoherentIdentity,
     InvalidAddonPath,
     InvalidOS,
@@ -18,8 +18,8 @@ from camouwolf.exceptions import (
     UnknownProperty,
     UnsupportedOSSpoof,
 )
-from camouwolf.fingerprints import Screen, chrome_viewport_width, chrome_window_reports
-from camouwolf.webgl import chrome_gpus
+from crimson.fingerprints import Screen, chrome_viewport_width, chrome_window_reports
+from crimson.webgl import chrome_gpus
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ def test_the_callers_mappings_are_not_written_to(options):
 
 
 def test_the_environment_variable_names_the_binary(bundle, monkeypatch):
-    monkeypatch.setenv('CAMOUWOLF_EXECUTABLE_PATH', str(bundle))
+    monkeypatch.setenv('CRIMSON_EXECUTABLE_PATH', str(bundle))
     launch = utils.launch_options(os='linux', headless=True, exclude_addons=[DefaultAddons.UBO])
     assert launch['executable_path'] == str(bundle)
 
@@ -121,7 +121,7 @@ def test_a_fingerprint_from_another_browser_is_refused(options):
 
 
 def test_webgl_config_draws_a_machine_with_that_gpu(options):
-    from camouwolf.webgl import chrome_gpus
+    from crimson.webgl import chrome_gpus
 
     vendor, renderer = sorted(chrome_gpus('windows'))[0]
     config = config_of(options(os='windows', webgl_config=(vendor, renderer)))
@@ -165,7 +165,7 @@ def test_a_self_contradicting_identity_is_refused(options):
 
 
 def test_the_reported_core_count_is_the_hosts_unless_pinned(options, monkeypatch):
-    from camouwolf import fingerprints
+    from crimson import fingerprints
 
     monkeypatch.setattr(fingerprints, 'host_cpu_count', lambda: 8)
     assert config_of(options(os='windows'))['navigator.hardwareConcurrency'] == 8
@@ -217,7 +217,7 @@ def test_canvas_noise_forces_farbling_without_probing_the_host(options, monkeypa
 
 def test_a_display_the_launcher_starts_is_not_probed_or_farbled(options, monkeypatch):
     from camoucore.virtdisplay import VirtualDisplay
-    from camouwolf.product import PRODUCT
+    from crimson.product import PRODUCT
 
     display = VirtualDisplay(PRODUCT)
     monkeypatch.setattr(display, 'get', lambda: ':99')
@@ -640,7 +640,7 @@ def test_a_path_that_is_not_an_unpacked_extension_is_refused(options, tmp_path):
 
 
 def test_the_default_addon_is_loaded_when_installed_and_warned_about_when_not(options, tmp_path):
-    with pytest.warns(RuntimeWarning, match='camouwolf fetch'):
+    with pytest.warns(RuntimeWarning, match='crimson fetch'):
         launch = options(os='linux', exclude_addons=[])
     assert not [a for a in launch['args'] if a.startswith('--load-extension')]
 
@@ -661,7 +661,7 @@ def test_fetching_the_default_addon_verifies_and_unpacks_it(tmp_path, monkeypatc
     import io
     import zipfile
 
-    from camouwolf.exceptions import CorruptedDownload
+    from crimson.exceptions import CorruptedDownload
 
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w') as z:

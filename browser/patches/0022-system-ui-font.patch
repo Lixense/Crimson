@@ -6,8 +6,8 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
  
  #include "third_party/blink/renderer/platform/fonts/font_cache.h"
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
-+#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
++#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"  // CRIMSON
  
  #include <unicode/uscript.h>
  
@@ -15,7 +15,7 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
  #if !BUILDFLAG(IS_MAC)
  const FontPlatformData* FontCache::SystemFontPlatformData(
      const FontDescription& font_description) {
-+  // CAMOUWOLF: the `system-ui` generic names the claimed platform's UI font.
++  // CRIMSON: the `system-ui` generic names the claimed platform's UI font.
 +  //
 +  // Chrome on Windows resolves system-ui to Segoe UI; on Linux it resolves to
 +  // whatever the desktop configured, which under a bare X server is a bundled
@@ -29,7 +29,7 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
 +  // serves. macOS is absent deliberately: this whole function is compiled out
 +  // on Mac (the #if above), and a mac->mac launch uses the real host font.
 +  if (const auto platform =
-+          base::CamouwolfConfig::Get().GetString("navigator.platform")) {
++          base::CrimsonConfig::Get().GetString("navigator.platform")) {
 +    if (*platform == "Win32") {
 +      DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, kSegoeUi,
 +                                      ("Segoe UI"));
@@ -48,7 +48,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
  
  #include "third_party/blink/renderer/core/layout/layout_theme_font_provider.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
 +
  #include "third_party/blink/renderer/core/css_value_keywords.h"
  #include "third_party/blink/renderer/platform/fonts/font_cache.h"
@@ -57,7 +57,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
  // static
  const AtomicString& LayoutThemeFontProvider::SystemFontFamily(
      CSSValueID system_font_id) {
-+  // CAMOUWOLF: the CSS2 system-font keywords, which CreepJS's headless detector
++  // CRIMSON: the CSS2 system-font keywords, which CreepJS's headless detector
 +  // probes all six of (caption, icon, menu, message-box, small-caption,
 +  // status-bar).
 +  //
@@ -73,7 +73,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
 +  // unspoofed answer is already correct. macOS is handled by LayoutThemeMac,
 +  // which is a different code path entirely.
 +  if (const auto platform =
-+          base::CamouwolfConfig::Get().GetString("navigator.platform")) {
++          base::CrimsonConfig::Get().GetString("navigator.platform")) {
 +    if (*platform == "Win32") {
 +      switch (system_font_id) {
 +        case CSSValueID::kSmallCaption:
@@ -94,7 +94,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
  // static
  float LayoutThemeFontProvider::SystemFontSize(CSSValueID system_font_id,
                                                const Document* document) {
-+  // CAMOUWOLF: the SIZE half of the same three keywords SystemFontFamily() above
++  // CRIMSON: the SIZE half of the same three keywords SystemFontFamily() above
 +  // rewrites. These two lists must stay in sync, and the reason is that a
 +  // half-applied spoof is worse than none.
 +  //
@@ -111,7 +111,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
 +  // that is exactly 12px. Expressed as the conversion rather than as a literal
 +  // so it reads as the same derivation the kWebkitControl case below uses.
 +  if (const auto platform =
-+          base::CamouwolfConfig::Get().GetString("navigator.platform")) {
++          base::CrimsonConfig::Get().GetString("navigator.platform")) {
 +    if (*platform == "Win32") {
 +      switch (system_font_id) {
 +        case CSSValueID::kSmallCaption:

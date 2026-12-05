@@ -14,7 +14,7 @@ diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transa
  
  #include "base/base64url.h"
  #include "base/byte_size.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/compiler_specific.h"
  #include "base/debug/dump_without_crashing.h"
  #include "base/feature_list.h"
@@ -25,7 +25,7 @@ diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transa
 -  load_timing_info->proxy_resolve_start =
 -      proxy_info_.proxy_resolve_start_time();
 -  load_timing_info->proxy_resolve_end = proxy_info_.proxy_resolve_end_time();
-+  // CAMOUWOLF: normalize proxy-induced resource timing tells when proxied.
++  // CRIMSON: normalize proxy-induced resource timing tells when proxied.
 +  //
 +  // Through a proxy (HTTP or SOCKS5), Chromium leaves domain_lookup_{start,end}
 +  // null because DNS is resolved remotely, folds proxy connect + handshake +
@@ -49,7 +49,7 @@ diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transa
 +          !ct.ssl_start.is_null() ? ct.ssl_start : ct.connect_end;
 +      const base::TimeDelta pre_tls = pre_tls_end - ct.connect_start;
 +      if (pre_tls >= base::Milliseconds(2)) {
-+        uint64_t mix = base::CamouwolfConfig::Get().SessionSeed() ^
++        uint64_t mix = base::CrimsonConfig::Get().SessionSeed() ^
 +                       static_cast<uint64_t>(
 +                           ct.connect_start.since_origin().InMicroseconds());
 +        mix ^= mix >> 30;
@@ -85,7 +85,7 @@ diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transa
 -  } else {
 -    request_headers_.SetHeader(HttpRequestHeaders::kConnection, "keep-alive");
 -  }
-+  // CAMOUWOLF: never emit the non-standard Proxy-Connection header on origin
++  // CRIMSON: never emit the non-standard Proxy-Connection header on origin
 +  // HTTP requests. Forwarding proxies frequently pass it through unchanged,
 +  // exposing that the client is behind an HTTP proxy; standard Connection:
 +  // keep-alive works with HTTP/1.1 proxies and matches a direct request.

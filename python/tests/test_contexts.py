@@ -8,9 +8,9 @@ import warnings
 import orjson
 import pytest
 
-from camouwolf import async_api, coherence, sync_api, utils
-from camouwolf._warnings import LeakWarning
-from camouwolf.exceptions import IncoherentIdentity
+from crimson import async_api, coherence, sync_api, utils
+from crimson._warnings import LeakWarning
+from crimson.exceptions import IncoherentIdentity
 
 
 class FakeContext:
@@ -81,12 +81,12 @@ class FakePlaywright:
 
     @property
     def firefox(self):
-        raise AssertionError('Camouwolf launches Chromium')
+        raise AssertionError('Crimson launches Chromium')
 
 
 @pytest.fixture
 def launch_kwargs(bundle):
-    from camouwolf import DefaultAddons
+    from crimson import DefaultAddons
 
     return {'executable_path': bundle, 'exclude_addons': [DefaultAddons.UBO], 'os': 'linux', 'headless': True}
 
@@ -99,7 +99,7 @@ def test_new_browser_launches_chromium_with_the_launch_options(launch_kwargs):
     assert browser is playwright.chromium.browser
     assert launched['executable_path'] == str(launch_kwargs['executable_path'])
     assert '--enable-automation' in launched['ignore_default_args']
-    assert any(key.startswith('CAMOU_CONFIG_') for key in launched['env'])
+    assert any(key.startswith('CRIMSON_CONFIG_') for key in launched['env'])
 
 
 def test_from_options_are_launched_as_given(options):
@@ -240,7 +240,7 @@ def test_new_context_refuses_to_guess_between_two_new_contexts():
         utils.created_context_id({'browserContextIds': ['a']}, {'browserContextIds': ['a', 'b', 'c']})
 
 
-def test_new_context_needs_a_camouwolf_browser():
+def test_new_context_needs_a_crimson_browser():
     with pytest.raises(ValueError, match='NewBrowser'):
         sync_api.NewContext(FakeBrowser())
 
@@ -303,7 +303,7 @@ def test_a_proxied_context_is_placed_where_the_proxy_exits(browser, exit_lookup)
 
 
 def test_a_failed_exit_lookup_raises(browser, exit_lookup, monkeypatch):
-    from camouwolf.exceptions import InvalidIP
+    from crimson.exceptions import InvalidIP
 
     def unreachable(proxy=None):
         raise InvalidIP('Failed to get IP address')
@@ -353,7 +353,7 @@ def fake_display(monkeypatch):
 
 
 def test_headless_virtual_starts_a_display_and_launches_headed(launch_kwargs, fake_display, monkeypatch):
-    monkeypatch.setenv('CAMOUWOLF_VIRTUAL_DISPLAY_SIZE', '1600x900')
+    monkeypatch.setenv('CRIMSON_VIRTUAL_DISPLAY_SIZE', '1600x900')
     playwright = FakePlaywright()
     launch_kwargs['headless'] = 'virtual'
     browser = sync_api.NewBrowser(playwright, **launch_kwargs)
@@ -373,7 +373,7 @@ def test_headless_virtual_display_is_the_claimed_screen_at_its_ratio(launch_kwar
     """The window renders at the identity's devicePixelRatio, so the display the
     launcher owns is the claimed screen in device pixels, and a high-ratio
     identity's screen is not cut down to fit a fixed-size display."""
-    monkeypatch.delenv('CAMOUWOLF_VIRTUAL_DISPLAY_SIZE', raising=False)
+    monkeypatch.delenv('CRIMSON_VIRTUAL_DISPLAY_SIZE', raising=False)
     playwright = FakePlaywright()
     launch_kwargs.update(headless='virtual', os='windows')
     sync_api.NewBrowser(playwright, **launch_kwargs)

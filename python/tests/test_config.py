@@ -6,8 +6,8 @@ from pathlib import Path
 import orjson
 import pytest
 
-from camouwolf import utils
-from camouwolf.exceptions import InvalidPropertyType, UnknownProperty
+from crimson import utils
+from crimson.exceptions import InvalidPropertyType, UnknownProperty
 
 SCHEMA = Path(utils.PROPERTIES_FILE)
 TYPES = {'str', 'int', 'uint', 'double', 'bool', 'array', 'dict'}
@@ -84,13 +84,13 @@ def test_a_build_that_ships_its_own_schema_is_validated_against_it(bundle):
 
 
 def _join(env):
-    keys = sorted((k for k in env if k.startswith('CAMOU_CONFIG_')), key=lambda k: int(k.rsplit('_', 1)[1]))
+    keys = sorted((k for k in env if k.startswith('CRIMSON_CONFIG_')), key=lambda k: int(k.rsplit('_', 1)[1]))
     return ''.join(env[k] for k in keys), keys
 
 
 def test_a_small_config_is_one_variable():
     env = utils.config_env_vars({'navigator.userAgent': 'x'})
-    assert list(env) == ['CAMOU_CONFIG_1'] and orjson.loads(env['CAMOU_CONFIG_1']) == {'navigator.userAgent': 'x'}
+    assert list(env) == ['CRIMSON_CONFIG_1'] and orjson.loads(env['CRIMSON_CONFIG_1']) == {'navigator.userAgent': 'x'}
 
 
 @pytest.mark.parametrize('chunk_size', [2047, 32767])
@@ -99,7 +99,7 @@ def test_a_large_config_is_split_and_joins_back(chunk_size):
     env = utils.config_env_vars(config, chunk_size=chunk_size)
     blob, keys = _join(env)
 
-    assert keys == [f'CAMOU_CONFIG_{i}' for i in range(1, len(keys) + 1)] and len(keys) > 1
+    assert keys == [f'CRIMSON_CONFIG_{i}' for i in range(1, len(keys) + 1)] and len(keys) > 1
     assert all(len(env[k]) <= chunk_size for k in keys)
     assert orjson.loads(blob) == config
 
@@ -131,10 +131,10 @@ def test_the_identity_is_never_on_the_command_line(options):
 
 def test_a_windows_identity_on_another_host_asks_for_ucrt_math(monkeypatch):
     monkeypatch.setattr(utils, 'OS_NAME', 'lin')
-    assert utils.get_env_vars({}, 'win')['CAMOUWOLF_UCRT_MATH'] == '1'
-    assert 'CAMOUWOLF_UCRT_MATH' not in utils.get_env_vars({}, 'lin')
+    assert utils.get_env_vars({}, 'win')['CRIMSON_UCRT_MATH'] == '1'
+    assert 'CRIMSON_UCRT_MATH' not in utils.get_env_vars({}, 'lin')
     monkeypatch.setattr(utils, 'OS_NAME', 'win')
-    assert 'CAMOUWOLF_UCRT_MATH' not in utils.get_env_vars({}, 'win')
+    assert 'CRIMSON_UCRT_MATH' not in utils.get_env_vars({}, 'win')
 
 
 def test_the_timezone_is_also_the_process_zone(monkeypatch):

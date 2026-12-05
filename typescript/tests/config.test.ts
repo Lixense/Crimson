@@ -23,15 +23,15 @@ afterEach(() => {
 });
 
 function scratchBundle(): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-config-"));
-	const binary = path.join(dir, "camouwolf");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-config-"));
+	const binary = path.join(dir, "crimson");
 	fs.writeFileSync(binary, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	return binary;
 }
 
 function join(env: Record<string, string>): [string, string[]] {
 	const keys = Object.keys(env)
-		.filter((k) => k.startsWith("CAMOU_CONFIG_"))
+		.filter((k) => k.startsWith("CRIMSON_CONFIG_"))
 		.sort((a, b) => Number(a.split("_")[2]) - Number(b.split("_")[2]));
 	return [keys.map((k) => env[k]).join(""), keys];
 }
@@ -135,8 +135,8 @@ describe("validateConfig", () => {
 describe("the environment", () => {
 	it("carries a small config in one variable", () => {
 		const env = utils.configEnvVars({ "navigator.userAgent": "x" });
-		expect(Object.keys(env)).toEqual(["CAMOU_CONFIG_1"]);
-		expect(JSON.parse(env.CAMOU_CONFIG_1)).toEqual({
+		expect(Object.keys(env)).toEqual(["CRIMSON_CONFIG_1"]);
+		expect(JSON.parse(env.CRIMSON_CONFIG_1)).toEqual({
 			"navigator.userAgent": "x",
 		});
 	});
@@ -151,7 +151,7 @@ describe("the environment", () => {
 		const env = utils.configEnvVars(config, chunkSize);
 		const [blob, keys] = join(env);
 		expect(keys.length).toBeGreaterThan(1);
-		expect(keys).toEqual(keys.map((_, i) => `CAMOU_CONFIG_${i + 1}`));
+		expect(keys).toEqual(keys.map((_, i) => `CRIMSON_CONFIG_${i + 1}`));
 		for (const key of keys)
 			expect(Array.from(env[key]).length).toBeLessThanOrEqual(chunkSize);
 		expect(JSON.parse(blob)).toEqual(config);
@@ -183,13 +183,13 @@ describe("the environment", () => {
 
 	it("asks for UCRT math for a Windows identity on another host", () => {
 		stubHost("lin");
-		expect(utils.getEnvVars({}, "win").CAMOUWOLF_UCRT_MATH).toBe("1");
+		expect(utils.getEnvVars({}, "win").CRIMSON_UCRT_MATH).toBe("1");
 		expect(utils.getEnvVars({}, "lin")).not.toHaveProperty(
-			"CAMOUWOLF_UCRT_MATH",
+			"CRIMSON_UCRT_MATH",
 		);
 		stubHost("win");
 		expect(utils.getEnvVars({}, "win")).not.toHaveProperty(
-			"CAMOUWOLF_UCRT_MATH",
+			"CRIMSON_UCRT_MATH",
 		);
 	});
 
@@ -279,7 +279,7 @@ describe("launcher-only keys", () => {
 	});
 
 	it("reads certificatePaths into base64 DER certificates", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-certs-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-certs-"));
 		const der = Buffer.from([0x30, 0x82, 0x01, 0x0a]);
 		const body = der.toString("base64");
 		fs.writeFileSync(path.join(dir, "a.der"), der);

@@ -1,5 +1,5 @@
 /**
- * Shared scaffolding for the launch-layer tests: a scratch camouwolf cache
+ * Shared scaffolding for the launch-layer tests: a scratch crimson cache
  * (XDG_CACHE_HOME, set before any src module is imported -- INSTALL_DIR is
  * computed at import time), the fixture browser bundle, and the fixed host
  * scripts/golden/launch_golden.py records the goldens on.
@@ -14,31 +14,31 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURES = path.join(HERE, "fixtures", "launch");
 export const BUNDLE = path.join(FIXTURES, "bundle");
-export const BUNDLE_EXE = path.join(BUNDLE, "camouwolf");
+export const BUNDLE_EXE = path.join(BUNDLE, "crimson");
 
 // Keep reading an fpgen model this machine already has: the scratch
 // XDG_CACHE_HOME below would otherwise hide it and fetch another copy.
-if (!process.env.CAMOUWOLF_FPGEN_DATA) {
+if (!process.env.CRIMSON_FPGEN_DATA) {
 	const xdg = process.env.XDG_CACHE_HOME?.trim();
 	const base = xdg ? xdg : path.join(os.homedir(), ".cache");
-	const own = path.join(base, "camouwolf", "fpgen");
+	const own = path.join(base, "crimson", "fpgen");
 	const shared = path.join(base, "fpgen");
-	process.env.CAMOUWOLF_FPGEN_DATA =
+	process.env.CRIMSON_FPGEN_DATA =
 		!fs.existsSync(own) && fs.existsSync(shared) ? shared : own;
 }
 
 export const SCRATCH = fs.mkdtempSync(
-	path.join(os.tmpdir(), "camouwolf-launch-test-"),
+	path.join(os.tmpdir(), "crimson-launch-test-"),
 );
 process.env.XDG_CACHE_HOME = path.join(SCRATCH, "xdg-cache");
-export const CACHE = path.join(SCRATCH, "xdg-cache", "camouwolf");
+export const CACHE = path.join(SCRATCH, "xdg-cache", "crimson");
 export const HOME = path.join(SCRATCH, "home");
 fs.mkdirSync(HOME, { recursive: true });
 for (const name of [
 	"DISPLAY",
 	"WAYLAND_DISPLAY",
-	"CAMOUWOLF_EXECUTABLE_PATH",
-	"CAMOUWOLF_GPU",
+	"CRIMSON_EXECUTABLE_PATH",
+	"CRIMSON_GPU",
 ]) {
 	delete process.env[name];
 }
@@ -49,9 +49,9 @@ export const warnings = await import("../src/warnings.js");
 export const addons = await import("../src/addons.js");
 const { Geolocation, Locale } = await import("camoucore/locales.js");
 
-/** Reassemble the chunked CAMOU_CONFIG_<n> env vars into the config. */
+/** Reassemble the chunked CRIMSON_CONFIG_<n> env vars into the config. */
 export function configOf(options: Record<string, any>): Record<string, any> {
-	return JSON.parse(utils.camouConfigBlob(options));
+	return JSON.parse(utils.crimsonConfigBlob(options));
 }
 
 const deps = utils.utilsDeps;
@@ -137,7 +137,7 @@ export function stubHost(
 		);
 	deps.hostGpu = async () => host.hostGpu;
 	deps.farblingToken = () => host.farblingToken;
-	deps.ensureCamouwolfInstalled = (async () => BUNDLE) as any;
+	deps.ensureCrimsonInstalled = (async () => BUNDLE) as any;
 	deps.installedVerStr = () => "152.0.7977.42-alpha.1";
 	deps.launchPath = (() => BUNDLE_EXE) as any;
 }

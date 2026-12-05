@@ -20,7 +20,7 @@ from ._util import Result, binary_from, run, work_dir
 
 
 def require_binary(arg: Optional[Path] = None) -> Path:
-    """The browser under test (`--binary` or $CAMOUWOLF_BINARY), or FileNotFoundError."""
+    """The browser under test (`--binary` or $CRIMSON_BINARY), or FileNotFoundError."""
     return binary_from(arg)
 
 

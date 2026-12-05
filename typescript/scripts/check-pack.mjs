@@ -4,10 +4,10 @@
  * a working package before it goes anywhere.
  *
  *   1. its version equals the Python package's (the two launchers ship in
- *      lockstep, and a user comparing `camouwolf version` across them should
+ *      lockstep, and a user comparing `crimson version` across them should
  *      see one number);
  *   2. it carries every file src/ reads at runtime -- the DATA_FILES it takes
- *      from python/src/camouwolf and any non-TS file under src/ -- since a file
+ *      from python/src/crimson and any non-TS file under src/ -- since a file
  *      missing only shows up on a user's machine, as an ENOENT from inside dist/;
  *   3. installed into an empty project, it imports and exposes its entry
  *      points, and its CLI starts.
@@ -87,7 +87,7 @@ console.log(
 
 // 3. installs and imports in a clean project
 if (problems.length === 0) {
-	const tmp = mkdtempSync(join(tmpdir(), "camouwolf-pack-"));
+	const tmp = mkdtempSync(join(tmpdir(), "crimson-pack-"));
 	try {
 		const tgz = execFileSync(
 			"npm",
@@ -120,7 +120,7 @@ if (problems.length === 0) {
 		);
 		const probe = `
 			const m = await import(${JSON.stringify(pkg.name)});
-			for (const name of ["Camouwolf", "NewBrowser", "launchOptions"]) {
+			for (const name of ["Crimson", "NewBrowser", "launchOptions"]) {
 				if (typeof m[name] !== "function") throw new Error("missing export " + name);
 			}
 			console.log("exports:", Object.keys(m).length);

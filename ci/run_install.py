@@ -4,7 +4,7 @@
 Unpacks the archive ci.run_build made (or takes an unpacked build with
 `--binary`), and checks what a broken package gets wrong:
 
-  layout        the archive holds one directory with the `camouwolf` binary,
+  layout        the archive holds one directory with the `crimson` binary,
                 executable, and a version.json beside it
   version.json  names the Chromium version, release and milestone of
                 browser/upstream.sh (or `--expect-version`)
@@ -16,8 +16,8 @@ The binary's path is written to $GITHUB_OUTPUT as `binary`, which is what the
 browser stages after this one are given.
 
 Run:
-    python3 -m ci.run_install --package browser/dist/camouwolf-...-lin.x86_64.zip --dest .ci-work/install
-    python3 -m ci.run_install --binary path/to/camouwolf
+    python3 -m ci.run_install --package browser/dist/crimson-...-lin.x86_64.zip --dest .ci-work/install
+    python3 -m ci.run_install --binary path/to/crimson
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from . import results
 from ._util import RESULTS_DIR, read_upstream_sh, run, set_output, work_dir
 from .browser import launcher_options, private_display
 
-BINARY_NAME = "camouwolf"
+BINARY_NAME = "crimson"
 
 
 def unpack(package: Path, dest: Path) -> Path:

@@ -51,14 +51,14 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
  #include <ranges>
  #include <string_view>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
-+#include "base/json/json_reader.h"  // CAMOUWOLF
-+#include "base/json/json_writer.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
++#include "base/json/json_reader.h"  // CRIMSON
++#include "base/json/json_writer.h"  // CRIMSON
  #include "base/notreached.h"
-+#include "base/strings/string_util.h"  // CAMOUWOLF
++#include "base/strings/string_util.h"  // CRIMSON
  #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
  #include "chrome/browser/devtools/devtools_browser_context_manager.h"
-+#include "chrome/browser/profiles/profile.h"  // CAMOUWOLF
++#include "chrome/browser/profiles/profile.h"  // CRIMSON
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -66,19 +66,19 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
  #include "chrome/browser/ui/navigator/browser_navigator_params.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/common/webui_url_constants.h"
-+#include "components/embedder_support/user_agent_utils.h"  // CAMOUWOLF
-+#include "components/language/core/browser/pref_names.h"  // CAMOUWOLF
-+#include "components/prefs/pref_service.h"  // CAMOUWOLF
++#include "components/embedder_support/user_agent_utils.h"  // CRIMSON
++#include "components/language/core/browser/pref_names.h"  // CRIMSON
++#include "components/prefs/pref_service.h"  // CRIMSON
  #include "components/webapps/isolated_web_apps/scheme.h"
  #include "content/public/browser/devtools_agent_host.h"
-+#include "content/public/browser/render_process_host.h"  // CAMOUWOLF
-+#include "content/public/browser/storage_partition.h"  // CAMOUWOLF
++#include "content/public/browser/render_process_host.h"  // CRIMSON
++#include "content/public/browser/storage_partition.h"  // CRIMSON
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/url_constants.h"
  #include "content/public/common/url_utils.h"
-+#include "services/network/public/mojom/network_context.mojom.h"  // CAMOUWOLF
++#include "services/network/public/mojom/network_context.mojom.h"  // CRIMSON
  #include "ui/base/base_window.h"
-+#include "ui/base/l10n/l10n_util.h"  // CAMOUWOLF
++#include "ui/base/l10n/l10n_util.h"  // CRIMSON
  #include "ui/base/page_transition_types.h"
  #include "ui/base/window_open_disposition.h"
  #include "ui/gfx/geometry/rect.h"
@@ -89,7 +89,7 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +  return protocol::Response::Success();
 +}
 +
-+// CAMOUWOLF: a context created over CDP takes an identity of its own.
++// CRIMSON: a context created over CDP takes an identity of its own.
 +//
 +// It is accepted only before the context has a renderer process: a renderer
 +// adopts its context's identity once, as it starts, and the pages of one
@@ -136,7 +136,7 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +    dict->Set("locale:intl", l10n_util::CheckAndResolveLocale(languages->front())
 +                                 .value_or("en-US"));
 +  }
-+  CHECK(base::CamouwolfConfig::SetForContext(
++  CHECK(base::CrimsonConfig::SetForContext(
 +      context, base::WriteJson(*dict).value()));
 +  // Every tab's LanguagePrefs derives the accept list from the selected one,
 +  // so both are the context's.
@@ -147,7 +147,7 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +                                 language_list);
 +  // The network context was made with the context, under the launch's
 +  // identity; one made from now on takes the context's.
-+  base::CamouwolfConfig::ScopedIdentity scoped(context);
++  base::CrimsonConfig::ScopedIdentity scoped(context);
 +  const std::string user_agent = embedder_support::GetUserAgent();
 +  profile->ForEachLoadedStoragePartition(
 +      [&](content::StoragePartition* partition) {
@@ -177,7 +177,7 @@ diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/brows
    return Response::ServerError("Not supported");
  }
  
-+// CAMOUWOLF: the identity's languages are a profile pref, so the embedder's
++// CRIMSON: the identity's languages are a profile pref, so the embedder's
 +// TargetHandler implements this, as it does SetRemoteLocations.
 +Response TargetHandler::SetBrowserContextIdentity(
 +    const std::string&,
@@ -196,7 +196,7 @@ diff --git a/content/browser/browser_context.cc b/content/browser/browser_contex
  #include <vector>
  
  #include "base/base64.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check_op.h"
  #include "base/command_line.h"
  #include "base/containers/span.h"
@@ -204,9 +204,9 @@ diff --git a/content/browser/browser_context.cc b/content/browser/browser_contex
                    ChromeTrackEvent::kChromeBrowserContext, *this);
  
    impl_.reset();
-+  // CAMOUWOLF: a context made later at this address starts with the launch's
++  // CRIMSON: a context made later at this address starts with the launch's
 +  // identity.
-+  base::CamouwolfConfig::EraseContext(this);
++  base::CrimsonConfig::EraseContext(this);
  }
  
  DownloadManager* BrowserContext::GetDownloadManager() {
@@ -217,7 +217,7 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
  #include "base/atomicops.h"
  #include "base/base_switches.h"
  #include "base/byte_size.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/clang_profiling_buildflags.h"
  #include "base/command_line.h"
  #include "base/containers/flat_map.h"
@@ -226,8 +226,8 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
  #endif
  
 +#if BUILDFLAG(IS_LINUX)
-+#include <sys/mman.h>  // CAMOUWOLF: memfd_create
-+#include <unistd.h>    // CAMOUWOLF: lseek
++#include <sys/mman.h>  // CRIMSON: memfd_create
++#include <unistd.h>    // CRIMSON: lseek
 +#endif
 +
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -244,8 +244,8 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
 -      GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
 -      trace_id);
 +  {
-+    // CAMOUWOLF: the user agent the renderer's own requests carry.
-+    base::CamouwolfConfig::ScopedIdentity identity(GetBrowserContext());
++    // CRIMSON: the user agent the renderer's own requests carry.
++    base::CrimsonConfig::ScopedIdentity identity(GetBrowserContext());
 +    GetRendererInterface()->InitializeRenderer(
 +        GetContentClient()->browser()->GetUserAgent(),
 +        GetContentClient()->browser()->GetUserAgentMetadata(),
@@ -262,17 +262,17 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
      file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
 +#endif
 +#if BUILDFLAG(IS_LINUX)
-+    // CAMOUWOLF: a context with its own identity hands it to the renderer in
++    // CRIMSON: a context with its own identity hands it to the renderer in
 +    // an anonymous file, which the renderer adopts before anything reads it.
 +    if (const std::string& identity =
-+            base::CamouwolfConfig::ForContext(GetBrowserContext()).json();
++            base::CrimsonConfig::ForContext(GetBrowserContext()).json();
 +        !identity.empty()) {
 +      base::ScopedFD fd(memfd_create("", MFD_CLOEXEC));
 +      CHECK(fd.is_valid());
 +      CHECK(base::WriteFileDescriptor(fd.get(), identity));
 +      CHECK_EQ(lseek(fd.get(), 0, SEEK_SET), 0);
 +      file_data->files_to_preload.emplace(
-+          base::CamouwolfConfig::kProcessFileKey, std::move(fd));
++          base::CrimsonConfig::kProcessFileKey, std::move(fd));
 +    }
  #endif
  
@@ -285,10 +285,10 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
  #endif
  
 +#if BUILDFLAG(IS_LINUX)
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
-+#include "base/file_descriptor_store.h"  // CAMOUWOLF
-+#include "base/files/file.h"  // CAMOUWOLF
-+#include "base/numerics/safe_conversions.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
++#include "base/file_descriptor_store.h"  // CRIMSON
++#include "base/files/file.h"  // CRIMSON
++#include "base/numerics/safe_conversions.h"  // CRIMSON
 +#endif
 +
  #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
@@ -299,7 +299,7 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
  }
  
 +#if BUILDFLAG(IS_LINUX)
-+// CAMOUWOLF: a renderer of a context with its own identity adopts it before
++// CRIMSON: a renderer of a context with its own identity adopts it before
 +// anything reads one. The zygote this process forked from had set ICU's
 +// default locale from the launch's identity, so it is set again here; Blink's
 +// TimeZoneController adopts the zone as it starts. Only RendererMain may mint
@@ -307,16 +307,16 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
 +void AdoptContextIdentity(base::i18n::DefaultIcuLocaleSetterKey key) {
 +  base::MemoryMappedFile::Region region;
 +  base::ScopedFD fd = base::FileDescriptorStore::GetInstance().MaybeTakeFD(
-+      base::CamouwolfConfig::kProcessFileKey, &region);
++      base::CrimsonConfig::kProcessFileKey, &region);
 +  if (!fd.is_valid()) {
 +    return;
 +  }
 +  base::File file(std::move(fd));
 +  std::string json(base::checked_cast<size_t>(file.GetLength()), '\0');
 +  CHECK(file.ReadAndCheck(0, base::as_writable_byte_span(json)));
-+  base::CamouwolfConfig::AdoptForProcess(json);
++  base::CrimsonConfig::AdoptForProcess(json);
 +  if (const std::optional<std::string> locale =
-+          base::CamouwolfConfig::Get().GetString("locale:intl")) {
++          base::CrimsonConfig::Get().GetString("locale:intl")) {
 +    if (std::optional<base::i18n::LanguageTag> tag =
 +            base::i18n::GetLanguageTagFromString(*locale)) {
 +      base::i18n::SetDefaultIcuLocale(key, *tag);
@@ -334,7 +334,7 @@ diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.
        base::CurrentProcessType::PROCESS_RENDERER);
 +
 +#if BUILDFLAG(IS_LINUX)
-+  // CAMOUWOLF
++  // CRIMSON
 +  AdoptContextIdentity(base::i18n::DefaultIcuLocaleSetterKey());
 +#endif
  
@@ -347,7 +347,7 @@ diff --git a/content/browser/renderer_host/navigation_request.cc b/content/brows
  
  #include "base/auto_reset.h"
  #include "base/byte_size.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check.h"
  #include "base/check_is_test.h"
  #include "base/check_op.h"
@@ -365,8 +365,8 @@ diff --git a/content/browser/renderer_host/navigation_request.cc b/content/brows
            ? UserAgentStringType::kReducedVersion
            : UserAgentStringType::kFullVersion);
  
-+  // CAMOUWOLF: a navigation carries its context's user agent.
-+  base::CamouwolfConfig::ScopedIdentity identity(browser_context);
++  // CRIMSON: a navigation carries its context's user agent.
++  base::CrimsonConfig::ScopedIdentity identity(browser_context);
    return GetContentClient()->browser()->GetUserAgent();
  }
  
@@ -408,7 +408,7 @@ diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser
  #include <algorithm>
  #include <utility>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/feature_list.h"
  #include "base/functional/bind.h"
  #include "base/memory/raw_ptr.h"
@@ -416,8 +416,8 @@ diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser
                                     .GetWebExposedIsolationInfo()
                                     .is_isolated();
  
-+  // CAMOUWOLF: the worker's user agent is its context's.
-+  base::CamouwolfConfig::ScopedIdentity identity(
++  // CRIMSON: the worker's user agent is its context's.
++  base::CrimsonConfig::ScopedIdentity identity(
 +      GetProcessHost()->GetBrowserContext());
 +
    // Send the CreateSharedWorker message.
@@ -430,7 +430,7 @@ diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/brow
  
  #include <variant>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/feature_list.h"
  #include "base/functional/bind.h"
  #include "base/task/single_thread_task_runner.h"
@@ -438,8 +438,8 @@ diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/brow
    resource_request->headers.SetHeaderIfMissing(
        net::HttpRequestHeaders::kAccept, network::kDefaultAcceptHeaderValue);
  
-+  // CAMOUWOLF: worker script fetches carry their context's identity.
-+  base::CamouwolfConfig::ScopedIdentity identity(browser_context);
++  // CRIMSON: worker script fetches carry their context's identity.
++  base::CrimsonConfig::ScopedIdentity identity(browser_context);
    blink::RendererPreferences renderer_preferences;
    UpdateRendererPreferencesForWorkerHelper(browser_context,
                                             &renderer_preferences);
@@ -450,7 +450,7 @@ diff --git a/content/browser/service_worker/service_worker_version.cc b/content/
  #include <optional>
  #include <string>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check.h"
  #include "base/command_line.h"
  #include "base/debug/crash_logging.h"
@@ -461,8 +461,8 @@ diff --git a/content/browser/service_worker/service_worker_version.cc b/content/
 -  params->user_agent = browser_client->GetUserAgent();
 -  params->ua_metadata = browser_client->GetUserAgentMetadata();
 +  {
-+    // CAMOUWOLF: the worker's user agent is its context's.
-+    base::CamouwolfConfig::ScopedIdentity identity(
++    // CRIMSON: the worker's user agent is its context's.
++    base::CrimsonConfig::ScopedIdentity identity(
 +        context_->wrapper()->browser_context());
 +    params->user_agent = browser_client->GetUserAgent();
 +    params->ua_metadata = browser_client->GetUserAgentMetadata();
@@ -477,7 +477,7 @@ diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/b
  #include <string_view>
  
  #include "base/auto_reset.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check_is_test.h"
  #include "base/check_op.h"
  #include "base/feature_list.h"
@@ -485,8 +485,8 @@ diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/b
    // places.
    context_params->enable_zstd =
        base::FeatureList::IsEnabled(kZstdForCrossSiteSpeculationRulesPrefetch);
-+  // CAMOUWOLF: a prefetch carries its context's user agent.
-+  base::CamouwolfConfig::ScopedIdentity identity(browser_context_);
++  // CRIMSON: a prefetch carries its context's user agent.
++  base::CrimsonConfig::ScopedIdentity identity(browser_context_);
    context_params->user_agent = embedder_support::GetUserAgent();
  
    // The verifier created here does not have the same parameters as used in the
@@ -497,7 +497,7 @@ diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser
  
  #include "base/auto_reset.h"
  #include "base/base_switches.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check_op.h"
  #include "base/command_line.h"
  #include "base/containers/flat_set.h"
@@ -507,8 +507,8 @@ diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser
    // fields are set from cache if available, otherwise recomputed.
 -  SlowWebPreferenceCache::GetInstance()->Load(&prefs);
 +  {
-+    // CAMOUWOLF: the claimed touch points are the page's context's.
-+    base::CamouwolfConfig::ScopedIdentity identity(GetBrowserContext());
++    // CRIMSON: the claimed touch points are the page's context's.
++    base::CrimsonConfig::ScopedIdentity identity(GetBrowserContext());
 +    SlowWebPreferenceCache::GetInstance()->Load(&prefs);
 +  }
  
@@ -521,7 +521,7 @@ diff --git a/components/client_hints/browser/client_hints.cc b/components/client
  #include <functional>
  #include <string>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/feature_list.h"
  #include "base/json/json_reader.h"
@@ -529,8 +529,8 @@ diff --git a/components/client_hints/browser/client_hints.cc b/components/client
  }
  
  blink::UserAgentMetadata ClientHints::GetUserAgentMetadata() {
-+  // CAMOUWOLF: the client hints a context sends are its identity's.
-+  base::CamouwolfConfig::ScopedIdentity identity(context_);
++  // CRIMSON: the client hints a context sends are its identity's.
++  base::CrimsonConfig::ScopedIdentity identity(context_);
    return embedder_support::GetUserAgentMetadata();
  }
  
@@ -541,7 +541,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
  
  #include "base/base64.h"
  #include "base/byte_size.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/check_op.h"
  #include "base/command_line.h"
  #include "base/containers/span.h"
@@ -549,10 +549,10 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
      network::mojom::NetworkContextParams* network_context_params,
      cert_verifier::mojom::CertVerifierCreationParams*
          cert_verifier_creation_params) {
-+  // CAMOUWOLF: a request the browser makes without a User-Agent, such as a
++  // CRIMSON: a request the browser makes without a User-Agent, such as a
 +  // worker's script fetch, takes the network context's, which is the
 +  // profile's identity's.
-+  base::CamouwolfConfig::ScopedIdentity identity(profile_);
++  base::CrimsonConfig::ScopedIdentity identity(profile_);
    TRACE_EVENT0(
        "startup",
        "ProfileNetworkContextService::ConfigureNetworkContextParamsInternal");
@@ -563,7 +563,7 @@ diff --git a/chrome/browser/predictors/perform_network_context_prefetch.cc b/chr
  #include <string>
  #include <type_traits>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/values.h"
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/predictors/prefetch_manager.h"
@@ -571,8 +571,8 @@ diff --git a/chrome/browser/predictors/perform_network_context_prefetch.cc b/chr
    // it.
    // TODO(crbug.com/342445996): Make it const once the blink::UserAgentMetadata
    // methods have been made const.
-+  // CAMOUWOLF: a prefetch carries its profile's identity.
-+  base::CamouwolfConfig::ScopedIdentity identity(profile);
++  // CRIMSON: a prefetch carries its profile's identity.
++  base::CrimsonConfig::ScopedIdentity identity(profile);
    blink::UserAgentMetadata ua_metadata =
        embedder_support::GetUserAgentMetadata();
  
@@ -583,7 +583,7 @@ diff --git a/net/url_request/static_http_user_agent_settings.h b/net/url_request
    void set_accept_language(const std::string& new_accept_language) {
      accept_language_ = new_accept_language;
    }
-+  // CAMOUWOLF: a context's identity can arrive after its network context.
++  // CRIMSON: a context's identity can arrive after its network context.
 +  void set_user_agent(const std::string& new_user_agent) {
 +    user_agent_ = new_user_agent;
 +  }
@@ -595,7 +595,7 @@ diff --git a/net/url_request/static_http_user_agent_settings.h b/net/url_request
   private:
    std::string accept_language_;
 -  const std::string user_agent_;
-+  std::string user_agent_;  // CAMOUWOLF: set_user_agent()
++  std::string user_agent_;  // CRIMSON: set_user_agent()
  };
  
  }  // namespace net
@@ -606,7 +606,7 @@ diff --git a/services/network/public/mojom/network_context.mojom b/services/netw
    // Updates the Accept-Language header to be used for requests.
    SetAcceptLanguage(string new_accept_language);
  
-+  // CAMOUWOLF: updates the User-Agent header given to requests that carry
++  // CRIMSON: updates the User-Agent header given to requests that carry
 +  // none, when a browser context takes an identity of its own.
 +  SetUserAgent(string new_user_agent);
 +
@@ -619,9 +619,9 @@ diff --git a/services/network/public/mojom/network_context.mojom b/services/netw
        pending_receiver<P2PTrustedSocketManager> trusted_socket_manager,
 -      pending_receiver<P2PSocketManager> socket_manager);
 +      pending_receiver<P2PSocketManager> socket_manager,
-+      // CAMOUWOLF: the addresses the context's identity claims behind a
++      // CRIMSON: the addresses the context's identity claims behind a
 +      // proxy, which differ between contexts of one network service.
-+      array<IPAddress> camouwolf_identity_addresses);
++      array<IPAddress> crimson_identity_addresses);
  
    // Creates an MdnsResponder instance.
    CreateMdnsResponder(pending_receiver<MdnsResponder> responder_receiver);
@@ -632,7 +632,7 @@ diff --git a/services/network/network_context.h b/services/network/network_conte
        const base::UnguessableToken& throttling_client_id,
        std::vector<mojom::MatchedNetworkConditionsPtr> conditions) override;
    void SetAcceptLanguage(const std::string& new_accept_language) override;
-+  void SetUserAgent(const std::string& new_user_agent) override;  // CAMOUWOLF
++  void SetUserAgent(const std::string& new_user_agent) override;  // CRIMSON
    void SetEnableReferrers(bool enable_referrers) override;
  #if BUILDFLAG(IS_CT_SUPPORTED)
    void SetCTPolicy(mojom::CTPolicyPtr ct_policy) override;
@@ -642,7 +642,7 @@ diff --git a/services/network/network_context.h b/services/network/network_conte
            trusted_socket_manager,
 -      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
 +      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
-+      const std::vector<net::IPAddress>& camouwolf_identity_addresses)
++      const std::vector<net::IPAddress>& crimson_identity_addresses)
        override;
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
    void CreateMdnsResponder(
@@ -653,7 +653,7 @@ diff --git a/services/network/network_context.cc b/services/network/network_cont
    user_agent_settings_->set_accept_language(new_accept_language);
  }
  
-+// CAMOUWOLF
++// CRIMSON
 +void NetworkContext::SetUserAgent(const std::string& new_user_agent) {
 +  DCHECK(user_agent_settings_);
 +  user_agent_settings_->set_user_agent(new_user_agent);
@@ -668,7 +668,7 @@ diff --git a/services/network/network_context.cc b/services/network/network_cont
          trusted_socket_manager,
 -    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver) {
 +    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
-+    const std::vector<net::IPAddress>& camouwolf_identity_addresses) {
++    const std::vector<net::IPAddress>& crimson_identity_addresses) {
    std::unique_ptr<P2PSocketManager> socket_manager =
        std::make_unique<P2PSocketManager>(
            network_anonymization_key, std::move(client),
@@ -676,7 +676,7 @@ diff --git a/services/network/network_context.cc b/services/network/network_cont
            base::BindRepeating(&NetworkContext::DestroySocketManager,
                                base::Unretained(this)),
 -          url_request_context_);
-+          url_request_context_, camouwolf_identity_addresses);
++          url_request_context_, crimson_identity_addresses);
    socket_managers_[socket_manager.get()] = std::move(socket_manager);
  }
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
@@ -697,7 +697,7 @@ diff --git a/services/network/test/test_network_context.h b/services/network/tes
            trusted_socket_manager,
 -      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
 +      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
-+      const std::vector<net::IPAddress>& camouwolf_identity_addresses)
++      const std::vector<net::IPAddress>& crimson_identity_addresses)
        override {}
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
    void CreateMdnsResponder(
@@ -708,7 +708,7 @@ diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/conte
  
  #include <algorithm>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/containers/heap_array.h"
  #include "base/functional/bind.h"
  #include "content/browser/bad_message.h"
@@ -716,7 +716,7 @@ diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/conte
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/receiver_set.h"
  #include "mojo/public/cpp/bindings/remote_set.h"
-+#include "net/base/ip_address.h"  // CAMOUWOLF
++#include "net/base/ip_address.h"  // CRIMSON
  #include "net/base/net_errors.h"
  #include "services/network/public/cpp/p2p_param_traits.h"
  #include "services/network/public/mojom/network_context.mojom.h"
@@ -727,12 +727,12 @@ diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/conte
 +
 +namespace {
 +
-+// CAMOUWOLF: the WebRTC addresses of the process's context's identity. The
++// CRIMSON: the WebRTC addresses of the process's context's identity. The
 +// network service is shared by every context, so it is told, not asked.
-+std::vector<net::IPAddress> CamouwolfIdentityAddresses(
++std::vector<net::IPAddress> CrimsonIdentityAddresses(
 +    RenderProcessHostImpl& process) {
-+  const base::CamouwolfConfig& config =
-+      base::CamouwolfConfig::ForContext(process.GetBrowserContext());
++  const base::CrimsonConfig& config =
++      base::CrimsonConfig::ForContext(process.GetBrowserContext());
 +  std::vector<net::IPAddress> addresses;
 +  for (std::optional<std::string> value :
 +       {config.GetString("webrtc:ipv4"), config.GetString("webrtc:ipv6")}) {
@@ -755,7 +755,7 @@ diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/conte
        anonymization_key, std::move(trusted_socket_manager_client),
        pending_trusted_socket_manager.InitWithNewPipeAndPassReceiver(),
 -      std::move(receiver));
-+      std::move(receiver), CamouwolfIdentityAddresses(process));
++      std::move(receiver), CrimsonIdentityAddresses(process));
    mojo::Remote<network::mojom::P2PTrustedSocketManager> trusted_socket_manager(
        std::move(pending_trusted_socket_manager));
    if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
@@ -766,7 +766,7 @@ diff --git a/components/language/core/browser/language_prefs.cc b/components/lan
      }
    }
  
-+  // CAMOUWOLF: --accept-lang puts the launch's languages at command-line
++  // CRIMSON: --accept-lang puts the launch's languages at command-line
 +  // precedence, above the in-memory list of a context given an identity of its
 +  // own (Target.setBrowserContextIdentity), so the user value is read first.
 +  const base::Value* own =
@@ -792,7 +792,7 @@ diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/spe
  #include <string>
  #include <vector>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/containers/queue.h"
  #include "base/functional/bind.h"
  #include "base/i18n/legacy_language_tag_helpers.h"
@@ -802,9 +802,9 @@ diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/spe
    tts_platform->LoadBuiltInTtsEngine(browser_context);
 -  if (TtsPlatformReady())
 +  if (TtsPlatformReady()) {
-+    // CAMOUWOLF: the platform engine lists the voices of the context's
++    // CRIMSON: the platform engine lists the voices of the context's
 +    // identity, which may differ from the launch's.
-+    base::CamouwolfConfig::ScopedIdentity identity(browser_context);
++    base::CrimsonConfig::ScopedIdentity identity(browser_context);
      tts_platform->GetVoices(out_voices);
 +  }
  

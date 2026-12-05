@@ -15,7 +15,7 @@ export { ARCH_MAP, OS_MAP, OS_NAME } from "camoucore/host.js";
 export const INSTALL_DIR: string = PRODUCT.cacheDir;
 
 /**
- * The data files both launchers read. They live in python/src/camouwolf/, the one
+ * The data files both launchers read. They live in python/src/crimson/, the one
  * copy in the repo; `pnpm build` copies them into dist/data-files/ for the npm
  * tarball, so one seed draws one identity in either launcher.
  */
@@ -34,13 +34,13 @@ export const DATA_FILES: readonly string[] = [
 
 /**
  * Where DATA_FILES are read from: dist/data-files/ in a built package, else
- * python/src/camouwolf/ itself when running from src/ in the repo.
+ * python/src/crimson/ itself when running from src/ in the repo.
  */
 export const LOCAL_DATA: string = fs.existsSync(
 	path.join(import.meta.dirname, "data-files"),
 )
 	? path.join(import.meta.dirname, "data-files")
-	: path.resolve(import.meta.dirname, "..", "..", "python", "src", "camouwolf");
+	: path.resolve(import.meta.dirname, "..", "..", "python", "src", "crimson");
 
 /** A data file (relative to LOCAL_DATA), parsed as YAML or JSON by its extension. */
 export function loadDataFile<T = any>(file: string): T {
@@ -48,7 +48,7 @@ export function loadDataFile<T = any>(file: string): T {
 	return (file.endsWith(".yml") ? parseYaml(text) : JSON.parse(text)) as T;
 }
 
-/** Values both launchers use, kept in one file (python/src/camouwolf/launcher-constants.json). */
+/** Values both launchers use, kept in one file (python/src/crimson/launcher-constants.json). */
 export interface LauncherConstants {
 	plausibleCoreCounts: number[];
 	appleSiliconCores: number[];
@@ -65,9 +65,9 @@ export const LAUNCHER_CONSTANTS: Readonly<LauncherConstants> = loadDataFile(
 	"launcher-constants.json",
 );
 
-// Camouwolf keeps the fpgen model in its cache, beside the browsers.
+// Crimson keeps the fpgen model in its cache, beside the browsers.
 setModelDir(
-	process.env.CAMOUWOLF_FPGEN_DATA || path.join(INSTALL_DIR, "fpgen"),
+	process.env.CRIMSON_FPGEN_DATA || path.join(INSTALL_DIR, "fpgen"),
 );
 
 export const OS_ARCH_MATRIX: Record<string, string[]> = {
@@ -77,7 +77,7 @@ export const OS_ARCH_MATRIX: Record<string, string[]> = {
 };
 
 export const LAUNCH_FILE: Record<string, string> = {
-	win: "camouwolf.exe",
-	mac: "../MacOS/camouwolf",
-	lin: "camouwolf",
+	win: "crimson.exe",
+	mac: "../MacOS/crimson",
+	lin: "crimson",
 };

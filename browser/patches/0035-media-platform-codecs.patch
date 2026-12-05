@@ -5,7 +5,7 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
  
  #include "media/base/supported_types.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/feature_list.h"
  #include "base/logging.h"
@@ -15,9 +15,9 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
      return false;
 +  }
 +
-+  // CAMOUWOLF: Chrome decodes HEVC only on the platform's decoder, so the
++  // CRIMSON: Chrome decodes HEVC only on the platform's decoder, so the
 +  // answer is the identity's OS and GPU, not this host's.
-+  if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++  if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +          "media:platformDecoders", "hevc")) {
 +    return *claimed && (type.profile == HEVCPROFILE_MAIN ||
 +                        type.profile == HEVCPROFILE_MAIN10);
@@ -28,10 +28,10 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
      return true;
    }
  
-+  // CAMOUWOLF: HEVC encode is a platform encoder, which Linux builds never
++  // CRIMSON: HEVC encode is a platform encoder, which Linux builds never
 +  // query; the identity's OS and GPU decide it.
 +  if (type.codec == VideoCodec::kHEVC) {
-+    if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++    if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +            "media:platformEncoders", "hevc")) {
 +      return *claimed;
 +    }
@@ -47,7 +47,7 @@ diff --git a/media/mojo/clients/mojo_audio_encoder.cc b/media/mojo/clients/mojo_
  
  #include "media/mojo/clients/mojo_audio_encoder.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/functional/bind.h"
  #include "base/task/sequenced_task_runner.h"
  #include "build/build_config.h"
@@ -60,9 +60,9 @@ diff --git a/media/mojo/clients/mojo_audio_encoder.cc b/media/mojo/clients/mojo_
  
  // static
  bool MojoAudioEncoder::IsSupported(AudioCodec codec) {
-+  // CAMOUWOLF: the AAC encoder is the OS's (Media Foundation, AudioToolbox),
++  // CRIMSON: the AAC encoder is the OS's (Media Foundation, AudioToolbox),
 +  // so the identity's OS answers for it.
-+  if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++  if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +          "media:platformEncoders", GetCodecName(codec))) {
 +    return *claimed;
 +  }
@@ -76,7 +76,7 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/thi
  #include <utility>
  #include <vector>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/containers/span.h"
  #include "base/metrics/histogram_functions.h"
  #include "base/time/time.h"
@@ -84,8 +84,8 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/thi
      std::unique_ptr<VideoDecoder::MediaConfigType> media_config,
      ScriptPromiseResolver<VideoDecoderSupport>* resolver,
      media::GpuVideoAcceleratorFactories* gpu_factories) {
-+  // CAMOUWOLF: a hardware decoder is the identity's GPU, not this host's.
-+  if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++  // CRIMSON: a hardware decoder is the identity's GPU, not this host's.
++  if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +          "media:platformDecoders",
 +          media::GetCodecName(media_config->codec()))) {
 +    support->setSupported(*claimed);
@@ -102,7 +102,7 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder_broker.c
  #include <memory>
  #include <string>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/memory/raw_ptr.h"
  #include "base/memory/weak_ptr.h"
  #include "base/task/sequenced_task_runner.h"
@@ -111,10 +111,10 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder_broker.c
      }
  
 -    if (hardware_preference_ == HardwarePreference::kPreferHardware) {
-+    // CAMOUWOLF: the claimed hardware decoder is not on this host; keep the
++    // CRIMSON: the claimed hardware decoder is not on this host; keep the
 +    // software decoders so a "prefer-hardware" stream still decodes.
 +    if (hardware_preference_ == HardwarePreference::kPreferHardware &&
-+        !base::CamouwolfConfig::Get().Has("media:platformDecoders")) {
++        !base::CrimsonConfig::Get().Has("media:platformDecoders")) {
        decoder_factory_ = std::move(external_decoder_factory);
        return;
      }
@@ -125,7 +125,7 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/thi
  #include <algorithm>
  #include <string>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/format_macros.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
@@ -133,8 +133,8 @@ diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/thi
      VideoEncoderSupport* support,
      VideoEncoderTraits::ParsedConfig* config,
      media::GpuVideoAcceleratorFactories* gpu_factories) {
-+  // CAMOUWOLF: a hardware encoder is the identity's GPU, not this host's.
-+  if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++  // CRIMSON: a hardware encoder is the identity's GPU, not this host's.
++  if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +          "media:platformEncoders", media::GetCodecName(config->codec))) {
 +    support->setSupported(*claimed);
 +    std::move(callback).Run(support);
@@ -150,7 +150,7 @@ diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabil
  #include <sstream>
  #include <utility>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/feature_list.h"
  #include "base/metrics/field_trial_params.h"
  #include "base/metrics/histogram_functions.h"
@@ -158,8 +158,8 @@ diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabil
          media::IsDecoderBuiltInVideoCodec(video_codec);
    }
  
-+  // CAMOUWOLF: power efficiency is the identity GPU's hardware decoder.
-+  if (auto claimed = base::CamouwolfConfig::Get().ListContains(
++  // CRIMSON: power efficiency is the identity GPU's hardware decoder.
++  if (auto claimed = base::CrimsonConfig::Get().ListContains(
 +          "media:platformDecoders", media::GetCodecName(video_codec))) {
 +    OnGpuFactoriesSupport(callback_id, *claimed, video_codec);
 +    return;
@@ -175,7 +175,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
  #include <utility>
  #include <vector>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/functional/callback_helpers.h"
  #include "base/logging.h"
  #include "base/memory/scoped_refptr.h"
@@ -190,7 +190,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
    return formats1;
  }
  
-+// CAMOUWOLF: the identity's hardware codec formats, as "name|fmtp" entries;
++// CRIMSON: the identity's hardware codec formats, as "name|fmtp" entries;
 +// nullopt when the launcher claimed none, leaving the host's GPU to answer.
 +std::optional<std::vector<webrtc::SdpVideoFormat>> ClaimedFormats(
 +    const base::ListValue* entries) {
@@ -226,7 +226,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
 +                 : std::string();
 +}
 +
-+// CAMOUWOLF: support as the identity's GPU reports it: a claimed format is
++// CRIMSON: support as the identity's GPU reports it: a claimed format is
 +// supported, and a supported format of a hardware codec is power efficient.
 +template <typename Support>
 +Support ClaimedSupport(Support support,
@@ -262,7 +262,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
 +          software_encoder_factory_.QueryCodecSupport(format, scalability_mode,
 +                                                      resolution),
 +          *claimed_formats_,
-+          base::CamouwolfConfig::Get().ListContains("media:platformEncoders",
++          base::CrimsonConfig::Get().ListContains("media:platformEncoders",
 +                                                    FormatCodecName(format)),
 +          format);
 +    }
@@ -275,7 +275,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
    const std::unique_ptr<RTCVideoEncoderFactory> hardware_encoder_factory_;
 +  const std::optional<std::vector<webrtc::SdpVideoFormat>> claimed_formats_ =
 +      ClaimedFormats(
-+          base::CamouwolfConfig::Get().GetList("media:rtcEncodeFormats"));
++          base::CrimsonConfig::Get().GetList("media:rtcEncodeFormats"));
    StatsCollector::StoreProcessingStatsCB stats_callback_;
  };
  
@@ -298,7 +298,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
 +          software_decoder_factory_.QueryCodecSupport(format, reference_scaling,
 +                                                      resolution),
 +          *claimed_formats_,
-+          base::CamouwolfConfig::Get().ListContains("media:platformDecoders",
++          base::CrimsonConfig::Get().ListContains("media:platformDecoders",
 +                                                    FormatCodecName(format)),
 +          format);
 +    }
@@ -311,7 +311,7 @@ diff --git a/third_party/blink/renderer/platform/peerconnection/video_codec_fact
    const std::unique_ptr<webrtc::VideoDecoderFactory> hardware_decoder_factory_;
 +  const std::optional<std::vector<webrtc::SdpVideoFormat>> claimed_formats_ =
 +      ClaimedFormats(
-+          base::CamouwolfConfig::Get().GetList("media:rtcDecodeFormats"));
++          base::CrimsonConfig::Get().GetList("media:rtcDecodeFormats"));
    StatsCollector::StoreProcessingStatsCB stats_callback_;
  };
  

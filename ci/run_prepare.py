@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare the source tree: sync Chromium at the pinned tag and apply the series.
 
-`browser/scripts/build.sh` with CAMOUWOLF_STAGES="sync patch". Split from the
+`browser/scripts/build.sh` with CRIMSON_STAGES="sync patch". Split from the
 build so a patch that does not apply fails in minutes, with its own result,
 rather than as the first line of a build log.
 
@@ -44,9 +44,9 @@ def is_transient(output: str) -> bool:
 
 
 def build_env(stages: str, target: Target, jobs: Optional[int] = None) -> Dict[str, str]:
-    env = {"CAMOUWOLF_STAGES": stages, "CAMOUWOLF_TARGET": target.os, "CAMOUWOLF_ARCH": target.arch}
+    env = {"CRIMSON_STAGES": stages, "CRIMSON_TARGET": target.os, "CRIMSON_ARCH": target.arch}
     if jobs:
-        env["CAMOUWOLF_NINJA_JOBS"] = str(jobs)
+        env["CRIMSON_NINJA_JOBS"] = str(jobs)
     return env
 
 

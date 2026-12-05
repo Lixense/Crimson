@@ -3,7 +3,7 @@
 
 `gclient sync` pulls tens of gigabytes through git, cipd and gsutil, and none
 of them has a bandwidth limit. All three honour `https_proxy`, so build.sh
-points them at this proxy when CAMOUWOLF_RATE_LIMIT_MB is set and the cap then
+points them at this proxy when CRIMSON_RATE_LIMIT_MB is set and the cap then
 holds for the whole sync, whatever tool is downloading.
 
 Only the download direction (server to client) is limited; uploads are

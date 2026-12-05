@@ -1,6 +1,6 @@
 /**
  * ML-resistant neuromotor cursor trajectory generator.
- * TypeScript twin of python/src/camouwolf/neuromotor.py.
+ * TypeScript twin of python/src/crimson/neuromotor.py.
  *
  * Implements a Sigma-Lognormal kinematic model (Plamondon) combined with:
  * - Fitts's Law duration scaling
@@ -29,6 +29,7 @@ export interface TrajectoryOptions {
 	overshootProb?: number;
 	tremorAmp?: number;
 	durationScale?: number;
+	viewport?: readonly [number, number] | null;
 }
 
 function gauss(u: () => number, mean = 0, std = 1): number {
@@ -146,9 +147,20 @@ export function generateTrajectory(
 	const overshootProb = options.overshootProb ?? 0.24;
 	const tremorAmp = options.tremorAmp ?? 0.65;
 	const durationScale = options.durationScale ?? 1;
+	const vp = options.viewport;
+	const clampPoint = (px: number, py: number): [number, number] => {
+		const ix = Math.round(px);
+		const iy = Math.round(py);
+		if (!vp || vp[0] <= 0 || vp[1] <= 0) return [ix, iy];
+		return [
+			Math.min(Math.max(ix, 0), Math.max(0, Math.floor(vp[0]) - 1)),
+			Math.min(Math.max(iy, 0), Math.max(0, Math.floor(vp[1]) - 1)),
+		];
+	};
 
 	const [x0, y0] = start;
 	const [x1, y1] = end;
+	const [endIx, endIy] = clampPoint(x1, y1);
 	const dx = x1 - x0;
 	const dy = y1 - y0;
 	const dist = Math.hypot(dx, dy);
@@ -156,8 +168,8 @@ export function generateTrajectory(
 	if (dist < 1.5) {
 		return [
 			{
-				x: Math.round(x1),
-				y: Math.round(y1),
+				x: endIx,
+				y: endIy,
 				dtMs: Number((6.8 + 7.4 * u()).toFixed(3)),
 			},
 		];
@@ -207,8 +219,8 @@ export function generateTrajectory(
 	if (!timestamps.length) {
 		return [
 			{
-				x: Math.round(x1),
-				y: Math.round(y1),
+				x: endIx,
+				y: endIy,
 				dtMs: Number((7.5 + 3.2 * u()).toFixed(3)),
 			},
 		];
@@ -243,11 +255,8 @@ export function generateTrajectory(
 	const steps: TrajectoryStep[] = [];
 	let ouLat = 0;
 	let ouLong = 0;
-	let prevIx = Math.round(x0);
-	let prevIy = Math.round(y0);
+	let [prevIx, prevIy] = clampPoint(x0, y0);
 	let pendingDt = 0;
-	const endIx = Math.round(x1);
-	const endIy = Math.round(y1);
 	for (let i = 0; i < timestamps.length; i++) {
 		pendingDt += dts[i];
 		if (i === timestamps.length - 1) {
@@ -265,8 +274,7 @@ export function generateTrajectory(
 		const tremorLong = tremorAmp * tremorEnv * ouLong;
 		const x = x0 + ux * (along + tremorLong) + px * (lateralArc + tremorLat);
 		const y = y0 + uy * (along + tremorLong) + py * (lateralArc + tremorLat);
-		const ix = Math.round(x);
-		const iy = Math.round(y);
+		const [ix, iy] = clampPoint(x, y);
 		if (ix === prevIx && iy === prevIy) {
 			continue;
 		}
@@ -456,11 +464,45 @@ export function generateTypingPlan(
 	return plan;
 }
 
+export function scrollNotchPx(os?: string): number {
+	const norm = (os ?? "windows").toLowerCase();
+	if (norm === "macos" || norm === "darwin") return 40;
+	if (norm === "linux") return 120;
+	return 100;
+}
+
+function distributeNotches(
+	totalNotches: number,
+	nTicks: number,
+	weights: number[],
+): number[] {
+	const counts = new Array<number>(nTicks).fill(1);
+	let extra = totalNotches - nTicks;
+	if (extra <= 0) return counts;
+	const wSum = weights.reduce((a, b) => a + b, 0);
+	const raw = weights.map((w) => (extra * w) / wSum);
+	const floors = raw.map((v) => Math.floor(v));
+	let assigned = 0;
+	for (let i = 0; i < nTicks; i++) {
+		counts[i] += floors[i];
+		assigned += floors[i];
+	}
+	const rem = extra - assigned;
+	if (rem > 0) {
+		const order = raw
+			.map((v, i) => ({ i, frac: v - floors[i] }))
+			.sort((a, b) => b.frac - a.frac);
+		for (let k = 0; k < rem; k++) counts[order[k].i] += 1;
+	}
+	return counts;
+}
+
 export function generateScrollSteps(
 	dx: number,
 	dy: number,
 	rng: () => number = Math.random,
 	durationScale = 1,
+	os?: string,
 ): ScrollStep[] {
 	const scale = Math.max(0.1, durationScale);
 	const total = Math.hypot(dx, dy);
@@ -473,33 +515,53 @@ export function generateScrollSteps(
 			},
 		];
 	}
-	const nTicks = Math.max(
-		3,
-		Math.min(28, Math.round(total / (55 + 30 * rng())) + 2),
-	);
+	const notch = scrollNotchPx(os);
+	const notchesX =
+		Math.abs(dx) >= 1 ? Math.max(1, Math.round(Math.abs(dx) / notch)) : 0;
+	const notchesY =
+		Math.abs(dy) >= 1 ? Math.max(1, Math.round(Math.abs(dy) / notch)) : 0;
+	const signX = Math.sign(dx);
+	const signY = Math.sign(dy);
+	const primaryNotches = Math.max(notchesX, notchesY);
+	const nTicks =
+		primaryNotches <= 6
+			? primaryNotches
+			: Math.max(
+					3,
+					Math.min(
+						28,
+						Math.min(
+							primaryNotches,
+							Math.round(primaryNotches * (0.55 + 0.35 * rng())),
+						),
+					),
+				);
 	const weights = Array.from(
 		{ length: nTicks },
 		(_, i) => Math.sin((Math.PI * (i + 0.5)) / nTicks) ** 1.3 + 0.15,
 	);
-	const wSum = weights.reduce((a, b) => a + b, 0);
+	const countsX =
+		notchesX > 0
+			? distributeNotches(
+					notchesX,
+					Math.min(nTicks, notchesX),
+					weights.slice(0, Math.min(nTicks, notchesX)),
+				)
+			: [];
+	const countsY =
+		notchesY > 0
+			? distributeNotches(
+					notchesY,
+					Math.min(nTicks, notchesY),
+					weights.slice(0, Math.min(nTicks, notchesY)),
+				)
+			: [];
 	const burstLen = Math.max(3, Math.floor(3 + 4 * rng()));
 	const steps: ScrollStep[] = [];
-	let accX = 0;
-	let accY = 0;
 
 	for (let i = 0; i < nTicks; i++) {
-		let sx: number;
-		let sy: number;
-		if (i === nTicks - 1) {
-			sx = Number((dx - accX).toFixed(2));
-			sy = Number((dy - accY).toFixed(2));
-		} else {
-			const frac = weights[i] / wSum;
-			sx = Number((dx * frac).toFixed(2));
-			sy = Number((dy * frac).toFixed(2));
-			accX += sx;
-			accY += sy;
-		}
+		const sx = i < countsX.length ? signX * countsX[i] * notch : 0;
+		const sy = i < countsY.length ? signY * countsY[i] * notch : 0;
 		const dt =
 			(i > 0 && i % burstLen === 0
 				? Math.max(120, Math.min(420, 210 + gauss(rng, 0, 55)))

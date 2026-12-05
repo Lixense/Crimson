@@ -20,7 +20,7 @@ A suite named in `--require` that left no result file is a failure, not a skip.
 
 ## The binary
 
-Browser stages take the browser from `--binary` or `$CAMOUWOLF_BINARY`. There is
+Browser stages take the browser from `--binary` or `$CRIMSON_BINARY`. There is
 no default path, and no stage builds one implicitly. Every launch goes through
 the Python launcher in `python/` (`ci.browser.launcher_options`), on an Xvfb the
 stage starts for itself (`ci.browser.private_display`), with
@@ -35,13 +35,13 @@ desktop, headless or not.
 | `ci.run_patch_guards` | `patch_guards` | no | The patch series against the pinned Chromium tag: the series file is complete, every config key the browser reads is in the schema and named by the launcher (`scripts/check-config-keys.py`), the bundled fontconfig parses, branding is regenerated, every hunk applies (`scripts/check-dead-patches.py`), every API a patch calls exists (`scripts/check-patch-apis.py`). `--only <guard>`, `--offline` |
 | `ci.run_pythonlib` | `pythonlib` | no | `python/tests` |
 | `ci.run_typescript` | `typescript` | no | `typescript/`: frozen install, `tsc`, biome, build, the pack check, vitest. Needs Node 22.15 or newer and pnpm |
-| `ci.run_prepare` | `prepare` | builds | `browser/scripts/build.sh` with `CAMOUWOLF_STAGES="sync patch"`; network failures are retried, a patch that does not apply is not |
-| `ci.run_build` | `build` | builds | `build.sh`, then `browser/scripts/fetch-fonts.py --extract`, then `scripts/release-camouwolf.sh --skip-build --no-release`, then the archive's checksum |
+| `ci.run_prepare` | `prepare` | builds | `browser/scripts/build.sh` with `CRIMSON_STAGES="sync patch"`; network failures are retried, a patch that does not apply is not |
+| `ci.run_build` | `build` | builds | `build.sh`, then `browser/scripts/fetch-fonts.py --extract`, then `scripts/release-crimson.sh --skip-build --no-release`, then the archive's checksum |
 | `ci.run_install` | `install` | yes | Unpacks the archive (or takes `--binary`), checks the layout and `version.json`, runs `--version`, launches once. Prints and outputs `binary` |
 | `ci.run_skiplist_audit` | `skiplist_audit` | yes | Runs every `ci/skiplist.yml` entry with the skiplist empty; an entry that passes is stale and fails the audit |
 | `ci.run_build_tester` | `build_tester` | yes | `tests/build-tester`: what a page reads against what the launcher claimed, over several drawn identities and locales (`ci/build-tester.yml`) |
 | `ci.run_native --subset browser` | `native_browser` | yes | `tests/native`: no process or profile directory outlives a launch; a killed browser is survivable; a canvas reads back the same pixels from its first read on; WebRTC keeps off UDP when the launcher blocks it; a SOCKS5 proxy carries page and WebRTC traffic, with a password too; each behaviour launch option does what it says |
-| `ci.run_playwright` | `playwright` (`playwright-NofM` per shard) | yes | The upstream playwright-python suite, launched through the launcher by `ci/pw_camouwolf_plugin.py`. `--shard 2/4`, `--only <path or node id>`, `--playwright-tag` |
+| `ci.run_playwright` | `playwright` (`playwright-NofM` per shard) | yes | The upstream playwright-python suite, launched through the launcher by `ci/pw_crimson_plugin.py`. `--shard 2/4`, `--only <path or node id>`, `--playwright-tag` |
 | `ci.run_sundial` | `sundial` | yes | The stealth scan. Off until `ci/sundial.yml` says `enabled: true`; see below |
 
 Supporting modules: `ci.versions` (which suite goes with which Chromium),
@@ -61,8 +61,8 @@ python -m ci.run_patch_guards
 python -m ci.run_pythonlib
 python -m ci.run_typescript               # Node >= 22.15 on PATH
 
-export CAMOUWOLF_BINARY=/path/to/camouwolf
-python -m ci.run_install --binary "$CAMOUWOLF_BINARY"
+export CRIMSON_BINARY=/path/to/crimson
+python -m ci.run_install --binary "$CRIMSON_BINARY"
 python -m ci.run_build_tester
 python -m ci.run_native --subset browser
 python -m ci.run_playwright --only tests/async/test_click.py   # or the whole suite, ~10 min
@@ -91,17 +91,17 @@ keeps the list honest: once an entry passes it must be removed.
 
 No test is retried: a test that fails once is a failure. Each launch's
 identity is seeded from the test that makes it (`seed_draw` in
-`ci/pw_camouwolf_plugin.py`, logged as "identity drawn from seed"), so a test
+`ci/pw_crimson_plugin.py`, logged as "identity drawn from seed"), so a test
 draws the same identity on every run.
 
-Tests of Camouwolf's own behaviour go in `tests/playwright/` as `test_*.py`;
+Tests of Crimson's own behaviour go in `tests/playwright/` as `test_*.py`;
 `ci.run_playwright` runs that directory with the same plugin and fixtures.
 
 ## The stealth scan
 
 `ci.run_sundial` drives a private detection suite and brings back a grade and
 counts; nothing that identifies a vector leaves the module. It is disabled in
-`ci/sundial.yml`, with the reasons: the service has no Camouwolf credential,
+`ci/sundial.yml`, with the reasons: the service has no Crimson credential,
 and its category lists were decided for another engine. `--local-url` scans a
 local copy of the suite instead, records the gate `sundial_local`, and refuses
 to run in GitHub Actions.
@@ -135,7 +135,7 @@ run built and tested. Once the tests pass, `build-browser.yml` builds every
 other enabled target from that commit (`python -m ci.targets --release-matrix`).
 The Windows and macOS toolchains are
 packed inside the run on a hosted Windows or macOS runner, encrypted with the
-repository secret `CAMOUWOLF_TOOLCHAIN_KEY` (any long random string; set it
+repository secret `CRIMSON_TOOLCHAIN_KEY` (any long random string; set it
 before the first release that builds either), and passed on as artifacts that
 expire after a day; they are licensed software and are never published. One
 GitHub release then carries every archive, and both launchers go out under one
@@ -145,9 +145,9 @@ prerelease, `X.Y.Z` for a stable release.
 Both registries use trusted publishing; no token is stored. Before the first
 release, register the publisher once on each:
 
-- PyPI: a pending publisher for project `camouwolf`, owner `CamouBrowser`,
-  repository `camouwolf`, workflow `release.yml`, no environment.
-- npm: a trusted publisher for package `camouwolf`, same repository and
+- PyPI: a pending publisher for project `crimson`, owner `CamouBrowser`,
+  repository `crimson`, workflow `release.yml`, no environment.
+- npm: a trusted publisher for package `crimson`, same repository and
   workflow. npm needs the package to exist first, so its first version is
   published by a maintainer by hand.
 

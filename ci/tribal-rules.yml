@@ -22,17 +22,17 @@ rules:
     identical:
       files:
         - browser/settings/properties.json
-        - python/src/camouwolf/data/properties.json
+        - python/src/crimson/data/properties.json
 
   - id: binary-is-named-by-the-caller
     decision: No stage or test has a default browser path.
     why: >-
       A default path tests whatever build happens to be at it. Every browser
-      stage takes --binary or $CAMOUWOLF_BINARY and fails without one.
+      stage takes --binary or $CRIMSON_BINARY and fails without one.
     forbidden:
       paths: ["ci/*.py", "tests/**/*.py", ".github/workflows/*.yml"]
       except: ["ci/tests/*"]
-      pattern: 'browser-cache/|/home/[a-z]|\.camouwolf-build/chromium/src/out'
+      pattern: 'browser-cache/|/home/[a-z]|\.crimson-build/chromium/src/out'
 
   - id: no-window-on-a-desktop
     decision: Every stage that launches a browser does it inside ci.browser.private_display().
@@ -121,11 +121,11 @@ rules:
       breaks.
     required:
       paths: [browser/patches/0035-media-platform-codecs.patch]
-      pattern: '!base::CamouwolfConfig::Get\(\)\.Has\("media:platformDecoders"\)'
+      pattern: '!base::CrimsonConfig::Get\(\)\.Has\("media:platformDecoders"\)'
 
   - id: pro-build-claims-chrome
     decision: >-
-      Camouwolf Pro emulates Google Chrome: 0003 claims the "Google Chrome"
+      Crimson Pro emulates Google Chrome: 0003 claims the "Google Chrome"
       brand in UA-CH, and browser/upstream.sh sets product=chrome so launchers
       include Google network speech voices.
     why: >-
@@ -137,9 +137,9 @@ rules:
       pattern: 'brand = "Google Chrome";'
 
   - id: pro-upstream-product-chrome
-    decision: browser/upstream.sh sets product=chrome for Camouwolf Pro builds.
+    decision: browser/upstream.sh sets product=chrome for Crimson Pro builds.
     why: >-
-      scripts/release-camouwolf.sh writes product into version.json, which
+      scripts/release-crimson.sh writes product into version.json, which
       tells both the Python and TypeScript launchers to keep Google network
       voices from fpgen.
     required:
@@ -187,7 +187,7 @@ rules:
     why: >-
       The launchers fetch from camoufox's OS and CPU matrix (pkgman.py
       OS_ARCH_MATRIX), so a target missing from a release is a machine where
-      camoufox installs and camouwolf does not. A target is switched off in
+      camoufox installs and crimson does not. A target is switched off in
       ci/targets.py, with its reason, only while its build is broken.
     required:
       paths: [ci/targets.py]

@@ -1,7 +1,7 @@
 BSD 3-Clause License
 
 Copyright (c) 2026, Lixense (Crimson)
-Copyright (c) 2026, The Camouwolf Authors
+Copyright (c) 2026, The Crimson Authors
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -36,7 +36,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 **Chromium** — the `browser/patches/` series is a delta against the Chromium
 source, which is itself BSD-3-Clause with additional licenses for bundled
 components. See the upstream `LICENSE` and `LICENSES/` in a Chromium checkout.
-Camouwolf's patches are licensed to match so the combined work stays coherent.
+Crimson's patches are licensed to match so the combined work stays coherent.
 
 **Bundled fonts** (`browser/bundle/fonts/`, not committed) retain their own
 licenses. They are cross-OS fingerprinting inputs, not redistributable assets;

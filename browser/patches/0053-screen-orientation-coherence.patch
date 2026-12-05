@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orient
  #include <memory>
  #include <utility>
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
  #include "third_party/blink/public/platform/task_type.h"
  #include "third_party/blink/renderer/core/dom/events/event.h"
@@ -14,13 +14,13 @@ diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orient
    const display::ScreenInfo& screen_info = chrome_client.GetScreenInfo(frame);
    display::mojom::blink::ScreenOrientation orientation_type =
        screen_info.orientation_type;
-+  // CAMOUWOLF: 0004 serves screen.width and screen.height from the config while
++  // CRIMSON: 0004 serves screen.width and screen.height from the config while
 +  // screen_info.orientation_type still reflects the host display; recompute
 +  // from the claimed dimensions unless the page holds an orientation lock.
 +  if (!active_lock_ && screen_info.orientation_angle < 360 &&
 +      screen_info.orientation_angle % 90 == 0) {
-+    const auto width = base::CamouwolfConfig::Get().GetInt("screen.width");
-+    const auto height = base::CamouwolfConfig::Get().GetInt("screen.height");
++    const auto width = base::CrimsonConfig::Get().GetInt("screen.width");
++    const auto height = base::CrimsonConfig::Get().GetInt("screen.height");
 +    if (width && height && *width > 0 && *height > 0) {
 +      orientation_type = ComputeOrientation(
 +          gfx::Rect(0, 0, *width, *height), screen_info.orientation_angle);

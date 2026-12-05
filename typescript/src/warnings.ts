@@ -1,5 +1,5 @@
 /**
- * Camouwolf's warning messages (warnings.yml) and FallbackWarning.
+ * Crimson's warning messages (warnings.yml) and FallbackWarning.
  *
  * The channel itself (warn, recordWarnings, LeakWarning) is camoucore's, so
  * one recorder catches what the core and this launcher emit.
@@ -7,7 +7,7 @@
 import * as os from "node:os";
 import { warn } from "camoucore/warnings.js";
 import { LIBRARY_VERSION } from "./__version__.js";
-import { CamouwolfNotInstalled } from "./exceptions.js";
+import { CrimsonNotInstalled } from "./exceptions.js";
 import { loadDataFile } from "./paths.js";
 import { installedVerStr } from "./pkgman.js";
 
@@ -30,7 +30,7 @@ function browserVersion(): string {
 	try {
 		return installedVerStr();
 	} catch (error) {
-		if (error instanceof CamouwolfNotInstalled) return "not installed";
+		if (error instanceof CrimsonNotInstalled) return "not installed";
 		throw error;
 	}
 }
@@ -55,7 +55,7 @@ export class FallbackWarning extends Error {
 		identity?: string | null,
 	): void {
 		const lines = [
-			`camouwolf: ${LIBRARY_VERSION} (npm)`,
+			`crimson: ${LIBRARY_VERSION} (npm)`,
 			`browser: ${browserVersion()}`,
 			`os: ${os.type()}-${os.release()}-${os.arch()}`,
 			`node: ${process.versions.node}`,

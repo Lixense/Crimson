@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write python/src/camouwolf/data/chrome-languages.json from a Chromium tree.
+"""Write python/src/crimson/data/chrome-languages.json from a Chromium tree.
 
 Chrome keeps one default language list per UI language (IDS_ACCEPT_LANGUAGES
 in components/strings/components_locale_settings_*.xtb): German is
@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-OUT = REPO / 'python' / 'src' / 'camouwolf' / 'data' / 'chrome-languages.json'
+OUT = REPO / 'python' / 'src' / 'crimson' / 'data' / 'chrome-languages.json'
 GENERATOR = Path('components/language/core/browser/generate_incognito_language_list_map.py')
 GRD = Path('components/components_locale_settings.grd')
 # language_prefs.h kFallbackInputMethodLocale: the key whose list is appended

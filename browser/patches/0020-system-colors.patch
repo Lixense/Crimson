@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_part
  
  #include "third_party/blink/renderer/core/layout/layout_theme.h"
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  
  #include "build/build_config.h"
  #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
@@ -14,7 +14,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_part
  
  Color LayoutTheme::SystemColor(CSSValueID css_value_id,
                                 const ColorThemeInfo& theme_info) const {
-+  // CAMOUWOLF: CSS system-color spoof. This is the single shared resolver every
++  // CRIMSON: CSS system-color spoof. This is the single shared resolver every
 +  // web-exposed system color passes through. On a headless Linux host the
 +  // renderer has no ui::ColorProvider, so resolution falls to
 +  // DefaultSystemColor() below, whose hardcoded palette is a direct headless
@@ -33,7 +33,7 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_part
 +  // resolution proceeds exactly as upstream — so lin->lin and an unconfigured
 +  // binary keep the real behavior untouched.
 +  if (theme_info.color_scheme != mojom::blink::ColorScheme::kDark) {
-+    if (const base::Value* v = base::CamouwolfConfig::Get().GetNested(
++    if (const base::Value* v = base::CrimsonConfig::Get().GetNested(
 +            "systemColors", GetCSSValueName(css_value_id))) {
 +      if (v->is_int()) {
 +        return Color::FromRGBA32(0xFF000000u |

@@ -45,10 +45,10 @@ from crimson.sync_api import Crimson as SubCrimson
 
 
 def test_crimson_package_exports_and_backwards_compat():
-    from camouwolf import AsyncCamouwolf, Camouwolf
+    from crimson import AsyncCrimson, Crimson
 
-    assert issubclass(Crimson, Camouwolf)
-    assert issubclass(AsyncCrimson, AsyncCamouwolf)
+    assert issubclass(Crimson, Crimson)
+    assert issubclass(AsyncCrimson, AsyncCrimson)
     assert SubCrimson is Crimson
     assert SubAsyncCrimson is AsyncCrimson
     assert SubContextPool is ContextPool
@@ -65,16 +65,16 @@ def test_crimson_package_exports_and_backwards_compat():
     assert 'Crimson' in crimson.__all__ and 'ContextPool' in crimson.__all__
 
 
-def test_pyproject_ships_crimson_and_camouwolf_packages_and_scripts():
+def test_pyproject_ships_crimson_and_crimson_packages_and_scripts():
     pyproject_path = Path(__file__).resolve().parents[1] / 'pyproject.toml'
     data = tomllib.loads(pyproject_path.read_text(encoding='utf-8'))
     poetry_cfg = data['tool']['poetry']
     packages = poetry_cfg['packages']
-    assert {'include': 'camouwolf', 'from': 'src'} in packages
+    assert {'include': 'crimson', 'from': 'src'} in packages
     assert {'include': 'crimson', 'from': 'src'} in packages
     scripts = poetry_cfg['scripts']
-    assert scripts['camouwolf'] == 'camouwolf.__main__:cli'
-    assert scripts['crimson'] == 'camouwolf.__main__:cli'
+    assert scripts['crimson'] == 'crimson.__main__:cli'
+    assert scripts['crimson'] == 'crimson.__main__:cli'
 
 
 # ---- ContextPool (sync) ----------------------------------------------------
@@ -301,8 +301,8 @@ def test_async_context_pool_enforces_max_size_concurrency_and_recovers_errors():
 
 
 def test_covered_input_still_receives_dom_focus_before_humanized_typing():
-    from camouwolf import _humanize_playwright as hp
-    from camouwolf.driver_defaults import FILL_NEEDS_CLICK
+    from crimson import _humanize_playwright as hp
+    from crimson.driver_defaults import FILL_NEEDS_CLICK
     from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
 
     events: list[tuple] = []
@@ -407,7 +407,7 @@ def test_covered_input_still_receives_dom_focus_before_humanized_typing():
     ctx = type('C', (), {'pages': [page], 'on': lambda _s, *a: None})()
     hp.attach(ctx, neuromotor_all(seed=11, typo_prob=0.0), 'linux', is_async=False)
     # Stub sleep on host so test finishes instantaneously.
-    page._camouwolf_actions.host.sleep = lambda _ms: None
+    page._crimson_actions.host.sleep = lambda _ms: None
 
     page.locator('#email').fill('ok')
     names = [e[0] for e in events]

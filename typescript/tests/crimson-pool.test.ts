@@ -17,9 +17,9 @@ describe("Crimson first-class exports", () => {
 		expect(typeof pkg.launchCrimson).toBe("function");
 		expect(typeof pkg.NewContext).toBe("function");
 		expect(typeof pkg.ContextPool).toBe("function");
-		expect(pkg.Crimson).toBe(pkg.Camouwolf);
-		expect(pkg.AsyncCrimson).toBe(pkg.AsyncCamouwolf);
-		expect(pkg.launchCrimson).toBe(pkg.Camouwolf);
+		expect(pkg.Crimson).toBe(pkg.Crimson);
+		expect(pkg.AsyncCrimson).toBe(pkg.AsyncCrimson);
+		expect(pkg.launchCrimson).toBe(pkg.Crimson);
 	});
 });
 

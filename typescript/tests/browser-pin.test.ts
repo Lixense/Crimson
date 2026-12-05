@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PIN = {
 	tag: "v156.0.1-beta.33",
-	repo: "CamouBrowser/camouwolf",
+	repo: "Lixense/Crimson",
 	repo_name: "Official",
 	version: "156.0.1",
 	build: "beta.33",
@@ -22,7 +22,7 @@ let tmp: string;
 let savedXdg: string | undefined;
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-pin-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-pin-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = tmp;
 	vi.resetModules();
@@ -85,7 +85,7 @@ describe("the pin file", () => {
 	it("the checked-in pin is empty: only the release workflow writes one", () => {
 		const file = path.resolve(
 			__dirname,
-			"../../python/src/camouwolf/browser-pin.json",
+			"../../python/src/crimson/browser-pin.json",
 		);
 		expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({});
 	});
@@ -111,7 +111,7 @@ describe("launch", () => {
 			config: {},
 		});
 		expect(multiversion.getActivePath()).toBeNull();
-		expect(() => pkgman.installedVerStr()).toThrow(exc.CamouwolfNotInstalled);
+		expect(() => pkgman.installedVerStr()).toThrow(exc.CrimsonNotInstalled);
 		expect(() => pkgman.installedVerStr()).toThrow(/156\.0\.1-beta\.33/);
 	});
 
@@ -121,8 +121,8 @@ describe("launch", () => {
 			installed: ["157.0-beta.34"],
 			config: {},
 		});
-		expect(() => pkgman.camouwolfPath()).toThrow(exc.CamouwolfNotInstalled);
-		expect(() => pkgman.camouwolfPath()).toThrow(/pairs with/);
+		expect(() => pkgman.crimsonPath()).toThrow(exc.CrimsonNotInstalled);
+		expect(() => pkgman.crimsonPath()).toThrow(/pairs with/);
 	});
 
 	it("keeps an explicit choice and warns about it once", async () => {
@@ -182,7 +182,7 @@ describe("the browser option", () => {
 		const dir = path.join(ctx.root, "browsers", "official", "152.0.4-beta.31");
 		const exe =
 			OS_NAME === "mac"
-				? path.resolve(dir, "Camouwolf.app/Contents/Resources", LAUNCH_FILE.mac)
+				? path.resolve(dir, "Crimson.app/Contents/Resources", LAUNCH_FILE.mac)
 				: path.join(dir, LAUNCH_FILE[OS_NAME]);
 		fs.mkdirSync(path.dirname(exe), { recursive: true });
 		fs.writeFileSync(exe, "");
@@ -218,11 +218,11 @@ describe("the fetcher", () => {
 		[{ channel: "official/stable" }, true],
 	])("with config %j accepts only the paired asset unless chosen otherwise", async (config, acceptsNewer) => {
 		const { pkgman } = await setup({ pin: PIN, installed: [], config });
-		const fetcher = Object.create(pkgman.CamouwolfFetcher.prototype);
+		const fetcher = Object.create(pkgman.CrimsonFetcher.prototype);
 		fetcher.repoConfig = pkgman.RepoConfig.getDefault();
 		fetcher.pattern = fetcher.repoConfig.buildPattern("lin", "x86_64");
 		const asset = (version: string, build: string) => ({
-			name: `camouwolf-${version}-${build}-lin.x86_64.zip`,
+			name: `crimson-${version}-${build}-lin.x86_64.zip`,
 			browser_download_url: `https://example.invalid/${version}-${build}.zip`,
 		});
 		expect(

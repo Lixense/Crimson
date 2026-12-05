@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the exact upstream Chromium files Camouwolf patches, at the pinned tag, into
+# Fetch the exact upstream Chromium files Crimson patches, at the pinned tag, into
 # a scratch mirror tree. This is the patch-AUTHORING rig, not the build: a real
 # build syncs the whole tree with depot_tools (see browser/scripts/build.sh).
 #
@@ -10,8 +10,8 @@
 #
 # Usage:  bash browser/scripts/fetch-sources.sh [dest]
 #           dest defaults to browser/.pristine/<version>
-#         CAMOUWOLF_FILELIST overrides the file list (default: browser/scripts/patched-files.txt)
-#         CAMOUWOLF_SOURCE_BASE overrides the googlesource URL (the self-tests serve one)
+#         CRIMSON_FILELIST overrides the file list (default: browser/scripts/patched-files.txt)
+#         CRIMSON_SOURCE_BASE overrides the googlesource URL (the self-tests serve one)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,8 +19,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO/browser/upstream.sh"
 
 DEST="${1:-$REPO/browser/.pristine/$version}"
-FILELIST="${CAMOUWOLF_FILELIST:-$REPO/browser/scripts/patched-files.txt}"
-BASE="${CAMOUWOLF_SOURCE_BASE:-https://chromium.googlesource.com/chromium/src/+/refs/tags/$version}"
+FILELIST="${CRIMSON_FILELIST:-$REPO/browser/scripts/patched-files.txt}"
+BASE="${CRIMSON_SOURCE_BASE:-https://chromium.googlesource.com/chromium/src/+/refs/tags/$version}"
 
 mkdir -p "$DEST"
 echo "==> mirroring Chromium $version -> $DEST"
@@ -46,20 +46,20 @@ deps_revision() {
   fi
   printf '%s\n' "$rev"
 }
-if grep -q '^v8/' "$FILELIST" && [ -z "${CAMOUWOLF_V8_BASE:-}" ]; then
+if grep -q '^v8/' "$FILELIST" && [ -z "${CRIMSON_V8_BASE:-}" ]; then
   fetch_deps_once
   v8_rev=$(deps_revision v8_revision)
-  CAMOUWOLF_V8_BASE="https://chromium.googlesource.com/v8/v8/+/$v8_rev"
+  CRIMSON_V8_BASE="https://chromium.googlesource.com/v8/v8/+/$v8_rev"
 fi
-if grep -q '^third_party/skia/' "$FILELIST" && [ -z "${CAMOUWOLF_SKIA_BASE:-}" ]; then
+if grep -q '^third_party/skia/' "$FILELIST" && [ -z "${CRIMSON_SKIA_BASE:-}" ]; then
   fetch_deps_once
   skia_rev=$(deps_revision skia_revision)
-  CAMOUWOLF_SKIA_BASE="https://skia.googlesource.com/skia/+/$skia_rev"
+  CRIMSON_SKIA_BASE="https://skia.googlesource.com/skia/+/$skia_rev"
 fi
 source_url() {
   case "$1" in
-    v8/*) echo "$CAMOUWOLF_V8_BASE/${1#v8/}" ;;
-    third_party/skia/*) echo "$CAMOUWOLF_SKIA_BASE/${1#third_party/skia/}" ;;
+    v8/*) echo "$CRIMSON_V8_BASE/${1#v8/}" ;;
+    third_party/skia/*) echo "$CRIMSON_SKIA_BASE/${1#third_party/skia/}" ;;
     *) echo "$BASE/$1" ;;
   esac
 }

@@ -1,8 +1,8 @@
-# Upstream Playwright tests Camouwolf does not pass, each with the reason.
+# Upstream Playwright tests Crimson does not pass, each with the reason.
 #
 # This is not a list of things that are broken. The bar for an entry:
 #
-#   A test fails because Camouwolf, or its launcher, does something differently
+#   A test fails because Crimson, or its launcher, does something differently
 #   ON PURPOSE, and a fix would mean giving up the thing the fork exists to do.
 #
 # "It was failing when I got here" is not a reason. `ci/summarize.py` rejects an

@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third
  
  #include "third_party/blink/renderer/core/frame/navigator_language.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "services/network/public/cpp/features.h"
  #include "third_party/blink/renderer/core/probe/core_probes.h"
  #include "third_party/blink/renderer/platform/language.h"
@@ -13,7 +13,7 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third
  }
  
  void NavigatorLanguage::EnsureUpdatedLanguage() {
-+  // CAMOUWOLF: navigator.languages / navigator.language.
++  // CRIMSON: navigator.languages / navigator.language.
 +  //
 +  // Installed BEFORE the CDP ApplyAcceptLanguageOverride probe, so a detector
 +  // holding a CDP session cannot read the host list back, and before the
@@ -27,7 +27,7 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third
 +  //
 +  // The rebuild is gated on languages_dirty_, so the std::vector round-trip
 +  // happens once per invalidation, not once per property read.
-+  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
 +  if (kcfg.Has("navigator.languages")) {
 +    if (languages_dirty_ || languages_.empty()) {
 +      Vector<String> configured;

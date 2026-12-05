@@ -4,7 +4,7 @@
 The launcher claims an identity's recorded fonts only where the bundle can
 render them: a claimed family that does not render is caught by one
 measureText call. This script writes that list,
-python/src/camouwolf/data/bundle-fonts.json, from the extracted bundle
+python/src/crimson/data/bundle-fonts.json, from the extracted bundle
 (browser/scripts/fetch-fonts.py --extract), the same way the browser resolves
 a family: through the persona's own fonts.conf, pointed at the groups that
 persona reads.
@@ -37,7 +37,7 @@ REPO = Path(__file__).resolve().parents[1]
 BUNDLE = REPO / "browser" / "bundle"
 FONTS = BUNDLE / "fonts"
 SPEC = REPO / "browser" / "scripts" / "data" / "font-bundle.json"
-OUT = REPO / "python" / "src" / "camouwolf" / "data" / "bundle-fonts.json"
+OUT = REPO / "python" / "src" / "crimson" / "data" / "bundle-fonts.json"
 PERSONAS = {"lin": "linux", "mac": "macos", "win": "windows"}
 DIR_LITERAL = '<dir prefix="cwd">fonts</dir>'
 CACHE_LITERAL = '<cachedir prefix="xdg">fontconfig</cachedir>'

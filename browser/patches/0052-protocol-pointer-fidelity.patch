@@ -6,7 +6,7 @@ diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browse
    mouse_event->click_count = click_count.value_or(0);
    mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));
 -  mouse_event->force = force.value_or(0);
-+  // CAMOUWOLF: WebPointerProperties initialises force to quiet_NaN(), which
++  // CRIMSON: WebPointerProperties initialises force to quiet_NaN(), which
 +  // PointerEventFactory maps to 0.5 while buttons != 0 and 0 while hovering
 +  // (W3C Pointer Events §4.1.2). Overwriting it with 0 made every protocol
 +  // mouse press report pressure == 0 with buttons == 1.
@@ -22,7 +22,7 @@ diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browse
    return point_in_widget + view_bounds_in_screen.OffsetFromOrigin();
 +}
 +
-+// CAMOUWOLF: DragController and OnWidgetForDispatchDragEvent passed the widget
++// CRIMSON: DragController and OnWidgetForDispatchDragEvent passed the widget
 +// point twice for (client_pt, screen_pt), leaving screenX == clientX and
 +// screenY == clientY on drag, dragenter, dragover, dragleave, drop and dragend
 +// while mousemove/mousedown added the window and toolbar offset.

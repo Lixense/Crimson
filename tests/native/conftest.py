@@ -1,4 +1,4 @@
-"""Shared fixtures for Camouwolf's own suite (python -m ci.run_native)."""
+"""Shared fixtures for Crimson's own suite (python -m ci.run_native)."""
 
 from __future__ import annotations
 

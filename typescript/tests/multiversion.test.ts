@@ -1,5 +1,5 @@
 /**
- * multiversion.ts against python/src/camouwolf/multiversion.py: ordering is
+ * multiversion.ts against python/src/crimson/multiversion.py: ordering is
  * Python's (code-point string comparison, not locale collation), the install
  * scan and specifier lookup, and removal bookkeeping.
  */
@@ -15,7 +15,7 @@ let savedXdg: string | undefined;
 let mv: MV;
 
 beforeEach(async () => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-mv-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-mv-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = tmp;
 	vi.resetModules();

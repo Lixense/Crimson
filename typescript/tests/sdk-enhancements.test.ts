@@ -614,7 +614,7 @@ describe("humanizeBrowser, actionability auto-wait, and per-call humanConfig", (
 		const { browser, page, log } = makeActionableBrowser();
 		const fakeOpts = {
 			env: {
-				CAMOU_CONFIG_1: JSON.stringify({
+				CRIMSON_CONFIG_1: JSON.stringify({
 					"navigator.userAgent":
 						"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
 				}),

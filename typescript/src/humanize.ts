@@ -1,11 +1,11 @@
 /**
  * Per-channel humanized input, run by the driver, never by the browser.
- * The TypeScript twin of python/src/camouwolf/humanize.py.
+ * The TypeScript twin of python/src/crimson/humanize.py.
  *
- *     import { Camouwolf, myuri, raw } from "camouwolf";
+ *     import { Crimson, myuri, raw } from "crimson";
  *
- *     await Camouwolf({ humanize: true });          // myuri on every channel
- *     await Camouwolf({
+ *     await Crimson({ humanize: true });          // myuri on every channel
+ *     await Crimson({
  *       humanize: {
  *         mouse: myuri({ move: myMove }),
  *         keyboard: myuri({ wpm: 70 }),
@@ -165,12 +165,50 @@ const HUMAN_CONFIG_ALIAS: Readonly<
 
 let humanConfigReader: () => NormalizedHumanConfig | undefined = () =>
 	undefined;
+let pageCursorReader: (page: unknown) => readonly [number, number] | undefined =
+	() => undefined;
+let pageOsReader: (page: unknown) => string | undefined = () => undefined;
+const pendingClickCounts = new WeakMap<object, number[]>();
 
 /** @internal Registered by `_humanize_playwright.ts` using AsyncLocalStorage. */
 export function setHumanConfigReader(
 	reader: () => NormalizedHumanConfig | undefined,
 ): void {
 	humanConfigReader = reader;
+}
+
+/** @internal Registered by `_humanize_playwright.ts` to read `Actions.cursor`. */
+export function setPageCursorReader(
+	reader: (page: unknown) => readonly [number, number] | undefined,
+): void {
+	pageCursorReader = reader;
+}
+
+/** @internal Registered by `_humanize_playwright.ts` to read the launch identity OS. */
+export function setPageOsReader(
+	reader: (page: unknown) => string | undefined,
+): void {
+	pageOsReader = reader;
+}
+
+/** @internal Queue per-click `clickCount` values for `host.down`/`host.up`. */
+export function setPendingClickCounts(page: unknown, counts: number[]): void {
+	if (page && typeof page === "object") pendingClickCounts.set(page, counts);
+}
+
+/** @internal Pop the next queued `clickCount` for `page`, if any. */
+export function consumePendingClickCount(page: unknown): number | undefined {
+	if (!page || typeof page !== "object") return undefined;
+	const queue = pendingClickCounts.get(page);
+	if (!queue || queue.length === 0) return undefined;
+	const next = queue.shift();
+	if (queue.length === 0) pendingClickCounts.delete(page);
+	return next;
+}
+
+/** @internal Clear any queued `clickCount` values for `page`. */
+export function clearPendingClickCounts(page: unknown): void {
+	if (page && typeof page === "object") pendingClickCounts.delete(page);
 }
 
 /** The per-call `humanConfig` active for the current humanized action, if any. */
@@ -297,6 +335,11 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 		rng: () => number,
 		target?: readonly [number, number],
 	): Promise<readonly [number, number]> => {
+		const synced = pageCursorReader(page);
+		if (synced) {
+			if (page && typeof page === "object") lastPos.set(page, synced);
+			return synced;
+		}
 		const existing =
 			page && typeof page === "object" ? lastPos.get(page) : undefined;
 		if (existing) return existing;
@@ -321,21 +364,30 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			const start = await getStart(page, rng, target);
 			const override = currentHumanConfig();
 			const { generateTrajectory } = await import("./neuromotor.js");
+			const vp = viewportHint(page);
 			const steps = generateTrajectory(start, target, {
 				targetWidth: override?.targetWidth ?? targetWidth,
 				rng,
 				overshootProb: override?.overshootProb ?? overshootProb,
 				tremorAmp: override?.tremorAmp ?? tremorAmp,
 				durationScale: override?.durationScale ?? 1,
+				viewport: vp,
 			});
-			if (page && typeof page === "object") lastPos.set(page, target);
+			const finalStep = steps[steps.length - 1];
 			let t = 0;
-			return play(
+			const result = await play(
 				steps.map((s) => {
 					t += s.dtMs;
 					return ["move", s.x, s.y, Number(t.toFixed(3))] as any;
 				}),
 			);
+			if (page && typeof page === "object") {
+				lastPos.set(
+					page,
+					finalStep ? [finalStep.x, finalStep.y] : target,
+				);
+			}
+			return result;
 		},
 		point: async (_page, box, _attempt, { rng }) => {
 			const { sampleTargetPoint } = await import("./neuromotor.js");
@@ -383,11 +435,26 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 					steps.push(["up", button, Number(t.toFixed(3))]);
 				}
 			}
-			if (page && typeof page === "object") lastPos.set(page, [cx, cy]);
-			return play(steps);
+			if (totalClicks > 1) {
+				setPendingClickCounts(
+					page,
+					Array.from({ length: totalClicks }, (_, idx) => idx + 1),
+				);
+			} else {
+				clearPendingClickCounts(page);
+			}
+			try {
+				const result = await play(steps);
+				if (page && typeof page === "object") lastPos.set(page, [cx, cy]);
+				return result;
+			} finally {
+				clearPendingClickCounts(page);
+			}
 		},
 	});
 }
+
+const SHIFTED_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?';
 
 export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 	return myuri({
@@ -414,9 +481,21 @@ export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 					keyName === "Tab" ||
 					(code >= 32 && code <= 126)
 				) {
+					const needsShift =
+						!st.isBackspace &&
+						keyName.length === 1 &&
+						((code >= 65 && code <= 90) || SHIFTED_SYMBOLS.includes(keyName));
+					if (needsShift) {
+						steps.push(["key", "Shift", "down", Number(t.toFixed(3))]);
+						t += 22 + 38 * rng();
+					}
 					steps.push(["key", keyName, "down", Number(t.toFixed(3))]);
 					t += st.holdMs;
 					steps.push(["key", keyName, "up", Number(t.toFixed(3))]);
+					if (needsShift) {
+						t += 12 + 28 * rng();
+						steps.push(["key", "Shift", "up", Number(t.toFixed(3))]);
+					}
 				} else {
 					steps.push(["text", ch, Number(t.toFixed(3))]);
 					t += st.holdMs;
@@ -427,9 +506,9 @@ export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 	});
 }
 
-export function neuromotorScroll(): Engine {
+export function neuromotorScroll(os?: string): Engine {
 	return myuri({
-		wheel: async (_page, dx, dy, { rng, play }) => {
+		wheel: async (page, dx, dy, { rng, play }) => {
 			const override = currentHumanConfig();
 			const { generateScrollSteps } = await import("./neuromotor.js");
 			const ticks = generateScrollSteps(
@@ -437,6 +516,7 @@ export function neuromotorScroll(): Engine {
 				dy,
 				rng,
 				override?.durationScale ?? 1,
+				os ?? pageOsReader(page),
 			);
 			let t = 0;
 			return play(
@@ -470,7 +550,7 @@ export function neuromotorAll(options?: {
 
 const IN_BROWSER =
 	"the browser does not humanize input: each Playwright call is one event. " +
-	"Pass True, or myuri() or raw() per channel (camouwolf.humanize)";
+	"Pass True, or myuri() or raw() per channel (crimson.humanize)";
 
 export function asEngine(channel: Channel, value: unknown): Engine {
 	const entry = value as Partial<Engine> | null;

@@ -8,9 +8,9 @@ import warnings
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from camouwolf import DefaultAddons, _humanize_playwright as hp, sync_api, utils
-from camouwolf.exceptions import InvalidAddonPath
-from camouwolf.humanize import (
+from crimson import DefaultAddons, _humanize_playwright as hp, sync_api, utils
+from crimson.exceptions import InvalidAddonPath
+from crimson.humanize import (
     CHANNELS,
     current_human_config,
     myuri,
@@ -313,7 +313,7 @@ class _ActionableLocator:
 
     def evaluate(self, expr, arg=None, *, timeout=None):
         from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
-        from camouwolf.driver_defaults import FILL_NEEDS_CLICK
+        from crimson.driver_defaults import FILL_NEEDS_CLICK
 
         if expr == hp._FRAME_ORIGIN:
             return self._page.ret(None)

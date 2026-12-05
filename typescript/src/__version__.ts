@@ -1,21 +1,21 @@
 /**
- * Camouwolf version constants.
+ * Crimson version constants.
  *
- * TypeScript twin of python/src/camouwolf/__version__.py.
+ * TypeScript twin of python/src/crimson/__version__.py.
  */
 
 // biome-ignore lint/complexity/noStaticOnlyClass: mirrors the Python twin's CONSTRAINTS class so both launchers read the same
 export class CONSTRAINTS {
 	/**
-	 * The minimum and maximum supported versions of the Camouwolf browser.
+	 * The minimum and maximum supported versions of the Crimson browser.
 	 */
 	static readonly MIN_VERSION: string = "alpha.1";
 	static readonly MAX_VERSION: string = "1";
 
 	/**
 	 * [playwrightVersion, browserBuild]: from that Playwright on, the browser must
-	 * be at least that build. Empty: Camouwolf is driven over CDP, which no
-	 * Playwright release has yet outgrown for a Camouwolf build.
+	 * be at least that build. Empty: Crimson is driven over CDP, which no
+	 * Playwright release has yet outgrown for a Crimson build.
 	 */
 	static readonly PLAYWRIGHT_BROWSER_FLOORS: ReadonlyArray<
 		readonly [readonly number[], string]

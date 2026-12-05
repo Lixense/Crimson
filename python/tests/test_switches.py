@@ -2,8 +2,8 @@
 
 import pytest
 
-from camouwolf import switches
-from camouwolf.switches import audit_switches, merge_list_switches
+from crimson import switches
+from crimson.switches import audit_switches, merge_list_switches
 
 
 def test_the_base_switches_are_added_first():

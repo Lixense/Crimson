@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from camouwolf import multiversion, pkgman, utils
+from crimson import multiversion, pkgman, utils
 
 
 def test_missing_linux_profile_directory_is_created(tmp_path, monkeypatch):
@@ -14,13 +14,13 @@ def test_missing_linux_profile_directory_is_created(tmp_path, monkeypatch):
 
     profile_dir = pkgman.ensure_browser_profile_dir({"HOME": str(home)})
 
-    assert profile_dir == home / ".config" / "camouwolf"
+    assert profile_dir == home / ".config" / "crimson"
     assert profile_dir.is_dir()
 
 
 def test_existing_profile_directory_can_be_read_only(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    profile_dir = home / ".config" / "camouwolf"
+    profile_dir = home / ".config" / "crimson"
     profile_dir.mkdir(parents=True)
     monkeypatch.setattr(pkgman, "OS_NAME", "lin")
     home.chmod(0o500)
@@ -43,7 +43,7 @@ def test_missing_profile_directory_in_read_only_home_fails_fast(tmp_path, monkey
     monkeypatch.setattr(pkgman, "OS_NAME", "lin")
     home.chmod(0o500)
     try:
-        with pytest.raises(RuntimeError, match=r"camouwolf.*before.*read-only"):
+        with pytest.raises(RuntimeError, match=r"crimson.*before.*read-only"):
             pkgman.ensure_browser_profile_dir({"HOME": str(home)})
     finally:
         home.chmod(0o700)
@@ -55,14 +55,14 @@ def test_other_platforms_do_not_create_linux_profile_directory(tmp_path, monkeyp
     monkeypatch.setattr(pkgman, "OS_NAME", "mac")
 
     assert pkgman.ensure_browser_profile_dir({"HOME": str(home)}) is None
-    assert not (home / ".config" / "camouwolf").exists()
+    assert not (home / ".config" / "crimson").exists()
 
 
 def test_fetch_prepares_profile_directory(monkeypatch):
     calls = []
     monkeypatch.setattr(multiversion, "install_versioned", lambda *args, **kwargs: None)
     monkeypatch.setattr(pkgman, "ensure_browser_profile_dir", lambda: calls.append(True))
-    fetcher = object.__new__(pkgman.CamouwolfFetcher)
+    fetcher = object.__new__(pkgman.CrimsonFetcher)
 
     fetcher.install()
 

@@ -8,7 +8,7 @@ import pytest
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 
 # Tests that start another interpreter test this checkout too, whatever
-# camouwolf is installed.
+# crimson is installed.
 os.environ['PYTHONPATH'] = os.pathsep.join(
     filter(None, (str(PYTHON_DIR / 'src'), os.environ.get('PYTHONPATH')))
 )
@@ -25,7 +25,7 @@ def make_bundle(directory: Path, version: str = FAKE_VERSION, release: str = FAK
     (directory / 'version.json').write_text(
         json.dumps({'version': version, 'release': release, 'milestone': int(version.split('.')[0])})
     )
-    binary = directory / 'camouwolf'
+    binary = directory / 'crimson'
     binary.write_text('#!/bin/sh\nexit 0\n')
     binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
     return binary
@@ -36,9 +36,9 @@ def isolated_environment(monkeypatch, tmp_path):
     """No test reaches the real desktop, the network for a browser download, or
     another test's cache: the display variables are removed, the install
     directory is a temporary one, and the host GPU is not probed."""
-    for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'CAMOUWOLF_EXECUTABLE_PATH', 'CAMOUWOLF_GPU'):
+    for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'CRIMSON_EXECUTABLE_PATH', 'CRIMSON_GPU'):
         monkeypatch.delenv(name, raising=False)
-    from camouwolf import addons, utils
+    from crimson import addons, utils
 
     monkeypatch.setattr(utils, 'INSTALL_DIR', tmp_path / 'cache')
     monkeypatch.setattr(addons, 'ADDONS_DIR', tmp_path / 'cache' / 'addons')
@@ -56,8 +56,8 @@ def bundle(tmp_path) -> Path:
 @pytest.fixture
 def options(bundle):
     """launch_options() against the fake bundle, without the default addon
-    (which is installed by `camouwolf fetch`, not present in a test)."""
-    from camouwolf import DefaultAddons, launch_options
+    (which is installed by `crimson fetch`, not present in a test)."""
+    from crimson import DefaultAddons, launch_options
 
     def build(**kwargs):
         kwargs.setdefault('executable_path', bundle)

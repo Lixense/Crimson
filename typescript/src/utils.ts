@@ -1,5 +1,5 @@
 /**
- * Launch-option assembly, the twin of python/src/camouwolf/utils.py:
+ * Launch-option assembly, the twin of python/src/crimson/utils.py:
  * launchOptions() must return what launch_options() does
  * (tests/launch-golden.test.ts). `utilsDeps` holds what the Python tests
  * monkeypatch.
@@ -66,7 +66,7 @@ import { INSTALL_DIR, loadDataFile, OS_NAME } from "./paths.js";
 import {
 	buildFile,
 	ensureBrowserProfileDir,
-	ensureCamouwolfInstalled,
+	ensureCrimsonInstalled,
 	installedVerStr,
 	launchPath,
 	selectedLaunchPath,
@@ -145,7 +145,7 @@ export const FONT_FILE_SUFFIXES: readonly string[] = [
 export const utilsDeps = {
 	osName: (): TargetOS => OS_NAME,
 	installDir: (): string => INSTALL_DIR,
-	/** os.environ, for CAMOUWOLF_EXECUTABLE_PATH and the default `env`. */
+	/** os.environ, for CRIMSON_EXECUTABLE_PATH and the default `env`. */
 	environ: (): NodeJS.ProcessEnv => process.env,
 	hasDisplay,
 	largestDisplay,
@@ -157,7 +157,7 @@ export const utilsDeps = {
 		process.stdout.write(`${line}\n`);
 	},
 	ensureBrowserProfileDir,
-	ensureCamouwolfInstalled,
+	ensureCrimsonInstalled,
 	warnIfPackageOutdated,
 	addDefaultAddons,
 	confirmPaths,
@@ -181,7 +181,7 @@ export const utilsDeps = {
 };
 
 /*
- * Environment: the identity travels in CAMOU_CONFIG_<n>, never in argv.
+ * Environment: the identity travels in CRIMSON_CONFIG_<n>, never in argv.
  */
 
 /**
@@ -340,7 +340,7 @@ export function generateFontconfig(
 }
 
 /**
- * The config as CAMOU_CONFIG_1..N environment variables.
+ * The config as CRIMSON_CONFIG_1..N environment variables.
  *
  * Windows limits one variable to 32767 characters and, through some launch
  * paths, to 2047, so the JSON is split there; elsewhere at 32767.
@@ -359,13 +359,13 @@ export function configEnvVars(
 	const size = chunkSize ?? (utilsDeps.osName() === "win" ? 2047 : 32767);
 	const out: Record<string, string> = {};
 	chunkCodePoints(configStr, size).forEach((chunk, i) => {
-		out[`CAMOU_CONFIG_${i + 1}`] = chunk;
+		out[`CRIMSON_CONFIG_${i + 1}`] = chunk;
 	});
 	return out;
 }
 
 /**
- * Gets the environment variables for Camouwolf: the config, and what the
+ * Gets the environment variables for Crimson: the config, and what the
  * identity's OS needs from the process environment.
  *
  * `executablePath` is the executable about to launch; its bundle's fontconfig
@@ -385,7 +385,7 @@ export function getEnvVars(
 	// this variable (browser/patches/0018-ucrt-math.patch). An environment
 	// variable because every process needs the answer, before any config exists.
 	if (userAgentOs === "win" && osName !== "win") {
-		envVars.CAMOUWOLF_UCRT_MATH = "1";
+		envVars.CRIMSON_UCRT_MATH = "1";
 	}
 
 	// The browser installs `timezone` as its renderers' host zone (patch 0006).
@@ -448,7 +448,7 @@ export function validateConfig(
 		const entry = Object.hasOwn(properties, key) ? properties[key] : undefined;
 		if (!entry) {
 			throw new UnknownProperty(
-				`Unknown property '${key}': this Camouwolf build reads no such config key. ` +
+				`Unknown property '${key}': this Crimson build reads no such config key. ` +
 					`Known properties: ${Object.keys(properties).sort(comparePyStr).join(", ")}`,
 			);
 		}
@@ -576,9 +576,9 @@ export function checkValidOs(osValue: ListOrString): void {
 	) {
 		throw new InvalidOS(`OS values must be lowercase: '${osValue}'`);
 	}
-	// Assert that the OS is supported by Camouwolf
+	// Assert that the OS is supported by Crimson
 	if (!["windows", "macos", "linux"].includes(osValue)) {
-		throw new InvalidOS(`Camouwolf does not support the OS: '${osValue}'`);
+		throw new InvalidOS(`Crimson does not support the OS: '${osValue}'`);
 	}
 }
 
@@ -593,7 +593,7 @@ export function checkOsPolicy(
 	const bad = names.filter((name) => !allowed.includes(name));
 	if (bad.length) {
 		throw new UnsupportedOSSpoof(
-			`Camouwolf cannot pass a ${OS_NAMES[host]} host off as: ${bad.join(", ")}. ` +
+			`Crimson cannot pass a ${OS_NAMES[host]} host off as: ${bad.join(", ")}. ` +
 				"Supported host -> identity pairs: windows -> windows, linux -> linux, " +
 				"linux -> windows, macos -> macos. Pass allow_os_mismatch=True to override.",
 		);
@@ -630,7 +630,7 @@ export function isDomainSet(config: Config, ...properties: string[]): boolean {
 
 /**
  * Warns for each coherence violation the launch left in place because the
- * caller set the values involved. Camouwolf does not overwrite what the caller
+ * caller set the values involved. Crimson does not overwrite what the caller
  * passed, but an identity no real machine presents is detectable.
  */
 export function warnKeptIncoherent(violations: coherence.Violation[]): void {
@@ -647,7 +647,7 @@ export function warnKeptIncoherent(violations: coherence.Violation[]): void {
 }
 
 /**
- * Warns the user if they are manually setting properties that Camouwolf
+ * Warns the user if they are manually setting properties that Crimson
  * already sets internally.
  */
 export function warnManualConfig(config: Config): void {
@@ -685,7 +685,7 @@ export function checkCustomFingerprint(fingerprint: Config): void {
 	) {
 		throw new NonChromeFingerprint(
 			"This fingerprint is not from Chrome " +
-				`(user agent: ${pyStrRepr(userAgent || "none")}). Camouwolf is Chromium; a fingerprint from another ` +
+				`(user agent: ${pyStrRepr(userAgent || "none")}). Crimson is Chromium; a fingerprint from another ` +
 				'browser WILL lead to detection. Generate one with fpgen and browser="Chrome".',
 		);
 	}
@@ -837,11 +837,11 @@ export function writeChromiumPrefs(userDataDir: string, prefs: Config): string {
  * What a set of launch options carries
  */
 
-/** The CAMOU_CONFIG_<n> chunks of a set of launch options, joined in order. */
-export function camouConfigBlob(fromOptions: Config): string {
+/** The CRIMSON_CONFIG_<n> chunks of a set of launch options, joined in order. */
+export function crimsonConfigBlob(fromOptions: Config): string {
 	const env: Record<string, any> = fromOptions.env ?? {};
 	return Object.entries(env)
-		.filter(([k]) => /^CAMOU_CONFIG_\d+$/.test(k))
+		.filter(([k]) => /^CRIMSON_CONFIG_\d+$/.test(k))
 		.map(
 			([k, v]) =>
 				[
@@ -856,7 +856,7 @@ export function camouConfigBlob(fromOptions: Config): string {
 
 /** The config a set of launch options carries in its environment. */
 export function launchConfig(fromOptions: Config): Config {
-	const blob = camouConfigBlob(fromOptions);
+	const blob = crimsonConfigBlob(fromOptions);
 	if (!blob) return {};
 	try {
 		const config = JSON.parse(blob);
@@ -972,7 +972,7 @@ export const STOCK_MEDIA_DEFAULTS = {
 export const PER_CONTEXT_IDENTITY_OPTIONS: Readonly<Record<string, string>> = {
 	userAgent:
 		"navigator.userAgent comes from the identity; NewContext draws a context's own",
-	isMobile: "Camouwolf only has desktop identities",
+	isMobile: "Crimson only has desktop identities",
 	deviceScaleFactor:
 		"it changes the device pixel ratio without the screen the identity claims",
 	screen:
@@ -1007,7 +1007,7 @@ export function refusePerContextIdentity(options: Config): void {
 }
 
 /**
- * The adjustment every newPage()/newContext() of a Camouwolf browser gets.
+ * The adjustment every newPage()/newContext() of a Crimson browser gets.
  *
  * - no viewport: Playwright's default 1280x720 viewport is a device-metrics
  *   override, which replaces the window size the identity launched with and
@@ -1112,7 +1112,7 @@ export function refuseContextOptions(contextOptions: Config): void {
 			contextOptions[option] !== undefined
 		) {
 			throw new NotImplementedError(
-				`NewContext(${option}=) is not implemented in Camouwolf: a context runs in the ` +
+				`NewContext(${option}=) is not implemented in Crimson: a context runs in the ` +
 					"browser's own Chromium build. Launch another browser for another build.",
 			);
 		}
@@ -1212,7 +1212,7 @@ export async function contextIdentity(
 	const launch = launchConfig(fromOptions);
 	if (!Object.keys(launch).length) {
 		throw new ValueError(
-			"NewContext needs a browser launched by Camouwolf: a context identity is drawn to fit it",
+			"NewContext needs a browser launched by Crimson: a context identity is drawn to fit it",
 		);
 	}
 	const targetOs = launchOs(fromOptions);
@@ -1376,10 +1376,10 @@ export function warnAddonsWithoutProfile(fromOptions: Config): void {
 	}
 }
 
-const LAUNCH_OPTIONS = Symbol("camouwolfLaunchOptions");
+const LAUNCH_OPTIONS = Symbol("crimsonLaunchOptions");
 
 /**
- * Give every newPage()/newContext() of `browser` Camouwolf's defaults, and keep
+ * Give every newPage()/newContext() of `browser` Crimson's defaults, and keep
  * the launch options NewContext draws a context's identity to fit.
  */
 export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
@@ -1395,12 +1395,12 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 	return browser;
 }
 
-/** The launch options a Camouwolf browser was launched with. */
+/** The launch options a Crimson browser was launched with. */
 export function launchOptionsOf(browser: unknown): Config {
 	const fromOptions = (browser as any)?.[LAUNCH_OPTIONS];
 	if (!fromOptions) {
 		throw new ValueError(
-			"NewContext needs a browser from NewBrowser or Camouwolf: a context identity is drawn to fit it",
+			"NewContext needs a browser from NewBrowser or Crimson: a context identity is drawn to fit it",
 		);
 	}
 	return fromOptions;
@@ -1417,7 +1417,7 @@ export type Headless = boolean | "virtual" | "virtual-gpu";
 export interface GpuDisplayOptions {
 	/** The GPU for headless="virtual-gpu": an index, a render or card node, a
 	 * PCI address, vendor:device ids or a vendor name. Defaults to
-	 * $CAMOUWOLF_GPU, or the host's only GPU. */
+	 * $CRIMSON_GPU, or the host's only GPU. */
 	gpu?: string | number;
 	/** Fail the launch (the default) when the browser on the GPU display does
 	 * not render on the GPU; false warns instead. */
@@ -1578,7 +1578,7 @@ export function presetIdentity(preset: unknown): PresetIdentity {
 	if (!userAgent.includes("Chrome/") || userAgent.includes("Firefox/")) {
 		throw new NonChromeFingerprint(
 			`fingerprint_preset was not recorded from Chrome (its user agent is ${pyRepr(userAgent)}); ` +
-				"a Firefox preset describes a browser Camouwolf is not",
+				"a Firefox preset describes a browser Crimson is not",
 		);
 	}
 	const targetOs = clienthints.uaOs(userAgent);
@@ -1895,7 +1895,7 @@ export async function drawFingerprint(
 			continue;
 		}
 		const drawnOs = fingerprintOs(fingerprint);
-		// Camouwolf builds are x86-64 desktops. fpgen also records Chrome on ARM
+		// Crimson builds are x86-64 desktops. fpgen also records Chrome on ARM
 		// Linux ("Linux armv81", "Linux aarch64"), whose platform a build that
 		// computes as x86-64 cannot back up.
 		const navigator = pyTruthy(fingerprint.navigator)
@@ -1937,7 +1937,7 @@ export async function drawFingerprint(
 }
 
 export interface LaunchOptions {
-	/** Camouwolf properties to use; they win over generated values. An unknown
+	/** Crimson properties to use; they win over generated values. An unknown
 	 * key throws UnknownProperty (see data/properties.json). */
 	config?: Record<string, any>;
 	/** Operating system of the identity: "windows", "macos", "linux", or a list
@@ -1979,7 +1979,7 @@ export interface LaunchOptions {
 	geoip?: string | boolean;
 	/** Name of the GeoIP database to use (e.g. "GeoIP AIO by daijro"). */
 	geoip_db?: string;
-	/** Driver-side humanization. Applied by Camouwolf()/NewBrowser(); only
+	/** Driver-side humanization. Applied by Crimson()/NewBrowser(); only
 	 * validated here. */
 	humanize?: HumanizeSetting;
 	/** Locale(s) to use. The first is the browser's UI and Intl locale; all of
@@ -2026,7 +2026,7 @@ export interface LaunchOptions {
 	 * chrome.windows.create, an options page). Off by default, so automation
 	 * sees only the pages it opened. */
 	allow_addon_new_tab?: boolean;
-	/** Custom Camouwolf browser executable path. CAMOUWOLF_EXECUTABLE_PATH in
+	/** Custom Crimson browser executable path. CRIMSON_EXECUTABLE_PATH in
 	 * the environment does the same. */
 	executable_path?: string;
 	/** Select a specific installed browser version ("official/alpha.1", ...). */
@@ -2063,11 +2063,11 @@ export interface LaunchOptions {
 	env?: EnvVars;
 	/** Silence warnings, and drop conflicting switches instead of refusing them. */
 	i_know_what_im_doing?: boolean;
-	/** Prints the config being sent to Camouwolf, with proxy credentials
+	/** Prints the config being sent to Crimson, with proxy credentials
 	 * masked, and has the browser log to stderr (--enable-logging=stderr). */
 	debug?: boolean | null;
 	/**
-	 * Virtual display number. Ex: ':99'. Handled by Camouwolf(), which passes
+	 * Virtual display number. Ex: ':99'. Handled by Crimson(), which passes
 	 * a display not yet started; it is sized to the identity and started here.
 	 */
 	virtual_display?: string | VirtualDisplay;
@@ -2486,7 +2486,7 @@ export async function drawIdentity(
 	const fatal = violations.filter((v) => coherence.FATAL_RULES.has(v.rule));
 	if (fatal.length && !i_know_what_im_doing) {
 		throw new IncoherentIdentity(
-			"Camouwolf refuses to launch an identity that contradicts itself:\n  - " +
+			"Crimson refuses to launch an identity that contradicts itself:\n  - " +
 				fatal.map((v) => v.detail).join("\n  - ") +
 				"\nFix `config`, or pass i_know_what_im_doing=True to launch anyway.",
 		);
@@ -2565,7 +2565,7 @@ export function normalizeLaunchOptionsInput(
 }
 
 /**
- * Builds the Playwright launch options for a Camouwolf browser. Accepts all
+ * Builds the Playwright launch options for a Crimson browser. Accepts all
  * Playwright Chromium launch options, along with those of LaunchOptions (in
  * snake_case or camelCase).
  */
@@ -2635,7 +2635,7 @@ export async function launchOptions(
 	}
 	if (fingerprint_preset === true) {
 		throw new ValueError(
-			"fingerprint_preset=True picks a bundled preset, and Camouwolf bundles none: Camoufox's " +
+			"fingerprint_preset=True picks a bundled preset, and Crimson bundles none: Camoufox's " +
 				"presets are recorded from Firefox. Pass a preset recorded from Chrome as a dict, or leave " +
 				"it unset to draw an fpgen fingerprint.",
 		);
@@ -2698,14 +2698,14 @@ export async function launchOptions(
 	utilsDeps.ensureBrowserProfileDir(env);
 
 	// ---- the binary --------------------------------------------------------
-	// CAMOUWOLF_EXECUTABLE_PATH points every launch at a specific build without
+	// CRIMSON_EXECUTABLE_PATH points every launch at a specific build without
 	// threading the path through each call site.
-	const envExecutable = (environ.CAMOUWOLF_EXECUTABLE_PATH ?? "").trim();
+	const envExecutable = (environ.CRIMSON_EXECUTABLE_PATH ?? "").trim();
 	if (browser) {
 		if (executable_path || envExecutable) {
 			throw new ValueError(
 				`browser=${pyRepr(browser)} selects an installed build, but ` +
-					`${executable_path ? "executable_path" : "CAMOUWOLF_EXECUTABLE_PATH"} ` +
+					`${executable_path ? "executable_path" : "CRIMSON_EXECUTABLE_PATH"} ` +
 					"names a binary too. Pass one of them.",
 			);
 		}
@@ -2719,7 +2719,7 @@ export async function launchOptions(
 	} else {
 		// Python's launch_path() downloads the browser when none is installed;
 		// here that download is async, so it is awaited first.
-		await utilsDeps.ensureCamouwolfInstalled();
+		await utilsDeps.ensureCrimsonInstalled();
 		browserBinary = utilsDeps.launchPath();
 	}
 	utilsDeps.warnIfPackageOutdated();
@@ -2893,7 +2893,7 @@ export async function launchOptions(
 	let launchArgs = audit.args;
 	if (debug) {
 		for (const [arg, reason] of audit.dropped) {
-			utilsDeps.print(`[camouwolf] dropped ${arg}: ${reason}`);
+			utilsDeps.print(`[crimson] dropped ${arg}: ${reason}`);
 		}
 	}
 
@@ -3000,8 +3000,8 @@ export async function launchOptions(
 
 /**
  * Composable helper that builds Playwright-ready launch options (executablePath,
- * args, env with CAMOU_CONFIG_n, headless, ignoreDefaultArgs, proxy) for plugging
- * Crimson / Camouwolf into any custom Playwright setup.
+ * args, env with CRIMSON_CONFIG_n, headless, ignoreDefaultArgs, proxy) for plugging
+ * Crimson / Crimson into any custom Playwright setup.
  */
 export async function buildLaunchOptions(
 	options: LaunchOptions = {},

@@ -1,6 +1,6 @@
 /**
  * myuri's smart actions on Playwright pages. The TypeScript twin of
- * python/src/camouwolf/_humanize_playwright.py; both are held to the sequence
+ * python/src/crimson/_humanize_playwright.py; both are held to the sequence
  * in browser/tests/humanize/sequence.json.
  *
  * Each page of the browser (or persistent context) a humanize setting is
@@ -53,12 +53,15 @@ import {
 	asEngine,
 	CHANNELS,
 	type Channel,
+	consumePendingClickCount,
 	type Engine,
 	type HumanConfig,
 	type HumanizeSetting,
 	type NormalizedHumanConfig,
 	normalize,
 	setHumanConfigReader,
+	setPageCursorReader,
+	setPageOsReader,
 	validateHumanConfig,
 } from "./humanize.js";
 import { launchOptionsOf, launchOs, type OsName, utilsDeps } from "./utils.js";
@@ -90,10 +93,19 @@ const within = <R>(change: Partial<Scope>, fn: () => R): R =>
 		fn,
 	);
 
-const SETUP = Symbol.for("camouwolf.humanize");
-const ACTIONS = Symbol.for("camouwolf.humanize-actions");
-const ROUTED_FRAMES = Symbol.for("camouwolf.humanize-routed");
-const DISPATCH_ISOLATED = Symbol.for("camouwolf.humanize-dispatch");
+const SETUP = Symbol.for("crimson.humanize");
+const ACTIONS = Symbol.for("crimson.humanize-actions");
+const ROUTED_FRAMES = Symbol.for("crimson.humanize-routed");
+const DISPATCH_ISOLATED = Symbol.for("crimson.humanize-dispatch");
+
+setPageCursorReader((page: unknown) => {
+	const actions = (page as any)?.[ACTIONS] as any;
+	if (actions?.placed && actions.cursor) {
+		return [actions.cursor.x, actions.cursor.y];
+	}
+	return undefined;
+});
+setPageOsReader((page: unknown) => (page as any)?.[SETUP]?.os);
 
 // Byte-identical to the Python constants (tests/package-parity.test.ts).
 export const VIEWPORT = "() => [innerWidth, innerHeight]";
@@ -131,6 +143,7 @@ function host(page: any): Host<any> {
 	const down = direct(mouse.down.bind(mouse));
 	const up = direct(mouse.up.bind(mouse));
 	const timeout = () => scope.getStore()?.timeout;
+	let activeClickCount: number | undefined;
 	return {
 		move: direct(mouse.move.bind(mouse)),
 		click: async (button, clickCount, holdMs) => {
@@ -138,8 +151,20 @@ function host(page: any): Host<any> {
 			await clock.sleep(holdMs);
 			await up({ button, clickCount });
 		},
-		down: (button) => down({ button }),
-		up: (button) => up({ button }),
+		down: (button) => {
+			const clickCount = consumePendingClickCount(page);
+			activeClickCount = clickCount;
+			return clickCount !== undefined
+				? down({ button, clickCount })
+				: down({ button });
+		},
+		up: (button) => {
+			const clickCount = activeClickCount;
+			activeClickCount = undefined;
+			return clickCount !== undefined
+				? up({ button, clickCount })
+				: up({ button });
+		},
 		wheel: direct(mouse.wheel.bind(mouse)),
 		keyDown: direct(keyboard.down.bind(keyboard)),
 		keyUp: direct(keyboard.up.bind(keyboard)),
@@ -184,6 +209,29 @@ const RAW_PARTS: Record<Channel, Parts<any>> = {
 	},
 };
 
+function syncCursor(from: Actions<any>, to: Actions<any>): void {
+	if (from === to) return;
+	const src = from as any;
+	const dst = to as any;
+	dst.cursor = src.cursor ? { ...src.cursor } : null;
+	dst.placed = src.placed;
+	dst.movedAt = src.movedAt;
+	dst.releasedAt = src.releasedAt;
+}
+
+async function withCursorSync<R>(
+	activeActions: Actions<any>,
+	baseActions: Actions<any>,
+	run: () => Promise<R>,
+): Promise<R> {
+	if (activeActions === baseActions) return run();
+	try {
+		return await run();
+	} finally {
+		syncCursor(activeActions, baseActions);
+	}
+}
+
 class Setup {
 	// One stream for every page, so two pages never replay the same draws.
 	readonly rng: () => number;
@@ -217,18 +265,24 @@ class Setup {
 		if (!humanCfg) return [this, baseActions];
 		const hasChannel = CHANNELS.some((ch) => humanCfg[ch] !== undefined);
 		const hasSeed = humanCfg.seed !== undefined;
+		const resolvedKb =
+			humanCfg.keyboard !== undefined
+				? asEngine("keyboard", humanCfg.keyboard)
+				: this.engines.keyboard;
 		const hasMyuriWpm =
 			humanCfg.wpm !== undefined &&
-			this.engines.keyboard.engine === "myuri" &&
-			this.engines.keyboard.options.type === undefined;
+			resolvedKb.engine === "myuri" &&
+			resolvedKb.options.type === undefined;
 		if (!(hasChannel || hasSeed || hasMyuriWpm)) return [this, baseActions];
 
 		const engines = Object.fromEntries(
 			CHANNELS.map((ch) => [
 				ch,
-				humanCfg[ch] !== undefined
-					? asEngine(ch, humanCfg[ch])
-					: { ...this.engines[ch], options: { ...this.engines[ch].options } },
+				ch === "keyboard"
+					? { ...resolvedKb, options: { ...resolvedKb.options } }
+					: humanCfg[ch] !== undefined
+						? asEngine(ch, humanCfg[ch])
+						: { ...this.engines[ch], options: { ...this.engines[ch].options } },
 			]),
 		) as Record<Channel, Engine>;
 		if (hasMyuriWpm && engines.keyboard.engine === "myuri") {
@@ -239,7 +293,9 @@ class Setup {
 		}
 		const rng = hasSeed ? makeRng(humanCfg.seed as number) : this.rng;
 		const scoped = new Setup(engines, 0, this.os, rng);
-		return [scoped, scoped.actions(page)];
+		const scopedActions = scoped.actions(page);
+		syncCursor(baseActions, scopedActions);
+		return [scoped, scopedActions];
 	}
 
 	actions(page: any): Actions<any> {
@@ -259,7 +315,7 @@ class Setup {
 		}
 		return new Actions(host(page), this.rng, {
 			os: this.os,
-			// Camouwolf identities point with a mouse, whose wheel turns in notches.
+			// Crimson identities point with a mouse, whose wheel turns in notches.
 			device: "mouse",
 			wpm: this.engines.keyboard.options.wpm,
 			parts,
@@ -489,7 +545,7 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 	) => {
 		const keyboard = setup.drives("keyboard");
 		const scroll = kind !== "press" && setup.drives("scroll");
-		const mouse = kind === "fill" && setup.drives("mouse");
+		const mouse = (kind === "fill" || kind === "type") && setup.drives("mouse");
 		if (!(keyboard || mouse || scroll)) return null;
 		return timed(
 			options.timeout,
@@ -504,7 +560,7 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 				);
 				if (scroll) await actions.intoView(locator);
 				let focusedByClick = true;
-				if (kind === "fill")
+				if (kind === "fill" || kind === "type")
 					focusedByClick = await clickToFocus(setup, actions, locator, options);
 				if (!keyboard || text === "") return original(locator, text, options);
 				const timeout = timeoutOf(locator, options);
@@ -514,6 +570,9 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 					if (!focusedByClick && typeof locator.focus === "function")
 						await locator.focus({ timeout });
 					await locator.selectText({ force, timeout });
+				} else if (kind === "type") {
+					if (!focusedByClick && typeof locator.focus === "function")
+						await locator.focus({ timeout });
 				} else {
 					await locator.focus({ timeout });
 				}
@@ -600,21 +659,22 @@ function patchLocatorClass(cls: any): void {
 			if (!setup || humanConfig === false)
 				return original.apply(this, cleanArgs);
 			const humanCfg = validateHumanConfig(humanConfig);
+			const baseActions: Actions<any> = page[ACTIONS];
 			const [activeSetup, activeActions] = setup.override(
 				page,
-				page[ACTIONS],
+				baseActions,
 				humanCfg,
 			);
-			return (
-				flow(
-					activeSetup,
-					activeActions,
-					this,
-					originals[name],
-					cleanArgs,
-					humanCfg,
-				) ?? originals[name](this, ...cleanArgs)
+			const result = flow(
+				activeSetup,
+				activeActions,
+				this,
+				originals[name],
+				cleanArgs,
+				humanCfg,
 			);
+			if (result === null) return originals[name](this, ...cleanArgs);
+			return withCursorSync(activeActions, baseActions, () => result);
 		};
 	}
 }
@@ -628,7 +688,7 @@ const PAGE_ROUTES: Record<string, Channel[]> = {
 	check: ["mouse", "scroll"],
 	uncheck: ["mouse", "scroll"],
 	fill: ["mouse", "keyboard", "scroll"],
-	type: ["keyboard", "scroll"],
+	type: ["mouse", "keyboard", "scroll"],
 	press: ["keyboard"],
 };
 const ROUTES_WITH_TEXT = ["fill", "type", "press"];
@@ -678,8 +738,10 @@ function attachPage(page: any, setup: Setup): void {
 			humanCfg,
 		);
 		if (activeSetup.drives("mouse"))
-			return within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
-				activeActions.move(x, y),
+			return withCursorSync(activeActions, actions, () =>
+				within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+					activeActions.move(x, y),
+				),
 			);
 		actions.moved(x, y);
 		return o.move(x, y, options ? cleanOptions : undefined);
@@ -703,8 +765,10 @@ function attachPage(page: any, setup: Setup): void {
 				return original(x, y, cleanOptions);
 			}
 			const count = double ? 2 : (cleanOptions.clickCount ?? 1);
-			return within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
-				activeActions.clickAt(x, y, cleanOptions.button ?? "left", count),
+			return withCursorSync(activeActions, actions, () =>
+				within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+					activeActions.clickAt(x, y, cleanOptions.button ?? "left", count),
+				),
 			);
 		};
 	mouse.click = clicking(o.click, false);
@@ -720,8 +784,10 @@ function attachPage(page: any, setup: Setup): void {
 			humanCfg,
 		);
 		return activeSetup.drives("scroll")
-			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
-					activeActions.wheel(dx, dy),
+			? withCursorSync(activeActions, actions, () =>
+					within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+						activeActions.wheel(dx, dy),
+					),
 				)
 			: o.wheel(dx, dy);
 	};
@@ -736,8 +802,10 @@ function attachPage(page: any, setup: Setup): void {
 			humanCfg,
 		);
 		return activeSetup.drives("keyboard")
-			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
-					activeActions.type(text),
+			? withCursorSync(activeActions, actions, () =>
+					within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+						activeActions.type(text),
+					),
 				)
 			: o.type(text, options ? cleanOptions : undefined);
 	};
@@ -752,8 +820,10 @@ function attachPage(page: any, setup: Setup): void {
 			humanCfg,
 		);
 		return activeSetup.drives("keyboard")
-			? within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
-					activeActions.key(key),
+			? withCursorSync(activeActions, actions, () =>
+					within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
+						activeActions.key(key),
+					),
 				)
 			: o.press(key, options ? cleanOptions : undefined);
 	};
@@ -811,7 +881,7 @@ function isolateDispatch(connection: any): void {
  * pages and contexts opened later, as the `humanize` setting says. Other
  * browsers in this process are untouched. `os` ("macos", "windows" or
  * "linux") is the launch identity's, whose people myuri plans for.
- * Camouwolf()/NewBrowser() call this themselves; for one from `connect()`,
+ * Crimson()/NewBrowser() call this themselves; for one from `connect()`,
  * launch it without humanize.
  *
  * Every draw comes from one stream, of `humanize.seed` or a random seed.
@@ -873,7 +943,7 @@ export interface HumanizeBrowserOptions {
  * or neuromotor engines) to any Playwright `Browser` or `BrowserContext`.
  *
  * Automatically detects the identity OS when `target` was launched by Crimson /
- * Camouwolf; otherwise uses `os` or the host OS.
+ * Crimson; otherwise uses `os` or the host OS.
  */
 export function humanizeBrowser<T>(
 	target: T,

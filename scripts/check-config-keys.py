@@ -2,19 +2,19 @@
 """Cross-check the config keys of the browser, the schema and the launcher.
 
 The launcher and the browser are joined by strings: the launcher serializes an
-identity into CAMOU_CONFIG_1..N, and C++ reads keys back out of it. Nothing
+identity into CRIMSON_CONFIG_1..N, and C++ reads keys back out of it. Nothing
 compiles the two against each other, so a key one side writes and the other
 never reads is silent: the browser starts, the launch succeeds, and the surface
 is stock. This script joins the three places a key lives:
 
-  READ      keys the C++ reads through CamouwolfConfig, in browser/patches
+  READ      keys the C++ reads through CrimsonConfig, in browser/patches
             (added lines only) and browser/additions
   SCHEMA    browser/settings/properties.json, the list the launcher validates a
-            config against; python/src/camouwolf/data/properties.json must be
+            config against; python/src/crimson/data/properties.json must be
             byte-identical to it. An entry marked "carriedBy": "launcher" is
             not a browser key: the launcher turns it into a switch or a context
             option.
-  WRITTEN   keys the launcher names: python/src/camouwolf/{fpgen.yml,
+  WRITTEN   keys the launcher names: python/src/crimson/{fpgen.yml,
             clienthints.py, fingerprints.py, utils.py, webgl.py} and the
             installed camoucore's locales.py
 
@@ -45,7 +45,7 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 BROWSER = REPO / "browser"
-LAUNCHER = REPO / "python" / "src" / "camouwolf"
+LAUNCHER = REPO / "python" / "src" / "crimson"
 SCHEMA = BROWSER / "settings" / "properties.json"
 SCHEMA_COPY = LAUNCHER / "data" / "properties.json"
 
@@ -87,7 +87,7 @@ KEY_RE = re.compile(r"^%s[A-Za-z][A-Za-z0-9_]*$" % _HEAD)
 # The literal head of an f-string that builds a key: f"screen.avail{axis}".
 PREFIX_RE = re.compile(r"^%s[A-Za-z0-9_]*$" % _HEAD)
 
-# Every accessor of CamouwolfConfig (browser/additions/camouwolfcfg/camouwolf_config.h).
+# Every accessor of CrimsonConfig (browser/additions/crimsoncfg/crimson_config.h).
 READ_RE = re.compile(
     r"\b(?:Get(?:String|Int|Uint32|Double|Bool|StringList|StringListLower|IntRect|Nested|List|Dict)"
     r"|Has|ListContains)\(\s*\"([^\"]+)\""
@@ -102,7 +102,7 @@ def schema() -> tuple[set[str], set[str]]:
 
 
 def read_keys() -> dict[str, set[str]]:
-    """Keys the browser reads through CamouwolfConfig, with the files that do."""
+    """Keys the browser reads through CrimsonConfig, with the files that do."""
     found: dict[str, set[str]] = {}
 
     def scan(text: str, rel: str) -> None:
@@ -121,7 +121,7 @@ def read_keys() -> dict[str, set[str]]:
         if path.is_file() and path.suffix in (".cc", ".h", ".mm", ".cpp"):
             scan(path.read_text(errors="replace"), str(path.relative_to(REPO)))
     # The accessor's own name for the environment variable, not a key.
-    found.pop("CAMOU_CONFIG", None)
+    found.pop("CRIMSON_CONFIG", None)
     return found
 
 

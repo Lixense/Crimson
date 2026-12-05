@@ -7,7 +7,7 @@ diff --git a/third_party/blink/renderer/core/animation/animation_effect.cc b/thi
  
 +#include <cmath>
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
 +
  #include "third_party/blink/renderer/bindings/core/v8/v8_computed_effect_timing.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_optional_effect_timing.h"
@@ -16,11 +16,11 @@ diff --git a/third_party/blink/renderer/core/animation/animation_effect.cc b/thi
      normalized_->end_delay = timing_.end_delay.AsTimeValue();
      normalized_->iteration_duration =
          timing_.iteration_duration.value_or(AnimationTimeDelta());
-+    // CAMOUWOLF: instantAnimations finishes every finite animation at once,
++    // CRIMSON: instantAnimations finishes every finite animation at once,
 +    // so automation never waits on one. Off by default: a page reads the zero
 +    // duration back through getComputedTiming().
 +    if (std::isfinite(timing_.iteration_count) &&
-+        base::CamouwolfConfig::Get().GetBool("instantAnimations").value_or(
++        base::CrimsonConfig::Get().GetBool("instantAnimations").value_or(
 +            false)) {
 +      normalized_->iteration_duration = AnimationTimeDelta();
 +    }

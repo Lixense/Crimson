@@ -9,7 +9,7 @@ diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_li
 +#include <string>
 +#include <vector>
 +
-+#include "base/camouwolf_config.h"
++#include "base/crimson_config.h"
  #include "base/command_line.h"
  #include "base/compiler_specific.h"
  #include "base/debug/leak_annotations.h"
@@ -74,7 +74,7 @@ diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_li
    // Hold the state and the code of the background implementation.
    base::SequenceBound<TtsPlatformImplBackgroundWorker> worker_;
 +
-+  // CAMOUWOLF: with the identity's voices present, this engine speaks them
++  // CRIMSON: with the identity's voices present, this engine speaks them
 +  // silently instead of through speech-dispatcher, which a server lacks: a
 +  // real machine's speak() starts, reports boundaries and ends, where a host
 +  // with no engine fires only an error. The voices themselves are read per
@@ -95,7 +95,7 @@ diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_li
                SpeechDispatcherLibraryPath()) {
    CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
          base::NotFatalUntil::M159);
-+  const base::CamouwolfConfig& config = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& config = base::CrimsonConfig::Get();
 +  if (config.Has("voices")) {
 +    speaks_as_identity_ = true;
 +    // A context shares the launch's OS, so these hold for every context.
@@ -170,7 +170,7 @@ diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_li
 +  if (speaks_as_identity_) {
 +    // The calling context's identity: TtsControllerImpl scopes this call.
 +    for (const std::string& packed :
-+         base::CamouwolfConfig::Get().GetStringList("voices")) {
++         base::CrimsonConfig::Get().GetStringList("voices")) {
 +      // "name|lang|uri|local|default", as 0012 reads it in the renderer.
 +      std::vector<std::string> parts = base::SplitString(
 +          packed, "|", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);

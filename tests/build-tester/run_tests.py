@@ -2,7 +2,7 @@
 """Build-tester driver: launch identities through the launcher and check them.
 
 For each profile this launches the browser the way a user's script does
-(`camouwolf.launch_options()`), opens a page served from a loopback HTTP
+(`crimson.launch_options()`), opens a page served from a loopback HTTP
 server, and compares three things with each other:
 
   * what the launcher **claimed** (the config it put in the environment),

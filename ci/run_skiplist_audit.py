@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every skiplist entry must still be failing.
 
-`ci/skiplist.yml` deselects tests Camouwolf does not pass by design. The failure
+`ci/skiplist.yml` deselects tests Crimson does not pass by design. The failure
 mode of such a list is not that it grows -- it is that it stops being true. A
 test gets fixed, or the behaviour it asserted changes, and the entry sits there
 skipping a test that would now pass. Nothing notices, because a skipped test
@@ -20,7 +20,7 @@ outcome does not depend on which entries ran before it.
 Cheap, because a correct skiplist is short -- it runs only what the list names.
 
 Run:
-    python3 -m ci.run_skiplist_audit --binary path/to/camouwolf
+    python3 -m ci.run_skiplist_audit --binary path/to/crimson
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from . import results
 from ._pytest import parse_junit, require_binary, run_pytest
 from ._util import REPO_ROOT, RESULTS_DIR, WORK_DIR, log
 from .browser import binary_version, private_display
-from .pw_camouwolf_plugin import load_skiplist
+from .pw_crimson_plugin import load_skiplist
 from .run_playwright import BASE_ARGS, suite_env
 from .suite import prepare
 from .versions import resolve

@@ -5,7 +5,7 @@ diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.
  #include <vector>
  
  #include "base/base_switches.h"
-+#include "base/camouwolf_config.h"
++#include "base/crimson_config.h"
  #include "base/command_line.h"
  #include "base/feature_list.h"
  #include "base/logging.h"
@@ -13,7 +13,7 @@ diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.
      WebRuntimeFeatures::EnableXSLT(value == "true");
    }
  
-+  // CAMOUWOLF: a handful of web platform features ship per-OS, and their absence is
++  // CRIMSON: a handful of web platform features ship per-OS, and their absence is
 +  // as much a platform tell as navigator.platform is. Web Share is the loudest:
 +  // Chrome has had it on Windows/macOS/ChromeOS/Android since 93 but never on
 +  // desktop Linux, so a UA claiming Windows with no navigator.share is a
@@ -23,10 +23,10 @@ diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.
 +  //
 +  // Keyed on navigator.platform rather than on a dedicated key so it cannot
 +  // drift out of step with the identity the rest of the series serves. With no
-+  // CamouwolfConfig present nothing below runs and the build keeps stock Chromium's
++  // CrimsonConfig present nothing below runs and the build keeps stock Chromium's
 +  // per-platform feature set exactly.
 +  if (const auto platform =
-+          base::CamouwolfConfig::Get().GetString("navigator.platform")) {
++          base::CrimsonConfig::Get().GetString("navigator.platform")) {
 +    if (*platform == "Win32" || *platform == "MacIntel") {
 +      WebRuntimeFeatures::EnableWebShare(true);
 +      // Web Bluetooth (navigator.bluetooth and the Bluetooth* interfaces) is

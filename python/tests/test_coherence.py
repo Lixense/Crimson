@@ -1,6 +1,6 @@
 """The identity is checked against itself on every launch."""
 
-from camouwolf import clienthints, coherence
+from crimson import clienthints, coherence
 
 
 def windows():
@@ -95,6 +95,24 @@ def test_a_callers_ratio_is_kept_and_reported():
 
     assert config['window.devicePixelRatio'] == 1.0909 and config['screen.width'] == 1920
     assert [v.kept for v in violations if v.rule == 'device-pixel-ratio'] == [('window.devicePixelRatio',)]
+
+
+def test_low_res_hd_panel_is_clamped_to_1x_dpr():
+    config = {**windows(), 'screen.width': 1366, 'screen.height': 768,
+              'screen.availWidth': 1366, 'screen.availHeight': 728,
+              'window.outerWidth': 1366, 'window.outerHeight': 728,
+              'window.devicePixelRatio': 1.5}
+    assert 'screen-dpr' in rules(coherence.validate(config, 'win'))
+    assert coherence.apply(config, 'win') == []
+    assert config['window.devicePixelRatio'] == 1
+    assert (config['screen.width'], config['screen.height']) == (1366, 768)
+
+    # 1280x720 at 1.5x is a real 1080p panel at 150% Windows scaling.
+    hidpi = {**windows(), 'screen.width': 1280, 'screen.height': 720,
+             'screen.availWidth': 1280, 'screen.availHeight': 680,
+             'window.outerWidth': 1280, 'window.outerHeight': 680,
+             'window.devicePixelRatio': 1.5}
+    assert coherence.validate(hidpi, 'win') == []
 
 
 APPLE_M2 = 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'

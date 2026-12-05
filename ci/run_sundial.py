@@ -11,9 +11,9 @@ The opaque id is `HMAC(salt, vector_key)`. That is enough to notice "the vector
 that passed last release is failing now", which is the only thing the gate
 needs, and it is not enough to learn what the vector was.
 
-Scope: only categories Camouwolf actually claims to implement are gated
+Scope: only categories Crimson actually claims to implement are gated
 (`ci/sundial.yml: gated_categories`). Cross-OS rendering parity, for one, is
-measured and reported but never fails a build -- Camouwolf does not claim
+measured and reported but never fails a build -- Crimson does not claim
 byte-identical emulation of another platform's rasterizer.
 
 How it runs:
@@ -24,7 +24,7 @@ How it runs:
   4. Redact, score, write evidence.
 
 Run:
-    python3 -m ci.run_sundial --binary /path/to/camouwolf
+    python3 -m ci.run_sundial --binary /path/to/crimson
     python3 -m ci.run_sundial waive --key '<vector key>' --reason '...'
 """
 
@@ -463,12 +463,12 @@ def _from_buckets(payload: dict, gated: List[str], ungated: List[str]) -> Dict[s
     """Fold sundial's score payload into the three numbers we publish.
 
     Buckets arrive keyed "<Category>|<class>". Category decides scope -- whether
-    Camouwolf claims that area at all -- and class decides whether a failure is
+    Crimson claims that area at all -- and class decides whether a failure is
     the browser's fault or the machine's.
 
     A category in neither list is counted separately. sundial's taxonomy is nine
     top-level sections and ci/sundial.yml names all nine, so a tenth means
-    sundial grew one and nobody decided whether Camouwolf claims it. Folding that
+    sundial grew one and nobody decided whether Crimson claims it. Folding that
     into "out of scope" would answer the question by default, in the direction
     that never fails a build -- a stealth blind spot that looks like a pass.
     """
@@ -486,7 +486,7 @@ def _from_buckets(payload: dict, gated: List[str], ungated: List[str]) -> Dict[s
 
         if cls == "crossOs":
             # Host-OS detectors read the machine underneath, not the disguise.
-            # Camouwolf does not claim byte-identical cross-OS emulation, so
+            # Crimson does not claim byte-identical cross-OS emulation, so
             # these are reported and never gated -- counting them against the
             # score would be marking it down for a promise nobody made.
             cross_total += n_scored
@@ -541,7 +541,7 @@ def explain_buckets(payload: dict, gated: List[str], ungated: List[str]) -> List
         elif category.lower() in known:
             scope = "out of scope"
         else:
-            scope = "UNKNOWN CATEGORY -- decide whether Camouwolf claims it"
+            scope = "UNKNOWN CATEGORY -- decide whether Crimson claims it"
         rows.append((scored - passed, category, cls or "-", passed, scored, scope))
 
     if not rows:
@@ -833,7 +833,7 @@ def status(argv: Optional[List[str]] = None) -> int:
 
 def gate(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, help="the camouwolf binary under test")
+    parser.add_argument("--binary", type=Path, help="the crimson binary under test")
     parser.add_argument(
         "--local-url",
         help=(
@@ -1001,7 +1001,7 @@ def gate(argv: Optional[List[str]] = None) -> int:
         f"grade {metrics['grade']} -- {metrics['checks_passed']}/{metrics['checks_total']} "
         f"in-scope checks passed ({metrics['pass_rate'] * 100:.1f}%). "
         f"{metrics['out_of_scope_failed']} out-of-scope check(s) failed; those are measured "
-        "but not gated, because Camouwolf does not claim them."
+        "but not gated, because Crimson does not claim them."
     )
 
     floor = float(cfg.get("min_pass_rate", 0) or 0)
@@ -1019,7 +1019,7 @@ def gate(argv: Optional[List[str]] = None) -> int:
         n = metrics["unknown_category_checks"]
         result.note(
             f"{n} scored check(s) are in a category ci/sundial.yml does not name, so "
-            "nobody has decided whether Camouwolf claims them"
+            "nobody has decided whether Crimson claims them"
         )
         violations.append(
             f"{n} scored check(s) fell outside both category lists in ci/sundial.yml. "
@@ -1052,7 +1052,7 @@ def waive(argv: Optional[List[str]] = None) -> int:
     """
     parser = argparse.ArgumentParser(description="compute a waiver entry for a sundial vector")
     parser.add_argument("--key", required=True, help="the vector key, as it appears in the report")
-    parser.add_argument("--reason", required=True, help="why Camouwolf does not claim this")
+    parser.add_argument("--reason", required=True, help="why Crimson does not claim this")
     parser.add_argument("--days", type=int, default=90, help="waiver lifetime (default 90)")
     args = parser.parse_args(argv)
 

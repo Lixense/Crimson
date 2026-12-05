@@ -5,8 +5,8 @@ diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
  
    if (is_p2p_enabled) {
      sources += [
-+      "p2p/camouwolf_proxied_p2p.cc",
-+      "p2p/camouwolf_proxied_p2p.h",
++      "p2p/crimson_proxied_p2p.cc",
++      "p2p/crimson_proxied_p2p.h",
        "p2p/socket.cc",
        "p2p/socket.h",
        "p2p/socket_manager.cc",
@@ -17,7 +17,7 @@ diff --git a/services/network/mdns_responder.h b/services/network/mdns_responder
        const std::string& name,
        const std::set<net::IPAddress>& external_mapped_addreses);
  
-+  // CAMOUWOLF: the address a name this browser made stands for, so a proxied
++  // CRIMSON: the address a name this browser made stands for, so a proxied
 +  // context resolves its own names without a query on this machine's network.
 +  // See docs/PATCHES.md, 0031.
 +  static std::optional<net::IPAddress> AddressForOwnName(
@@ -42,7 +42,7 @@ diff --git a/services/network/mdns_responder.cc b/services/network/mdns_responde
    base::TimeTicks send_ready_time;
  };
 +
-+// CAMOUWOLF: every responder's names, across contexts; names are UUIDs.
++// CRIMSON: every responder's names, across contexts; names are UUIDs.
 +std::map<std::string, net::IPAddress>& OwnNames() {
 +  static base::NoDestructor<std::map<std::string, net::IPAddress>> names;
 +  return *names;
@@ -105,7 +105,7 @@ diff --git a/services/network/p2p/socket_manager.h b/services/network/p2p/socket
        DeleteCallback delete_callback,
 -      net::URLRequestContext* url_request_context);
 +      net::URLRequestContext* url_request_context,
-+      std::vector<net::IPAddress> camouwolf_identity_addresses = {});
++      std::vector<net::IPAddress> crimson_identity_addresses = {});
  
    P2PSocketManager(const P2PSocketManager&) = delete;
    P2PSocketManager& operator=(const P2PSocketManager&) = delete;
@@ -113,9 +113,9 @@ diff --git a/services/network/p2p/socket_manager.h b/services/network/p2p/socket
    DeleteCallback delete_callback_;
    raw_ptr<net::URLRequestContext> url_request_context_;
    const net::NetworkAnonymizationKey network_anonymization_key_;
-+  // CAMOUWOLF: whether this context's WebRTC is behind a proxy. See
++  // CRIMSON: whether this context's WebRTC is behind a proxy. See
 +  // docs/PATCHES.md, 0031.
-+  std::unique_ptr<ProxiedP2P> camouwolf_route_;
++  std::unique_ptr<ProxiedP2P> crimson_route_;
  
    std::unique_ptr<ProxyResolvingClientSocketFactory>
        proxy_resolving_socket_factory_;
@@ -126,10 +126,10 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
  #include "net/traffic_annotation/network_traffic_annotation.h"
  #include "net/url_request/url_request_context.h"
  #include "net/url_request/url_request_context_getter.h"
-+#include "services/network/p2p/camouwolf_proxied_p2p.h"  // CAMOUWOLF
++#include "services/network/p2p/crimson_proxied_p2p.h"  // CRIMSON
  #include "services/network/p2p/socket.h"
-+#include "services/network/p2p/socket_tcp.h"  // CAMOUWOLF
-+#include "services/network/p2p/socket_udp.h"  // CAMOUWOLF
++#include "services/network/p2p/socket_tcp.h"  // CRIMSON
++#include "services/network/p2p/socket_udp.h"  // CRIMSON
  #include "services/network/proxy_resolving_client_socket_factory.h"
  #include "services/network/public/cpp/p2p_param_traits.h"
  #include "third_party/webrtc/media/base/rtp_utils.h"
@@ -139,7 +139,7 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
      DeleteCallback delete_callback,
 -    net::URLRequestContext* url_request_context)
 +    net::URLRequestContext* url_request_context,
-+    std::vector<net::IPAddress> camouwolf_identity_addresses)
++    std::vector<net::IPAddress> crimson_identity_addresses)
      : delete_callback_(std::move(delete_callback)),
        url_request_context_(url_request_context),
        network_anonymization_key_(network_anonymization_key),
@@ -147,10 +147,10 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
            this,
            std::move(trusted_socket_manager_receiver)),
        socket_manager_receiver_(this, std::move(socket_manager_receiver)) {
-+  // CAMOUWOLF: see docs/PATCHES.md, 0031.
-+  camouwolf_route_ = std::make_unique<ProxiedP2P>(
++  // CRIMSON: see docs/PATCHES.md, 0031.
++  crimson_route_ = std::make_unique<ProxiedP2P>(
 +      url_request_context_, network_anonymization_key_,
-+      std::move(camouwolf_identity_addresses));
++      std::move(crimson_identity_addresses));
    trusted_socket_manager_receiver_.set_disconnect_handler(base::BindOnce(
        &P2PSocketManager::OnConnectionError, base::Unretained(this)));
    socket_manager_receiver_.set_disconnect_handler(base::BindOnce(
@@ -160,16 +160,16 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
      pending_network_change_notification_ = true;
 +    return;
 +  }
-+  // CAMOUWOLF: behind a proxy, the identity's network, not this machine's.
-+  if (!camouwolf_route_->known()) {
-+    camouwolf_route_->Wait(base::BindOnce(&P2PSocketManager::OnNetworkChanged,
++  // CRIMSON: behind a proxy, the identity's network, not this machine's.
++  if (!crimson_route_->known()) {
++    crimson_route_->Wait(base::BindOnce(&P2PSocketManager::OnNetworkChanged,
 +                                          weak_factory_.GetWeakPtr(), type));
 +    return;
 +  }
-+  if (camouwolf_route_->proxied()) {
-+    SendNetworkList(camouwolf_route_->Network(),
-+                    camouwolf_route_->DefaultAddress(AF_INET),
-+                    camouwolf_route_->DefaultAddress(AF_INET6));
++  if (crimson_route_->proxied()) {
++    SendNetworkList(crimson_route_->Network(),
++                    crimson_route_->DefaultAddress(AF_INET),
++                    crimson_route_->DefaultAddress(AF_INET6));
      return;
    }
  
@@ -177,14 +177,14 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
      std::optional<net::AddressFamily> address_family,
      bool enable_mdns,
      mojom::P2PSocketManager::GetHostAddressCallback callback) {
-+  // CAMOUWOLF: behind a proxy, names are the proxy's to resolve.
-+  if (!camouwolf_route_->known()) {
-+    camouwolf_route_->Wait(base::BindOnce(
++  // CRIMSON: behind a proxy, names are the proxy's to resolve.
++  if (!crimson_route_->known()) {
++    crimson_route_->Wait(base::BindOnce(
 +        &P2PSocketManager::GetHostAddress, weak_factory_.GetWeakPtr(),
 +        host_name, address_family, enable_mdns, std::move(callback)));
 +    return;
 +  }
-+  if (camouwolf_route_->proxied()) {
++  if (crimson_route_->proxied()) {
 +    std::move(callback).Run(ProxiedP2P::Resolve(host_name, address_family));
 +    return;
 +  }
@@ -195,9 +195,9 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
      const std::optional<base::UnguessableToken>& devtools_token,
      mojo::PendingRemote<mojom::P2PSocketClient> client,
      mojo::PendingReceiver<mojom::P2PSocket> receiver) {
-+  // CAMOUWOLF: a proxied context's sockets are made once its route is known.
-+  if (!camouwolf_route_->known()) {
-+    camouwolf_route_->Wait(base::BindOnce(
++  // CRIMSON: a proxied context's sockets are made once its route is known.
++  if (!crimson_route_->known()) {
++    crimson_route_->Wait(base::BindOnce(
 +        &P2PSocketManager::CreateSocket, weak_factory_.GetWeakPtr(), type,
 +        local_address, port_range, remote_address, traffic_annotation,
 +        devtools_token, std::move(client), std::move(receiver)));
@@ -215,21 +215,21 @@ diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socke
 -      net::NetworkTrafficAnnotationTag(traffic_annotation),
 -      url_request_context_->net_log(), proxy_resolving_socket_factory_.get(),
 -      &throttler_, devtools_token);
-+  // CAMOUWOLF: a proxied context's UDP goes through the proxy's relay.
++  // CRIMSON: a proxied context's UDP goes through the proxy's relay.
 +  std::unique_ptr<P2PSocket> socket;
-+  if (camouwolf_route_->proxied() && type == P2P_SOCKET_UDP) {
++  if (crimson_route_->proxied() && type == P2P_SOCKET_UDP) {
 +    net::NetworkTrafficAnnotationTag annotation(traffic_annotation);
 +    socket = std::make_unique<P2PSocketUdp>(
 +        this, std::move(client), std::move(receiver), &throttler_, annotation,
 +        url_request_context_->net_log(),
-+        camouwolf_route_->UdpSocketFactory(annotation), devtools_token);
++        crimson_route_->UdpSocketFactory(annotation), devtools_token);
 +  } else {
 +    socket = P2PSocket::Create(
 +        this, std::move(client), std::move(receiver), type,
 +        net::NetworkTrafficAnnotationTag(traffic_annotation),
 +        url_request_context_->net_log(), proxy_resolving_socket_factory_.get(),
 +        &throttler_, devtools_token);
-+    if (socket && camouwolf_route_->proxied()) {
++    if (socket && crimson_route_->proxied()) {
 +      // Every other type is a TCP client, through the proxy already.
 +      static_cast<P2PSocketTcpBase*>(socket.get())
 +          ->ReportLocalAddressAs(local_address.address());
@@ -262,7 +262,7 @@ diff --git a/services/network/p2p/socket_tcp.h b/services/network/p2p/socket_tcp
    void SendBatch(std::vector<mojom::P2PSendPacketPtr> packet_batch) override;
    void SetOption(P2PSocketOption option, int32_t value) override;
 +
-+  // CAMOUWOLF: the address WebRTC is told this end has, in place of this
++  // CRIMSON: the address WebRTC is told this end has, in place of this
 +  // machine's, behind a proxy. See docs/PATCHES.md, 0031.
 +  void ReportLocalAddressAs(const net::IPAddress& address) {
 +    reported_local_address_ = address;

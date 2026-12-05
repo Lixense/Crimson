@@ -17,7 +17,7 @@ diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/r
      return HasShadowRoot() ? GetShadowRootInternal() : nullptr;
    }
    ShadowRoot* OpenShadowRoot() const;
-+  // CAMOUWOLF: Element.shadowRoot, which also returns a closed root to
++  // CRIMSON: Element.shadowRoot, which also returns a closed root to
 +  // automation's isolated world.
 +  ShadowRoot* ShadowRootForBindings(ScriptState* script_state) const;
    ShadowRoot* ClosedShadowRoot() const;
@@ -31,7 +31,7 @@ diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/
  }
  
 +ShadowRoot* Element::ShadowRootForBindings(ScriptState* script_state) const {
-+  // CAMOUWOLF: Playwright's selectors run in a DevTools isolated world and
++  // CRIMSON: Playwright's selectors run in a DevTools isolated world and
 +  // read Element.shadowRoot, so this lets them reach into a closed root as a
 +  // user can. A page cannot run in that world; it still gets null.
 +  if (script_state->World().GetWorldType() ==

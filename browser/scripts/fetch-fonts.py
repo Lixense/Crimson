@@ -4,7 +4,7 @@
 ONE BUNDLE FOR BOTH BROWSERS
 ----------------------------
 The font set is a property of the operating system being claimed, not of the
-browser claiming it. camouwolf therefore ships camoufox's bundle byte for byte:
+browser claiming it. crimson therefore ships camoufox's bundle byte for byte:
 `data/font-bundle.json` is a copy of camoufox's
 browser/scripts/data/font-bundle.json (same release asset, same sha256), and
 `scripts/gen-bundle-fonts.py --check` fails CI if the two drift.
@@ -13,16 +13,16 @@ The bundle is split by which OSes read each file (L, LM, LMW, LW, M, MW, W;
 `fonts/groups.json` maps each OS to its groups). The launcher points a persona's
 fontconfig at its groups only, so a Windows identity never sees a macOS-only
 file. The families each persona can resolve from this bundle are recorded in
-python/src/camouwolf/data/bundle-fonts.json (scripts/gen-bundle-fonts.py), and
+python/src/crimson/data/bundle-fonts.json (scripts/gen-bundle-fonts.py), and
 the launcher claims nothing outside that list.
 
 WHERE THE BYTES LIVE
 --------------------
 The archive (~840 MB .tar.xz) is a release asset on daijro/camoufox, not repo
-content. It is kept in a cache outside the checkout (CAMOUWOLF_FONT_CACHE,
-default ~/.cache/camouwolf/fonts) so a fresh clone or a cleaned CI workspace
+content. It is kept in a cache outside the checkout (CRIMSON_FONT_CACHE,
+default ~/.cache/crimson/fonts) so a fresh clone or a cleaned CI workspace
 does not download it again. The download is rate-capped
-(CAMOUWOLF_FONT_RATE, default 10M per second) so it leaves the shared line headroom.
+(CRIMSON_FONT_RATE, default 10M per second) so it leaves the shared line headroom.
 
 Usage:
     python3 browser/scripts/fetch-fonts.py            # download + verify the archive
@@ -48,7 +48,7 @@ SPEC = BROWSER / "scripts" / "data" / "font-bundle.json"
 BUNDLE_DIR = BROWSER / "bundle"
 FONTS_DIR = BUNDLE_DIR / "fonts"
 STAMP = FONTS_DIR / ".bundle-sha256"
-DEFAULT_CACHE = Path.home() / ".cache" / "camouwolf" / "fonts"
+DEFAULT_CACHE = Path.home() / ".cache" / "crimson" / "fonts"
 
 
 def load_spec() -> dict:
@@ -56,7 +56,7 @@ def load_spec() -> dict:
 
 
 def cache_dir() -> Path:
-    return Path(os.environ.get("CAMOUWOLF_FONT_CACHE") or DEFAULT_CACHE).expanduser()
+    return Path(os.environ.get("CRIMSON_FONT_CACHE") or DEFAULT_CACHE).expanduser()
 
 
 def digest(path: Path, chunk: int = 1 << 20) -> str:
@@ -92,7 +92,7 @@ def extracted_sha() -> str | None:
 
 
 def download(spec: dict, path: Path) -> None:
-    rate = os.environ.get("CAMOUWOLF_FONT_RATE", "10M")
+    rate = os.environ.get("CRIMSON_FONT_RATE", "10M")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
     print(f"fetching {spec['url']} (capped at {rate}/s, {spec['size'] / 1e6:.0f} MB)", file=sys.stderr)

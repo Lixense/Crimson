@@ -13,7 +13,7 @@ let tmp: string;
 let savedXdg: string | undefined;
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-dl-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-dl-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	process.env.XDG_CACHE_HOME = tmp;
 	vi.resetModules();
@@ -30,9 +30,9 @@ it("a failed write rejects, and the partial install is removed", async () => {
 	const { installVersioned, BROWSERS_DIR } = await import(
 		"../src/multiversion.js"
 	);
-	const { CamouwolfFetcher } = await import("../src/pkgman.js");
+	const { CrimsonFetcher } = await import("../src/pkgman.js");
 
-	class DiskFull extends CamouwolfFetcher {
+	class DiskFull extends CrimsonFetcher {
 		static override async downloadFile(file: Writable): Promise<void> {
 			file.write(Buffer.alloc(1024));
 			file.destroy(
@@ -45,11 +45,11 @@ it("a failed write rejects, and the partial install is removed", async () => {
 	const fetcher = Object.create(DiskFull.prototype);
 	const own = (value: unknown) => ({ value, configurable: true });
 	Object.defineProperties(fetcher, {
-		githubRepo: own("example/camouwolf"),
+		githubRepo: own("example/crimson"),
 		version: own("152.0.4"),
 		build: own("beta.99"),
 		verstr: own("152.0.4-beta.99"),
-		url: own("https://example.invalid/camouwolf.zip"),
+		url: own("https://example.invalid/crimson.zip"),
 		_selectedVersion: own(null),
 	});
 

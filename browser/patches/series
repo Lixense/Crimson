@@ -1,6 +1,6 @@
-# Camouwolf patch series — applied in this order by browser/scripts/apply-patches.sh.
+# Crimson patch series — applied in this order by browser/scripts/apply-patches.sh.
 #
-# Order matters only for 0001 (it adds base/camouwolf_config.* to the build, which
+# Order matters only for 0001 (it adds base/crimson_config.* to the build, which
 # every later patch's #include depends on). The rest are independent, single-
 # surface diffs; keep them that way. A patch that touches two unrelated surfaces
 # cannot be reverted on its own when a bump breaks it, and a bump WILL break
@@ -9,7 +9,7 @@
 # Blank lines and #-comments are ignored.
 
 # --- plumbing ----------------------------------------------------------------
-0001-camouwolf-config-plumbing.patch
+0001-crimson-config-plumbing.patch
 
 # --- identity ----------------------------------------------------------------
 0002-navigator-identity.patch
@@ -46,7 +46,7 @@
 # --- host libm parity --------------------------------------------------------
 # Windows resolves the geometry sin/cos/atan2 that content can read back to
 # ucrtbase; Linux resolves them to glibc, which disagrees by 1 ULP often enough
-# to be a readable "not really Windows" tell. Gated on CAMOUWOLF_UCRT_MATH.
+# to be a readable "not really Windows" tell. Gated on CRIMSON_UCRT_MATH.
 0018-ucrt-math.patch
 
 # --- per-OS web platform features --------------------------------------------
@@ -69,7 +69,7 @@
 0022-system-ui-font.patch
 
 # --- the product name --------------------------------------------------------
-# The application calls itself Camouwolf in its own UI: window titles, the
+# The application calls itself Crimson in its own UI: window titles, the
 # About page, the task switcher. No web API returns the product name of a
 # Chromium-branded build (the UA says "Chrome/", and the UA-CH brand list is
 # built from the identity), so this is a local name only, like the icons.
@@ -112,7 +112,7 @@
 # A proxied context's WebRTC is a machine's at the proxy's exit: the identity's
 # network (webrtc:ipv4, webrtc:ipv6), UDP through the SOCKS5 proxy's UDP
 # ASSOCIATE relay, names resolved by the proxy, and no UDP at all through a
-# proxy that carries none. Adds browser/additions/camouwolfp2p.
+# proxy that carries none. Adds browser/additions/crimsonp2p.
 0031-webrtc-proxied-exit.patch
 
 # --- Per-context identity -----------------------------------------------------
@@ -235,3 +235,9 @@
 # screen.* and window.devicePixelRatio when --screen-info is omitted, so
 # WindowSizer keeps the claimed window size and non-zero (screenX, screenY).
 0054-headless-screen-geometry.patch
+
+# --- CDP stack-capture stealth -------------------------------------------------
+# Keeps V8 uncaught-exception stack capture at 0 frames on Runtime.enable so
+# new Error() and caught throws stay O(Error.stackTraceLimit) instead of walking
+# 200 frames and leaking CDP attachment via stack-depth timing.
+0055-cdp-stack-capture-stealth.patch

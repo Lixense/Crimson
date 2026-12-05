@@ -2,8 +2,8 @@
 over fixed inputs, which tests/launch-golden.test.ts replays through the
 TypeScript launchOptions().
 
-    ~/.cache/camouwolf-venv/bin/python scripts/golden/launch_golden.py
-    (or: pnpm golden; CAMOUWOLF_PYTHON names another interpreter)
+    ~/.cache/crimson-venv/bin/python scripts/golden/launch_golden.py
+    (or: pnpm golden; CRIMSON_PYTHON names another interpreter)
 
 Every draw is seeded (`random.seed`), and everything launch_options() reads
 from the host is replaced by the fixed values of HOST below; the TypeScript
@@ -24,12 +24,12 @@ HERE = Path(__file__).resolve()
 TYPESCRIPT = HERE.parents[2]
 sys.path.insert(0, str(TYPESCRIPT.parent / 'python' / 'src'))
 
-for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'CAMOUWOLF_EXECUTABLE_PATH', 'CAMOUWOLF_GPU'):
+for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'CRIMSON_EXECUTABLE_PATH', 'CRIMSON_GPU'):
     os.environ.pop(name, None)
 
 from camoucore import cpu_affinity  # noqa: E402
-from camouwolf import DefaultAddons, addons, fingerprints, utils  # noqa: E402
-from camouwolf.fingerprints import Screen  # noqa: E402
+from crimson import DefaultAddons, addons, fingerprints, utils  # noqa: E402
+from crimson.fingerprints import Screen  # noqa: E402
 from camoucore.locales import Geolocation, Locale  # noqa: E402
 
 FIXTURES = TYPESCRIPT / 'tests' / 'fixtures' / 'launch'
@@ -194,7 +194,7 @@ def make_bundle() -> Path:
     wanted = json.dumps({'version': '152.0.7977.42', 'release': 'alpha.1', 'milestone': 152})
     if not version.exists() or version.read_text() != wanted:
         version.write_text(wanted)
-    binary = BUNDLE / 'camouwolf'
+    binary = BUNDLE / 'crimson'
     if not binary.exists():
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o755)
@@ -290,13 +290,13 @@ def record(name, seed, case_options, binary, scratch):
             entry['result'] = result
     entry['warnings'] = [[w.category.__name__, portable(str(w.message), scratch)] for w in caught]
     # pprint(config) is the one line whose layout differs; the rest is compared.
-    entry['stdout'] = [line for line in out.getvalue().splitlines() if line.startswith('[camouwolf]')]
+    entry['stdout'] = [line for line in out.getvalue().splitlines() if line.startswith('[crimson]')]
     return entry
 
 
 def main() -> int:
     binary = make_bundle()
-    with tempfile.TemporaryDirectory(prefix='camouwolf-golden-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='crimson-golden-') as tmp:
         cases = [record(name, seed, options, binary, Path(tmp)) for name, seed, options in CASES]
     text = json.dumps({'host': HOST, 'env': ENV, 'cases': cases}, indent=1, ensure_ascii=False) + '\n'
     if '--check' in sys.argv:

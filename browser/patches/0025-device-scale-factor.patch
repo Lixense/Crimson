@@ -6,9 +6,9 @@ diff --git a/ui/display/display.cc b/ui/display/display.cc
  
  #include <algorithm>
 -
-+#include <optional>  // CAMOUWOLF
++#include <optional>  // CRIMSON
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/logging.h"
  #include "base/no_destructor.h"
@@ -16,7 +16,7 @@ diff --git a/ui/display/display.cc b/ui/display/display.cc
  // expected DP display size.
  constexpr float kDisplaySizeAllowanceEpsilon = 0.01f;
  
-+// CAMOUWOLF: `window.devicePixelRatio` is delivered as a forced device scale
++// CRIMSON: `window.devicePixelRatio` is delivered as a forced device scale
 +// factor, not as an override of the JS getter.
 +//
 +// devicePixelRatio is not one value a page reads once. It is also what
@@ -30,10 +30,10 @@ diff --git a/ui/display/display.cc b/ui/display/display.cc
 +// process, because each one answers from this function.
 +//
 +// A key rather than the switch because the switch is forwarded verbatim to
-+// every child's command line; see the rationale in camouwolf_config.h.
-+std::optional<double> CamouwolfDeviceScaleFactor() {
++// every child's command line; see the rationale in crimson_config.h.
++std::optional<double> CrimsonDeviceScaleFactor() {
 +  const auto dpr =
-+      base::CamouwolfConfig::Get().GetDouble("window.devicePixelRatio");
++      base::CrimsonConfig::Get().GetDouble("window.devicePixelRatio");
 +  if (dpr && *dpr > 0.0) {
 +    return dpr;
 +  }
@@ -41,7 +41,7 @@ diff --git a/ui/display/display.cc b/ui/display/display.cc
 +}
 +
  bool HasForceDeviceScaleFactorImpl() {
-+  if (CamouwolfDeviceScaleFactor()) {
++  if (CrimsonDeviceScaleFactor()) {
 +    return true;
 +  }
    return base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -49,7 +49,7 @@ diff --git a/ui/display/display.cc b/ui/display/display.cc
  }
  
  float GetForcedDeviceScaleFactorImpl() {
-+  if (const auto dpr = CamouwolfDeviceScaleFactor()) {
++  if (const auto dpr = CrimsonDeviceScaleFactor()) {
 +    return static_cast<float>(*dpr);
 +  }
    double scale_in_double = 1.0;

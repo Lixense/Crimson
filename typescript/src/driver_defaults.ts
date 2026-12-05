@@ -1,17 +1,17 @@
 /**
  * Driver calls that reach the page as a person's actions would. The TypeScript
- * twin of python/src/camouwolf/driver_defaults.py, which holds the reasoning.
+ * twin of python/src/crimson/driver_defaults.py, which holds the reasoning.
  *
  * Screenshots default to caret: "initial", which leaves the page's style
  * attributes alone. fill() clicks a text field that is not focused first, unless
  * something covers it. Both apply only under a Browser or BrowserContext marked
- * by a Camouwolf launch (attachDriverDefaults).
+ * by a Crimson launch (attachDriverDefaults).
  */
 
 import { HIT_TEST_JS } from "@jwriter20/myuri";
 
-const LAUNCHED = Symbol.for("camouwolf.driver-defaults");
-const FILL_PATCHED = Symbol.for("camouwolf.driver-defaults.fill");
+const LAUNCHED = Symbol.for("crimson.driver-defaults");
+const FILL_PATCHED = Symbol.for("crimson.driver-defaults.fill");
 
 // Byte-identical to the Python constant (tests/package-parity.test.ts).
 
@@ -60,7 +60,7 @@ export function patchFrameFill(prototype: any): void {
 		value: string,
 		options: Record<string, any> = {},
 	) {
-		if (launchedByCamouwolf(this)) {
+		if (launchedByCrimson(this)) {
 			const locator = this.locator(selector);
 			const target = options.strict ? locator : locator.first();
 			await clickToFocus(
@@ -81,7 +81,7 @@ function patchHandleFill(prototype: any): void {
 		value: string,
 		options: Record<string, any> = {},
 	) {
-		if (launchedByCamouwolf(this))
+		if (launchedByCrimson(this))
 			await clickToFocus(
 				this,
 				(script) => this.evaluate(script, null),
@@ -100,7 +100,7 @@ function patchClientClass(object: any): void {
 }
 
 /**
- * Give every page under `target` (a Browser or BrowserContext from a Camouwolf
+ * Give every page under `target` (a Browser or BrowserContext from a Crimson
  * launch) these defaults. The caret is filled in where the client sends the
  * request, so page, element and locator screenshots all get it; an explicit
  * caret is kept.
@@ -122,7 +122,7 @@ export function attachDriverDefaults<T>(target: T): T {
 		if (
 			method === "screenshot" &&
 			params?.caret === undefined &&
-			launchedByCamouwolf(object)
+			launchedByCrimson(object)
 		)
 			params = { ...params, caret: "initial" };
 		return send.call(this, object, method, params, ...rest);
@@ -140,7 +140,7 @@ export function attachDriverDefaults<T>(target: T): T {
 }
 
 /** ElementHandle -> Frame -> Page -> BrowserContext -> Browser. */
-function launchedByCamouwolf(object: any): boolean {
+function launchedByCrimson(object: any): boolean {
 	for (let owner = object; owner; owner = owner._parent)
 		if (owner[LAUNCHED]) return true;
 	return false;

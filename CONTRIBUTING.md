@@ -1,4 +1,4 @@
-# Contributing to Camouwolf
+# Contributing to Crimson
 
 | Contribution | How |
 |---|---|
@@ -42,11 +42,11 @@ While you work, run the suite that covers your change. Each CI job is
 | `typescript/` | `python3 -m ci.run_typescript` |
 | Anything, against a built browser | the browser stages in [`ci/README.md`](ci/README.md#running-it-locally) |
 
-A test that upstream Playwright expects to pass and Camouwolf fails on purpose
+A test that upstream Playwright expects to pass and Crimson fails on purpose
 goes in [`ci/skiplist.yml`](ci/skiplist.yml) with its reason. A test that fails
 some of the time is a bug to fix, not an entry to add.
 
 ## Reporting issues
 
-Include the package and browser versions (`camouwolf version`), your OS and
+Include the package and browser versions (`crimson version`), your OS and
 Python or Node.js version, and a minimal example that reproduces the problem.

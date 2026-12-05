@@ -1,5 +1,5 @@
 /**
- * TypeScript twin of python/src/camouwolf/exceptions.py.
+ * TypeScript twin of python/src/crimson/exceptions.py.
  *
  * The Python hierarchy leans on builtin bases (FileNotFoundError, ValueError,
  * ImportError) that have no JS analogue; those become plain Error subclasses
@@ -38,7 +38,7 @@ export class FileNotFoundError extends Error {
 
 export class UnsupportedVersion extends Error {
 	constructor(message?: string) {
-		super(message ?? "The Camouwolf executable is outdated.");
+		super(message ?? "The Crimson executable is outdated.");
 		this.name = "UnsupportedVersion";
 	}
 }
@@ -144,18 +144,18 @@ export class GpuSoftwareFallback extends GpuDisplayError {
 	}
 }
 
-export class CamouwolfNotInstalled extends FileNotFoundError {
+export class CrimsonNotInstalled extends FileNotFoundError {
 	constructor(message?: string) {
-		super(message ?? "Camouwolf is not installed.");
-		this.name = "CamouwolfNotInstalled";
+		super(message ?? "Crimson is not installed.");
+		this.name = "CrimsonNotInstalled";
 	}
 }
 
-/** Raised when Camouwolf's required runtime directory cannot be prepared. */
+/** Raised when Crimson's required runtime directory cannot be prepared. */
 export class ProfileDirectoryError extends Error {
 	constructor(message?: string, options?: ErrorOptions) {
 		super(
-			message ?? "Camouwolf's runtime directory could not be prepared.",
+			message ?? "Crimson's runtime directory could not be prepared.",
 			options,
 		);
 		this.name = "ProfileDirectoryError";
@@ -177,7 +177,7 @@ export class KeyError extends Error {
 	name = "KeyError";
 }
 
-/** Python's NotImplementedError: an option Camouwolf refuses rather than ignores. */
+/** Python's NotImplementedError: an option Crimson refuses rather than ignores. */
 export class NotImplementedError extends Error {
 	name = "NotImplementedError";
 }

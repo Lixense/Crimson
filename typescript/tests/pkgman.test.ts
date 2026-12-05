@@ -46,7 +46,7 @@ describe("Version ordering", () => {
 	});
 
 	it("accepts builds inside the supported range", () => {
-		// CONSTRAINTS is alpha.1 <= v < 1, with no Playwright floor: Camouwolf is
+		// CONSTRAINTS is alpha.1 <= v < 1, with no Playwright floor: Crimson is
 		// driven over CDP.
 		const saved = pkgmanDeps.resolvedPlaywrightVersion;
 		try {
@@ -63,7 +63,7 @@ describe("Version ordering", () => {
 	});
 
 	it("reads version.json like the Python twin (release/tag win over build)", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-vj-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-vj-"));
 		try {
 			const write = (data: object) =>
 				fs.writeFileSync(path.join(dir, "version.json"), JSON.stringify(data));
@@ -85,7 +85,7 @@ describe("RepoConfig", () => {
 	it("parses the comma-separated fallback repo list", () => {
 		const official = RepoConfig.findByName("Official");
 		expect(official).toBeDefined();
-		expect(official?.repos).toEqual(["CamouBrowser/camouwolf"]);
+		expect(official?.repos).toEqual(["Lixense/Crimson"]);
 		expect(
 			RepoConfig.fromEntry({
 				repo: "a/b, c/d",
@@ -93,7 +93,7 @@ describe("RepoConfig", () => {
 				pattern: "{name}.zip",
 			}).repos,
 		).toEqual(["a/b", "c/d"]);
-		expect(official?.repo).toBe("CamouBrowser/camouwolf");
+		expect(official?.repo).toBe("Lixense/Crimson");
 	});
 
 	it("defaults to the repo named in the config", () => {
@@ -104,14 +104,14 @@ describe("RepoConfig", () => {
 	it("builds an asset regex that captures name/version/build", () => {
 		const config = RepoConfig.getDefault();
 		const pattern = config.buildPattern("lin", "x86_64");
-		const match = pattern.exec("camouwolf-152.0.4-beta.28-lin.x86_64.zip");
+		const match = pattern.exec("crimson-152.0.4-beta.28-lin.x86_64.zip");
 		expect(match?.groups?.version).toBe("152.0.4");
 		expect(match?.groups?.build).toBe("beta.28");
 	});
 
 	it("does not match another platform's asset", () => {
 		const pattern = RepoConfig.getDefault().buildPattern("lin", "x86_64");
-		expect(pattern.exec("camouwolf-152.0.4-beta.28-win.x86_64.zip")).toBeNull();
+		expect(pattern.exec("crimson-152.0.4-beta.28-win.x86_64.zip")).toBeNull();
 	});
 
 	it("applies the stable channel's build floor", () => {
@@ -166,7 +166,7 @@ describe("formatAssetDate", () => {
 describe("the fpgen model directory", () => {
 	/** fpgen's model directory once paths.ts is imported with this env. */
 	async function modelDirWith(env: string): Promise<[string, string]> {
-		vi.stubEnv("CAMOUWOLF_FPGEN_DATA", env);
+		vi.stubEnv("CRIMSON_FPGEN_DATA", env);
 		vi.resetModules();
 		const { INSTALL_DIR } = await import("../src/paths.js");
 		const { modelDir } = await import("fpgen-js");
@@ -178,13 +178,13 @@ describe("the fpgen model directory", () => {
 		vi.resetModules();
 	});
 
-	it("is fpgen/ in the Camouwolf cache", async () => {
+	it("is fpgen/ in the Crimson cache", async () => {
 		const [dir, installDir] = await modelDirWith("");
 		expect(dir).toBe(path.join(installDir, "fpgen"));
 	});
 
-	it("is $CAMOUWOLF_FPGEN_DATA when set", async () => {
-		const env = path.join(os.tmpdir(), "camouwolf-fpgen-data");
+	it("is $CRIMSON_FPGEN_DATA when set", async () => {
+		const env = path.join(os.tmpdir(), "crimson-fpgen-data");
 		expect((await modelDirWith(env))[0]).toBe(env);
 	});
 });
@@ -192,7 +192,7 @@ describe("the fpgen model directory", () => {
 describe("repos.yml", () => {
 	it("is the file the Python package ships", () => {
 		const shipped = fs.readFileSync(
-			path.join(import.meta.dirname, "../../python/src/camouwolf/repos.yml"),
+			path.join(import.meta.dirname, "../../python/src/crimson/repos.yml"),
 			"utf-8",
 		);
 		const ours = fs.readFileSync(path.join(LOCAL_DATA, "repos.yml"), "utf-8");

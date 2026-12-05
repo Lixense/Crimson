@@ -14,7 +14,7 @@
  * checked again afterwards. `validate()` reports what is still broken;
  * `apply()` repairs what it can.
  *
- * TypeScript twin of python/src/camouwolf/coherence.py.
+ * TypeScript twin of python/src/crimson/coherence.py.
  */
 import * as clienthints from "./clienthints.js";
 import { ValueError } from "./exceptions.js";
@@ -573,6 +573,37 @@ export function repairDevicePixelRatio(
 	}
 }
 
+/**
+ * Low-resolution HD laptop panels that only ship at 100% scale (1.0x); pairing
+ * them with DPR > 1 implies a nonexistent physical panel (e.g. 2049x1152).
+ */
+const LOW_RES_1X_PANELS: ReadonlySet<string> = new Set([
+	"1366x768",
+	"1360x768",
+]);
+
+function checkScreenDpr(config: Config, _targetOs: string): string | null {
+	const width = config["screen.width"];
+	const height = config["screen.height"];
+	const dpr = config["window.devicePixelRatio"];
+	if (
+		typeof width === "number" &&
+		typeof height === "number" &&
+		typeof dpr === "number" &&
+		LOW_RES_1X_PANELS.has(`${Math.trunc(width)}x${Math.trunc(height)}`) &&
+		dpr > 1
+	) {
+		return `screen ${Math.trunc(width)}x${Math.trunc(height)} does not ship at devicePixelRatio ${pyRepr(dpr)}`;
+	}
+	return null;
+}
+
+function repairScreenDpr(config: Config, targetOs: string): void {
+	if (checkScreenDpr(config, targetOs) !== null) {
+		config["window.devicePixelRatio"] = 1;
+	}
+}
+
 export const RULES: readonly Rule[] = [
 	{ name: "client-hints", check: checkClientHints, repair: null },
 	{ name: "target-os", check: checkTargetOs, repair: null },
@@ -598,6 +629,7 @@ export const RULES: readonly Rule[] = [
 		repair: repairDevicePixelRatio,
 		adjusts: CSS_GEOMETRY_KEYS,
 	},
+	{ name: "screen-dpr", check: checkScreenDpr, repair: repairScreenDpr },
 	{ name: "screen-shape", check: checkScreenShape, repair: null },
 	{ name: "avail-bounds", check: checkAvailBounds, repair: repairAvailBounds },
 	{

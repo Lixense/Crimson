@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b
  
  #include "third_party/blink/renderer/modules/netinfo/network_information.h"
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  
  #include <algorithm>
  
@@ -14,10 +14,10 @@ diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b
  }
  
  uint32_t NetworkInformation::rtt() {
-+  // CAMOUWOLF: connection.rtt is the network's round trip, and goes through
++  // CRIMSON: connection.rtt is the network's round trip, and goes through
 +  // Chrome's per-host noise and 50ms rounding as a measured one does: a raw
 +  // value would read the same on every origin, which no real browser does.
-+  if (const auto v = base::CamouwolfConfig::Get().GetUint32("connection.rtt")) {
++  if (const auto v = base::CrimsonConfig::Get().GetUint32("connection.rtt")) {
 +    return GetNetworkStateNotifier().RoundRtt(Host(), base::Milliseconds(*v));
 +  }
    MaybeShowWebHoldbackConsoleMsg();
@@ -27,10 +27,10 @@ diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b
  }
  
  double NetworkInformation::downlink() {
-+  // CAMOUWOLF: as rtt() above, through Chrome's per-host noise and 50kbps
++  // CRIMSON: as rtt() above, through Chrome's per-host noise and 50kbps
 +  // rounding.
 +  if (const auto v =
-+          base::CamouwolfConfig::Get().GetDouble("connection.downlink")) {
++          base::CrimsonConfig::Get().GetDouble("connection.downlink")) {
 +    return GetNetworkStateNotifier().RoundMbps(Host(), *v);
 +  }
    MaybeShowWebHoldbackConsoleMsg();

@@ -1,7 +1,7 @@
 /**
  * Mirrors python/tests/test_profile_directory.py (the pkgman half; the
  * launch-preflight ordering is covered with the launcher tests): Chromium
- * probes ~/.config/camouwolf at startup even with a Playwright-supplied profile.
+ * probes ~/.config/crimson at startup even with a Playwright-supplied profile.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -12,7 +12,7 @@ let tmp: string;
 let home: string;
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-profile-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-profile-"));
 	home = path.join(tmp, "home");
 	vi.resetModules();
 });
@@ -20,7 +20,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.doUnmock("../src/paths.js");
 	vi.doUnmock("../src/multiversion.js");
-	for (const p of [path.join(home, ".config", "camouwolf"), home]) {
+	for (const p of [path.join(home, ".config", "crimson"), home]) {
 		try {
 			fs.chmodSync(p, 0o700);
 		} catch {}
@@ -42,12 +42,12 @@ it("creates a missing Linux profile directory", async () => {
 
 	const profileDir = pkgman.ensureBrowserProfileDir({ HOME: home });
 
-	expect(profileDir).toBe(path.join(home, ".config", "camouwolf"));
+	expect(profileDir).toBe(path.join(home, ".config", "crimson"));
 	expect(fs.statSync(profileDir as string).isDirectory()).toBe(true);
 });
 
 it("accepts an existing profile directory that is read-only", async () => {
-	const profileDir = path.join(home, ".config", "camouwolf");
+	const profileDir = path.join(home, ".config", "crimson");
 	fs.mkdirSync(profileDir, { recursive: true });
 	const pkgman = await pkgmanAs("lin");
 	fs.chmodSync(home, 0o500);
@@ -68,7 +68,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 			ProfileDirectoryError,
 		);
 		expect(() => pkgman.ensureBrowserProfileDir({ HOME: home })).toThrow(
-			/\.config.camouwolf.*before.*read-only/,
+			/\.config.crimson.*before.*read-only/,
 		);
 	},
 );
@@ -78,7 +78,7 @@ it("does not create the Linux directory on other platforms", async () => {
 	const pkgman = await pkgmanAs("mac");
 
 	expect(pkgman.ensureBrowserProfileDir({ HOME: home })).toBeUndefined();
-	expect(fs.existsSync(path.join(home, ".config", "camouwolf"))).toBe(false);
+	expect(fs.existsSync(path.join(home, ".config", "crimson"))).toBe(false);
 });
 
 it("falls back to the process HOME when the env mapping has none", async () => {
@@ -88,7 +88,7 @@ it("falls back to the process HOME when the env mapping has none", async () => {
 	try {
 		const pkgman = await pkgmanAs("lin");
 		expect(pkgman.ensureBrowserProfileDir({})).toBe(
-			path.join(home, ".config", "camouwolf"),
+			path.join(home, ".config", "crimson"),
 		);
 	} finally {
 		process.env.HOME = saved;
@@ -106,13 +106,13 @@ it("fetch prepares the profile directory", async () => {
 		}));
 		const pkgman = await pkgmanAs("lin");
 		const fetcher = Object.create(
-			pkgman.CamouwolfFetcher.prototype,
-		) as InstanceType<typeof pkgman.CamouwolfFetcher>;
+			pkgman.CrimsonFetcher.prototype,
+		) as InstanceType<typeof pkgman.CrimsonFetcher>;
 
 		await fetcher.install();
 
 		expect(
-			fs.statSync(path.join(home, ".config", "camouwolf")).isDirectory(),
+			fs.statSync(path.join(home, ".config", "crimson")).isDirectory(),
 		).toBe(true);
 	} finally {
 		process.env.HOME = saved;

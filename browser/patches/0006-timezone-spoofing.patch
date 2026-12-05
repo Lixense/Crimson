@@ -8,7 +8,7 @@ diff --git a/base/i18n/icu_util.cc b/base/i18n/icu_util.cc
 +#include <optional>
  #include <string>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/compiler_specific.h"
  #include "base/containers/span.h"
  #include "base/debug/alias.h"
@@ -16,7 +16,7 @@ diff --git a/base/i18n/icu_util.cc b/base/i18n/icu_util.cc
  #include "third_party/icu/source/common/unicode/uclean.h"
  #include "third_party/icu/source/common/unicode/udata.h"
  #include "third_party/icu/source/common/unicode/utrace.h"
-+// CAMOUWOLF: both are included below only on the platforms upstream needs them
++// CRIMSON: both are included below only on the platforms upstream needs them
 +// for; the configured zone is adopted on every platform.
 +#include "third_party/icu/source/common/unicode/unistr.h"
 +#include "third_party/icu/source/i18n/unicode/timezone.h"
@@ -27,7 +27,7 @@ diff --git a/base/i18n/icu_util.cc b/base/i18n/icu_util.cc
  // On some platforms, the time zone must be explicitly initialized zone rather
  // than relying on ICU's internal initialization.
  void InitializeIcuTimeZone() {
-+  // CAMOUWOLF: the configured zone is ICU's default from the moment ICU exists.
++  // CRIMSON: the configured zone is ICU's default from the moment ICU exists.
 +  //
 +  // Every process — browser, zygote, renderer, GPU, utility — runs this once,
 +  // right after ICU's data is loaded and before the sandbox, before V8 and
@@ -45,7 +45,7 @@ diff --git a/base/i18n/icu_util.cc b/base/i18n/icu_util.cc
 +  //
 +  // An id ICU does not know falls through to the host zone, as upstream.
 +  if (const std::optional<std::string> zone_id =
-+          CamouwolfConfig::Get().GetString("timezone")) {
++          CrimsonConfig::Get().GetString("timezone")) {
 +    std::unique_ptr<icu::TimeZone> configured(icu::TimeZone::createTimeZone(
 +        icu::UnicodeString::fromUTF8(*zone_id)));
 +    if (configured && !(*configured == icu::TimeZone::getUnknown())) {
@@ -63,7 +63,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
  
  #include "third_party/blink/renderer/core/timezone/timezone_controller.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/command_line.h"
  #include "base/feature_list.h"
  #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -71,7 +71,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
  }
  
  String GetCurrentTimezoneId() {
-+  // CAMOUWOLF: the configured zone becomes the process's idea of the HOST zone.
++  // CRIMSON: the configured zone becomes the process's idea of the HOST zone.
 +  //
 +  // Installing it here rather than through CDP's Emulation.setTimezoneOverride
 +  // matters for two reasons. First, an override is a distinct state upstream:
@@ -86,7 +86,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
 +  // The launcher pairs this with a matching Accept-Language, geolocation, and
 +  // (when a proxy is set) the exit node's real zone — a timezone that disagrees
 +  // with the exit IP is one of the cheapest checks a detector runs.
-+  if (const auto tz = base::CamouwolfConfig::Get().GetString("timezone")) {
++  if (const auto tz = base::CrimsonConfig::Get().GetString("timezone")) {
 +    return String::FromUtf8(*tz);
 +  }
    std::unique_ptr<icu::TimeZone> timezone(icu::TimeZone::createDefault());
@@ -96,7 +96,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
  
  TimeZoneController::TimeZoneController() {
    DCHECK(IsMainThread());
-+  // CAMOUWOLF: adopt the configured zone as ICU's default, so V8's Date and
++  // CRIMSON: adopt the configured zone as ICU's default, so V8's Date and
 +  // Intl see it before any script runs. base/i18n/icu_util.cc has normally
 +  // done this already, at ICU start-up in every process; repeating it here
 +  // costs nothing and keeps the renderer right on an embedder path that
@@ -111,7 +111,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
 +  // scheduler may not be up and no isolate, page or worker exists yet — so the
 +  // notification is at best a no-op and at worst a startup crash. There is
 +  // nothing to notify at construction time; adopting the zone is the whole job.
-+  if (base::CamouwolfConfig::Get().Has("timezone")) {
++  if (base::CrimsonConfig::Get().Has("timezone")) {
 +    host_timezone_id_ = GetCurrentTimezoneId();
 +    std::unique_ptr<icu::TimeZone> configured(icu::TimeZone::createTimeZone(
 +        icu::UnicodeString(host_timezone_id_.Ascii().data(), -1, US_INV)));
@@ -127,7 +127,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
  void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
    DCHECK(IsMainThread());
  
-+  // CAMOUWOLF: the host's zone is not this process's zone.
++  // CRIMSON: the host's zone is not this process's zone.
 +  //
 +  // This is called for two things. The browser's TimeZoneMonitor calls it once
 +  // per renderer as soon as Init() subscribes (AddClient() answers with the
@@ -141,7 +141,7 @@ diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/t
 +  // With a configured zone there is nothing to react to: the zone was adopted
 +  // before V8 existed and does not follow the host. CDP's override
 +  // (SetTimeZoneOverride) is a separate path and still works on top.
-+  if (base::CamouwolfConfig::Get().Has("timezone")) {
++  if (base::CrimsonConfig::Get().Has("timezone")) {
 +    return;
 +  }
 +

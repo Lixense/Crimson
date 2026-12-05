@@ -1,16 +1,16 @@
 /**
  * What this machine's own GPU reports through the browser.
  *
- * A library probe, not part of the launch: Camouwolf's identity names its GPU
+ * A library probe, not part of the launch: Crimson's identity names its GPU
  * in webGl:vendor / webGl:renderer, which the browser reports whatever the
  * host renders on, so a launch never needs to know the host's device. The
  * probe answers the question a caller choosing between headless modes has:
  * does this display render on hardware, or on SwiftShader?
  *
- *     import { hostGpu, rendersOnHardware } from "camouwolf";
+ *     import { hostGpu, rendersOnHardware } from "crimson";
  *     const gpu = await hostGpu(executablePath, true, process.env, []);
  *
- * TypeScript twin of python/src/camouwolf/host_rendering.py. Python runs the
+ * TypeScript twin of python/src/crimson/host_rendering.py. Python runs the
  * probe in a child interpreter (its sync API cannot start inside a running
  * loop); Node has no such limit, so the probe runs in-process under the same
  * deadline.
@@ -23,7 +23,7 @@ export type Gpu = [string, string];
 
 // What the launcher adds to the environment, which the probe leaves out: it
 // reads the device, not an identity's claim about it.
-const LAUNCHER_ENV = ["CAMOU_", "CAMOUWOLF_UCRT_MATH", "FONTCONFIG_FILE"];
+const LAUNCHER_ENV = ["CAMOU_", "CRIMSON_UCRT_MATH", "FONTCONFIG_FILE"];
 
 /**
  * A display that accepts TCP but never completes the X handshake leaves the

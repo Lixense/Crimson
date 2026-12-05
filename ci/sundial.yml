@@ -17,7 +17,7 @@ schema: 1
 #      key, or `ci` once that role exists: one that cannot be served the vectors).
 #   2. A first run against a current build has been read with `--explain`, and
 #      the two lists below have been decided for Chromium. They are Camoufox's
-#      lists, carried over unchanged; a category Camouwolf does not claim yet
+#      lists, carried over unchanged; a category Crimson does not claim yet
 #      belongs under ungated_categories, with the reason, before this gates.
 #
 # A local sundial checkout can be scanned without any of that:
@@ -26,7 +26,7 @@ enabled: false
 
 url: https://sundial.daijro.dev
 
-# Only gate on categories Camouwolf claims to implement. A vector outside this
+# Only gate on categories Crimson claims to implement. A vector outside this
 # list is still measured and counted, but cannot fail a build.
 gated_categories:
   - Identity

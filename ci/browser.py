@@ -1,6 +1,6 @@
 """Launch the browser under test the way a user's script does: through the launcher.
 
-Every browser stage gets its launch from `camouwolf.launch_options()`, so what
+Every browser stage gets its launch from `crimson.launch_options()`, so what
 is tested is the pair a user runs -- this tree's launcher and the binary named
 on the command line -- and never a raw binary with hand-written switches.
 
@@ -31,13 +31,13 @@ OZONE = "--ozone-platform=x11"
 
 
 def import_launcher():
-    """The in-tree `camouwolf` package, whatever is installed."""
+    """The in-tree `crimson` package, whatever is installed."""
     src = str(LAUNCHER_SRC)
     if src not in sys.path:
         sys.path.insert(0, src)
-    import camouwolf  # noqa: PLC0415
+    import crimson  # noqa: PLC0415
 
-    return camouwolf
+    return crimson
 
 
 # ---------------------------------------------------------------------------
@@ -115,21 +115,21 @@ def launcher_options(
     args: Optional[List[str]] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-    """`camouwolf.launch_options()` for the binary under test.
+    """`crimson.launch_options()` for the binary under test.
 
     The default addon is left out: these launches must not depend on
-    `camouwolf fetch` having installed one. Everything else is the launcher's
+    `crimson fetch` having installed one. Everything else is the launcher's
     own default, and `kwargs` go to it unchanged.
     """
     import warnings  # noqa: PLC0415
 
-    camouwolf = import_launcher()
+    crimson = import_launcher()
     require_private_display()
-    kwargs.setdefault("exclude_addons", [camouwolf.DefaultAddons.UBO])
+    kwargs.setdefault("exclude_addons", [crimson.DefaultAddons.UBO])
     kwargs.setdefault("i_know_what_im_doing", True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        options = camouwolf.launch_options(
+        options = crimson.launch_options(
             executable_path=str(binary),
             os=os_name,
             headless=headless,
@@ -144,7 +144,7 @@ def launcher_options(
 
 def claimed_config(options: Dict[str, Any]) -> Dict[str, Any]:
     """The config the launcher put in `options`' environment."""
-    from camouwolf.utils import launch_config  # noqa: PLC0415
+    from crimson.utils import launch_config  # noqa: PLC0415
 
     return launch_config(options)
 

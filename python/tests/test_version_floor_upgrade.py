@@ -3,7 +3,7 @@
 Raising ``CONSTRAINTS.MIN_VERSION`` is how the library forces an existing
 install to upgrade when it can no longer talk to the old browser. That path
 had been dead since the floor was dropped to ``alpha.1``, and it hid a bug:
-``camouwolf_path`` probed ``INSTALL_DIR/version.json``, which only the
+``crimson_path`` probed ``INSTALL_DIR/version.json``, which only the
 pre-multiversion flat layout ever wrote, so a below-floor versioned install
 raised ``FileNotFoundError`` instead of falling through to a fetch.
 """
@@ -12,8 +12,8 @@ import json
 
 import pytest
 
-from camouwolf import multiversion, pkgman
-from camouwolf.exceptions import UnsupportedVersion
+from crimson import multiversion, pkgman
+from crimson.exceptions import UnsupportedVersion
 
 
 def _install(tmp_path, monkeypatch, layout, build, floor):
@@ -50,7 +50,7 @@ def test_below_floor_install_is_reported_as_outdated(tmp_path, monkeypatch, layo
     _install(tmp_path, monkeypatch, layout, build="beta.29", floor="beta.30")
 
     with pytest.raises(UnsupportedVersion):
-        pkgman.camouwolf_path(download_if_missing=False)
+        pkgman.crimson_path(download_if_missing=False)
 
 
 @pytest.mark.parametrize("layout", ["versioned", "legacy"])
@@ -58,7 +58,7 @@ def test_at_floor_install_is_kept(tmp_path, monkeypatch, layout):
     """A build at the floor is still served, in either layout."""
     root = _install(tmp_path, monkeypatch, layout, build="beta.30", floor="beta.30")
 
-    resolved = pkgman.camouwolf_path(download_if_missing=False)
+    resolved = pkgman.crimson_path(download_if_missing=False)
 
     expected = root if layout == "legacy" else root / "browsers/official/152.0.4-beta.30"
     assert resolved == expected
@@ -80,9 +80,9 @@ def test_below_floor_install_triggers_a_fetch(tmp_path, monkeypatch):
             )
             (root / "config.json").write_text(json.dumps({"active_version": relative}))
 
-    monkeypatch.setattr(pkgman, "CamouwolfFetcher", StubFetcher)
+    monkeypatch.setattr(pkgman, "CrimsonFetcher", StubFetcher)
 
-    resolved = pkgman.camouwolf_path()
+    resolved = pkgman.crimson_path()
 
     assert installed == [True]
     assert resolved == root / "browsers/official/152.0.4-beta.30"
@@ -101,7 +101,7 @@ def test_unsatisfiable_floor_reports_instead_of_recursing(tmp_path, monkeypatch)
     """A floor no published build satisfies must report, not spin.
 
     install() is a no-op when the newest release is already installed, so the
-    old `return camouwolf_path()` tail recursed ~1000 times -- each iteration
+    old `return crimson_path()` tail recursed ~1000 times -- each iteration
     firing another GitHub API call, which exhausts the unauthenticated rate
     limit long before the RecursionError lands. That is the state a library
     published ahead of its browser release puts every user in.
@@ -113,10 +113,10 @@ def test_unsatisfiable_floor_reports_instead_of_recursing(tmp_path, monkeypatch)
         def install(self):
             attempts.append(True)  # newest published build is still below the floor
 
-    monkeypatch.setattr(pkgman, "CamouwolfFetcher", StubFetcher)
+    monkeypatch.setattr(pkgman, "CrimsonFetcher", StubFetcher)
 
     with pytest.raises(UnsupportedVersion):
-        pkgman.camouwolf_path()
+        pkgman.crimson_path()
 
     assert attempts == [True], "should fetch once, not spin"
 
@@ -132,7 +132,7 @@ class TestConditionalFloor:
 
     @staticmethod
     def _with_playwright(monkeypatch, version):
-        # Camouwolf has no such floor yet (PLAYWRIGHT_BROWSER_FLOORS is empty);
+        # Crimson has no such floor yet (PLAYWRIGHT_BROWSER_FLOORS is empty);
         # the mechanism is tested with one.
         monkeypatch.setattr(
             pkgman.CONSTRAINTS, "PLAYWRIGHT_BROWSER_FLOORS", (((1, 61, 0), "beta.30"),), raising=False
@@ -160,7 +160,7 @@ class TestConditionalFloor:
         _install(tmp_path, monkeypatch, "versioned", build="beta.29", floor="alpha.1")
         self._with_playwright(monkeypatch, "1.60.0")
 
-        resolved = pkgman.camouwolf_path(download_if_missing=False)
+        resolved = pkgman.crimson_path(download_if_missing=False)
 
         assert resolved.name == "152.0.4-beta.29"
 
@@ -169,4 +169,4 @@ class TestConditionalFloor:
         self._with_playwright(monkeypatch, "1.62.0")
 
         with pytest.raises(UnsupportedVersion):
-            pkgman.camouwolf_path(download_if_missing=False)
+            pkgman.crimson_path(download_if_missing=False)

@@ -37,4 +37,4 @@ jobs:
       arch: ${{ inputs.arch }}
       ref: ${{ github.sha }}
     secrets:
-      toolchain_key: ${{ secrets.CAMOUWOLF_TOOLCHAIN_KEY }}
+      toolchain_key: ${{ secrets.CRIMSON_TOOLCHAIN_KEY || secrets.CAMOUWOLF_TOOLCHAIN_KEY }}

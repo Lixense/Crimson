@@ -25,7 +25,7 @@ def test_apply_warm_timestamps_touches_only_changed_files(tmp_path: Path) -> Non
     changed = src / "foo" / "edited.cc"
     unchanged.write_text("int same = 1;\n", encoding="utf-8")
     changed.write_text("int edited = 1;\n", encoding="utf-8")
-    (src / ".camouwolf-patched-files").write_text("foo/same.cc\nfoo/edited.cc\n", encoding="utf-8")
+    (src / ".crimson-patched-files").write_text("foo/same.cc\nfoo/edited.cc\n", encoding="utf-8")
 
     # Record initial manifest, then edit one file and reset both mtimes to 2000-01-01.
     warm_cache.write_manifest(src, "linux", "x86_64")
@@ -42,9 +42,9 @@ def test_apply_warm_timestamps_touches_only_changed_files(tmp_path: Path) -> Non
 
 def test_apply_warm_timestamps_discards_out_on_version_mismatch(tmp_path: Path) -> None:
     src = tmp_path / "src"
-    (src / "out" / "Camouwolf").mkdir(parents=True)
-    (src / "out" / "Camouwolf" / "build.ninja").write_text("# ninja\n", encoding="utf-8")
-    (src / ".camouwolf-patched-files").write_text("", encoding="utf-8")
+    (src / "out" / "Crimson").mkdir(parents=True)
+    (src / "out" / "Crimson" / "build.ninja").write_text("# ninja\n", encoding="utf-8")
+    (src / ".crimson-patched-files").write_text("", encoding="utf-8")
     manifest = src / warm_cache.MANIFEST_REL
     manifest.write_text(
         json.dumps({"version": "100.0.0.0", "target": "linux", "arch": "x86_64", "files": {}}),

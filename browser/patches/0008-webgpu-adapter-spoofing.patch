@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/thi
  
  #include "third_party/blink/renderer/modules/webgpu/gpu_adapter_info.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "third_party/blink/renderer/modules/webgpu/gpu_memory_heap_info.h"
  #include "third_party/blink/renderer/modules/webgpu/gpu_subgroup_matrix_config.h"
  
@@ -15,7 +15,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/thi
        vk_driver_version_(vk_driver_version),
 -      power_preference_(power_preference) {}
 +      power_preference_(power_preference) {
-+  // CAMOUWOLF: WebGPU adapter identity.
++  // CRIMSON: WebGPU adapter identity.
 +  //
 +  // GPUAdapterInfo is the WebGPU twin of WEBGL_debug_renderer_info, and a
 +  // detector that reads BOTH catches a browser that only patched WebGL: the two
@@ -28,7 +28,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/thi
 +  // and caching one in a function-local static would pin the FIRST adapter's
 +  // value for the life of the process. Assigning the members costs nothing and
 +  // has no lifetime question.
-+  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
 +  if (const auto v = kcfg.GetString("webGpu:vendor")) {
 +    vendor_ = String::FromUtf8(*v);
 +    // Hide software-fallback bit and host GPU description when claiming hardware.
@@ -60,10 +60,10 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
  
  #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
  
-+#include <string_view>  // CAMOUWOLF
++#include <string_view>  // CRIMSON
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
-+#include "base/values.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
++#include "base/values.h"  // CRIMSON
  #include "services/metrics/public/cpp/ukm_builders.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
@@ -71,7 +71,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
    // SAFETY: Required from caller
    const auto features_span = UNSAFE_BUFFERS(base::span<const wgpu::FeatureName>(
        supported_features.features, supported_features.featureCount));
-+  // CAMOUWOLF: the claimed adapter's feature set.
++  // CRIMSON: the claimed adapter's feature set.
 +  //
 +  // adapter.features is the optional-capability list of the GPU and driver:
 +  // "texture-compression-bc" is desktop, "-etc2"/"-astc" are mobile and Apple,
@@ -85,7 +85,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
 +  // one it lacks — a device created with a feature the backend cannot provide
 +  // would fail in Dawn, after the adapter said yes.
 +  const base::ListValue* configured_features =
-+      base::CamouwolfConfig::Get().GetList("webGpu:features");
++      base::CrimsonConfig::Get().GetList("webGpu:features");
    for (const auto& f : features_span) {
      auto feature_name_enum_optional =
          GPUSupportedFeatures::ToV8FeatureNameEnum(f);
@@ -110,10 +110,10 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
  
    GPUSupportedLimits::ComboLimits limits;
    GetHandle().GetLimits(limits.GetLinked());
-+  // CAMOUWOLF: adapter.limits, bounded by the claimed adapter's. Applied to
++  // CRIMSON: adapter.limits, bounded by the claimed adapter's. Applied to
 +  // the adapter's copy only — a device's limits are the ones it was created
 +  // with, and those are validated against this object.
-+  GPUSupportedLimits::CamouwolfApplyConfiguredLimits(&limits);
++  GPUSupportedLimits::CrimsonApplyConfiguredLimits(&limits);
    limits_ = MakeGarbageCollected<GPUSupportedLimits>(limits);
  
    info_ = CreateAdapterInfoForAdapter();
@@ -125,9 +125,9 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h b/
  
    explicit GPUSupportedLimits(const ComboLimits& limits);
 +
-+  // CAMOUWOLF: tightens `limits` to the `webGpu:limits` map, when the identity
++  // CRIMSON: tightens `limits` to the `webGpu:limits` map, when the identity
 +  // carries one. See the definition.
-+  static void CamouwolfApplyConfiguredLimits(ComboLimits* limits);
++  static void CrimsonApplyConfiguredLimits(ComboLimits* limits);
  
    // Returns true if populated, false if not and the ScriptPromiseResolverBase
    // has been rejected.
@@ -141,10 +141,10 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b
 +#include <optional>
 +#include <string_view>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/numerics/checked_math.h"
-+#include "base/numerics/safe_conversions.h"  // CAMOUWOLF
-+#include "base/values.h"  // CAMOUWOLF
++#include "base/numerics/safe_conversions.h"  // CRIMSON
++#include "base/values.h"  // CRIMSON
  #include "third_party/blink/renderer/bindings/core/v8/v8_union_undefined_unsignedlonglongenforcerange.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_extent_3d_dict.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
@@ -154,7 +154,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b
    limits.UnlinkedCopyTo(&limits_);
 +}
 +
-+// CAMOUWOLF: adapter.limits from the claimed adapter.
++// CRIMSON: adapter.limits from the claimed adapter.
 +//
 +// `webGpu:limits` is a map of limit name (the IDL spelling, as in
 +// SUPPORTED_LIMITS above) to number. The limits are tiered by hardware class
@@ -169,9 +169,9 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b
 +// real adapter; advertising more than the host has would let a page ask for
 +// what was advertised and be refused, which no real adapter does.
 +// static
-+void GPUSupportedLimits::CamouwolfApplyConfiguredLimits(ComboLimits* limits) {
++void GPUSupportedLimits::CrimsonApplyConfiguredLimits(ComboLimits* limits) {
 +  const base::DictValue* configured =
-+      base::CamouwolfConfig::Get().GetDict("webGpu:limits");
++      base::CrimsonConfig::Get().GetDict("webGpu:limits");
 +  if (!configured) {
 +    return;
 +  }
@@ -197,7 +197,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  
  #include <utility>
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/feature_list.h"
  #include "base/metrics/histogram_macros.h"
  #include "base/notreached.h"
@@ -205,7 +205,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  }
  
  V8GPUTextureFormat GPU::getPreferredCanvasFormat() {
-+  // CAMOUWOLF: the claimed platform's preferred canvas format.
++  // CRIMSON: the claimed platform's preferred canvas format.
 +  //
 +  // This is an OS tell, not a GPU one: GetPreferredCanvasFormat() below is
 +  // "rgba8unorm" on Linux and Android and "bgra8unorm" on Windows and macOS,
@@ -218,7 +218,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
 +  // both formats are valid for a canvas context on every platform, so a page
 +  // that configures with the claimed one still works.
 +  if (const auto format =
-+          base::CamouwolfConfig::Get().GetString("webGpu:preferredCanvasFormat")) {
++          base::CrimsonConfig::Get().GetString("webGpu:preferredCanvasFormat")) {
 +    if (*format == "bgra8unorm") {
 +      return FromDawnEnum(wgpu::TextureFormat::BGRA8Unorm);
 +    }

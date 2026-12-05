@@ -12,11 +12,11 @@
  *    navigator.userAgent without the client hints (see clienthints.ts), so it
  *    is refused and the caller pointed at `config`.
  *
- * The identity itself travels in the environment (CAMOU_CONFIG_*), never in
+ * The identity itself travels in the environment (CRIMSON_CONFIG_*), never in
  * argv: argv is readable in /proc/<pid>/cmdline and `ps`, and Chromium copies
  * much of it to its renderers' command lines.
  *
- * TypeScript twin of python/src/camouwolf/switches.py.
+ * TypeScript twin of python/src/crimson/switches.py.
  */
 import { ValueError } from "./exceptions.js";
 
@@ -121,7 +121,7 @@ export const BEHAVIOR_CHANGING_SWITCHES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Switches whose value would contradict the CAMOU_CONFIG identity, with the
+ * Switches whose value would contradict the CRIMSON_CONFIG identity, with the
  * option to use instead. Refused rather than dropped: a caller passing
  * --user-agent believes the user agent is set.
  */
@@ -129,7 +129,7 @@ export const CONFLICTING_SWITCHES: Readonly<Record<string, string>> = {
 	"--user-agent":
 		"Setting --user-agent moves navigator.userAgent but not the Sec-CH-UA-* client hints, " +
 		"so the two disagree on every request. Pass the identity through `config` or " +
-		"`fingerprint` instead; Camouwolf derives the user agent and the hints from it together.",
+		"`fingerprint` instead; Crimson derives the user agent and the hints from it together.",
 	"--lang":
 		"Setting --lang moves the UI language but not navigator.languages or the " +
 		"Accept-Language header. Use the `locale` option, which sets all three.",
@@ -153,7 +153,7 @@ export const CONFLICTING_SWITCHES: Readonly<Record<string, string>> = {
 };
 
 /**
- * Switches every Camouwolf launch adds. Each removes something a fresh
+ * Switches every Crimson launch adds. Each removes something a fresh
  * automated profile shows and a person's does not, or a request to Google a
  * datacenter launch should not make. Nothing here changes rendering or what a
  * page can do.
@@ -249,7 +249,7 @@ export function auditSwitches(
 			: undefined;
 		if (conflict) {
 			if (strict) {
-				throw new ValueError(`Camouwolf refuses '${name}'. ${conflict}`);
+				throw new ValueError(`Crimson refuses '${name}'. ${conflict}`);
 			}
 			dropped.push([arg, conflict]);
 		} else if (AUTOMATION_SWITCHES.has(arg) || AUTOMATION_SWITCHES.has(name)) {

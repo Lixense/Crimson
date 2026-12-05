@@ -1,5 +1,5 @@
 /**
- * Camouwolf loads the fpgen model its `fpgen-js` pins, and the Python launcher
+ * Crimson loads the fpgen model its `fpgen-js` pins, and the Python launcher
  * the one camoucore pins in fpgen-model.json. Bump them together.
  */
 import { loadDataFile } from "camoucore/data.js";

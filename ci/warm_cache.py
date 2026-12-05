@@ -3,7 +3,7 @@
 A finished build already packs out/ into out.tar.zst (~2.5 GB) between stages.
 This module reuses the latest finished out-<target>-<arch> artifact on Stage 1:
 it records a SHA-256 manifest of every patched, added, and branded file inside
-out/.camouwolf-warm-manifest.json, restores the newest matching artifact for the
+out/.crimson-warm-manifest.json, restores the newest matching artifact for the
 same Chromium version, and touches ONLY the files whose content changed so ninja
 recompiles only what changed (~20-30 min instead of ~9 hours).
 
@@ -29,7 +29,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ._util import REPO_ROOT, read_upstream_sh
 
-MANIFEST_REL = Path("out") / ".camouwolf-warm-manifest.json"
+MANIFEST_REL = Path("out") / ".crimson-warm-manifest.json"
 _DIFF_RE = re.compile(r"^diff --git a/(\S+)", re.M)
 
 
@@ -45,7 +45,7 @@ def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
     """Every Chromium-relative path modified by patches, additions, or branding."""
     paths: Set[str] = set()
 
-    patched_list = src / ".camouwolf-patched-files"
+    patched_list = src / ".crimson-patched-files"
     if patched_list.is_file():
         for line in patched_list.read_text(encoding="utf-8", errors="replace").splitlines():
             p = line.strip()
@@ -65,19 +65,19 @@ def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
 
     additions = repo_root / "browser" / "additions"
     mapping = [
-        ("camouwolfcfg/camouwolf_config.h", "base/camouwolf_config.h"),
-        ("camouwolfcfg/camouwolf_config.cc", "base/camouwolf_config.cc"),
-        ("camouwolfucrt/camouwolf_ucrt_math.h", "base/camouwolf/camouwolf_ucrt_math.h"),
-        ("camouwolfucrt/camouwolf_ucrt_atan2_tables.h", "base/camouwolf/camouwolf_ucrt_atan2_tables.h"),
-        ("camouwolfucrt/camouwolf_ucrt_pow_tables.h", "base/camouwolf/camouwolf_ucrt_pow_tables.h"),
-        ("camouwolfp2p/camouwolf_proxied_p2p.h", "services/network/p2p/camouwolf_proxied_p2p.h"),
-        ("camouwolfp2p/camouwolf_proxied_p2p.cc", "services/network/p2p/camouwolf_proxied_p2p.cc"),
+        ("crimsoncfg/crimson_config.h", "base/crimson_config.h"),
+        ("crimsoncfg/crimson_config.cc", "base/crimson_config.cc"),
+        ("crimsonucrt/crimson_ucrt_math.h", "base/crimson/crimson_ucrt_math.h"),
+        ("crimsonucrt/crimson_ucrt_atan2_tables.h", "base/crimson/crimson_ucrt_atan2_tables.h"),
+        ("crimsonucrt/crimson_ucrt_pow_tables.h", "base/crimson/crimson_ucrt_pow_tables.h"),
+        ("crimsonp2p/crimson_proxied_p2p.h", "services/network/p2p/crimson_proxied_p2p.h"),
+        ("crimsonp2p/crimson_proxied_p2p.cc", "services/network/p2p/crimson_proxied_p2p.cc"),
     ]
     for src_rel, dst_rel in mapping:
         if (additions / src_rel).is_file():
             paths.add(dst_rel)
     for lib in ("skia", "opus"):
-        lib_dir = additions / f"camouwolf{lib}"
+        lib_dir = additions / f"crimson{lib}"
         if lib_dir.is_dir():
             for f in lib_dir.rglob("*"):
                 if f.is_file():
@@ -191,15 +191,15 @@ def dirty_paths_from_git(old_sha: str, repo_root: Path = REPO_ROOT) -> Optional[
         elif changed.startswith("browser/additions/"):
             # Map known additions to their destination in chromium/src.
             rel = changed[len("browser/additions/"):]
-            if rel.startswith("camouwolfcfg/"):
+            if rel.startswith("crimsoncfg/"):
                 dirty.add("base/" + rel.split("/", 1)[1])
-            elif rel.startswith("camouwolfucrt/"):
-                dirty.add("base/camouwolf/" + rel.split("/", 1)[1])
-            elif rel.startswith("camouwolfp2p/"):
+            elif rel.startswith("crimsonucrt/"):
+                dirty.add("base/crimson/" + rel.split("/", 1)[1])
+            elif rel.startswith("crimsonp2p/"):
                 dirty.add("services/network/p2p/" + rel.split("/", 1)[1])
-            elif rel.startswith("camouwolfskia/"):
+            elif rel.startswith("crimsonskia/"):
                 dirty.add("third_party/skia/" + rel.split("/", 1)[1])
-            elif rel.startswith("camouwolfopus/"):
+            elif rel.startswith("crimsonopus/"):
                 dirty.add("third_party/opus/" + rel.split("/", 1)[1])
         elif changed.startswith("browser/branding/") and not changed.endswith("README.md"):
             dirty.add("chrome/app/theme/" + changed[len("browser/branding/"):])

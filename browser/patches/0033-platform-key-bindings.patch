@@ -23,7 +23,7 @@ diff --git a/third_party/blink/renderer/core/editing/editing_behavior.cc b/third
  };
  
 +#if BUILDFLAG(IS_LINUX)
-+// CAMOUWOLF: the bindings Linux and Windows Chrome disagree on, picked by the
++// CRIMSON: the bindings Linux and Windows Chrome disagree on, picked by the
 +// claimed OS's editing behaviour (0029) rather than by the build, so a page
 +// sees a Windows identity's Alt+Backspace undo and no Ctrl+Shift+Backspace.
 +const KeyboardCodeKeyDownEntry kLinuxOnlyKeyDownEntries[] = {
@@ -65,7 +65,7 @@ diff --git a/third_party/blink/renderer/core/editing/editing_behavior.cc b/third
    // printable characters, however we need the filter as the DomKey/text could
    // contain printable characters.
 -  if (event.ctrlKey())
-+  // CAMOUWOLF: Windows inserts them, e.g. AltGr's Ctrl+Alt characters.
++  // CRIMSON: Windows inserts them, e.g. AltGr's Ctrl+Alt characters.
 +  if (event.ctrlKey() &&
 +      type_ != mojom::blink::EditingBehavior::kEditingWindowsBehavior)
      return false;

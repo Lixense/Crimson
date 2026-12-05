@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Run the Playwright suite against a Camouwolf build.
+"""Run the Playwright suite against a Crimson build.
 
 One suite: playwright-python's own tests, fetched fresh at the tag
 `ci/versions.py` resolved for this browser, run unmodified for Chromium with
-`ci/skiplist.yml` applied, plus the Camouwolf-specific modules `ci/suite.py`
+`ci/skiplist.yml` applied, plus the Crimson-specific modules `ci/suite.py`
 overlays from `tests/playwright/`. Every launch goes through the launcher
-(`ci/pw_camouwolf_plugin.py`), on a private X display.
+(`ci/pw_crimson_plugin.py`), on a private X display.
 
 This is the functionality gate -- does a patched Chromium still honour the
 automation contract its users hold it to -- and, through the overlay, the
@@ -17,8 +17,8 @@ find. Each launch's identity is seeded from the test that makes it, so a test
 draws the same identity on every run.
 
 Run:
-    python3 -m ci.run_playwright --binary path/to/camouwolf
-    python3 -m ci.run_playwright --binary path/to/camouwolf --shard 3/6
+    python3 -m ci.run_playwright --binary path/to/crimson
+    python3 -m ci.run_playwright --binary path/to/crimson --shard 3/6
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from .browser import binary_version, private_display
 from .suite import prepare
 from .versions import resolve
 
-PLUGIN = "ci.pw_camouwolf_plugin"
+PLUGIN = "ci.pw_crimson_plugin"
 
 
 # The suite is named path by path rather than as `tests/`, so anything left out
@@ -123,7 +123,7 @@ def suite_env(binary: Path, os_name: str) -> Dict[str, str]:
 
 # `--browser-channel chromium` is what tells upstream's conftest this is a full
 # Chromium in headless mode rather than chrome-headless-shell (its
-# `is_headless_shell` fixture), which is what a Camouwolf build is.
+# `is_headless_shell` fixture), which is what a Crimson build is.
 #
 # `--timeout` is per test (pytest-timeout, which upstream's requirements
 # install). Upstream sets none, so one test waiting on a dialog that never
@@ -178,7 +178,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     manifest = prepare(tag, python=args.python)
     cwd = Path(manifest["checkout"])
     python = Path(manifest["python"])
-    result.metrics["camouwolf_tests"] = len(manifest.get("camouwolf_tests", []))
+    result.metrics["crimson_tests"] = len(manifest.get("crimson_tests", []))
 
     missed = unclaimed(cwd)
     if missed:

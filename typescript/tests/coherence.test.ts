@@ -157,6 +157,40 @@ describe("coherence", () => {
 		).toEqual([["window.devicePixelRatio"]]);
 	});
 
+	it("clamps low-res 1366x768 panels to 1x DPR without breaking 1080p@150%", () => {
+		const config: Record<string, any> = {
+			...windows(),
+			"screen.width": 1366,
+			"screen.height": 768,
+			"screen.availWidth": 1366,
+			"screen.availHeight": 728,
+			"window.outerWidth": 1366,
+			"window.outerHeight": 728,
+			"window.devicePixelRatio": 1.5,
+		};
+		expect(coherence.validate(config, "win").map((v) => v.rule)).toContain(
+			"screen-dpr",
+		);
+		expect(coherence.apply(config, "win")).toEqual([]);
+		expect(config["window.devicePixelRatio"]).toBe(1);
+		expect([config["screen.width"], config["screen.height"]]).toEqual([
+			1366, 768,
+		]);
+
+		// 1280x720 at 1.5x is a real 1080p panel at 150% Windows scaling.
+		const hidpi = {
+			...windows(),
+			"screen.width": 1280,
+			"screen.height": 720,
+			"screen.availWidth": 1280,
+			"screen.availHeight": 680,
+			"window.outerWidth": 1280,
+			"window.outerHeight": 680,
+			"window.devicePixelRatio": 1.5,
+		};
+		expect(coherence.validate(hidpi, "win")).toEqual([]);
+	});
+
 	const APPLE_M2 =
 		"ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)";
 	const INTEL_MAC =

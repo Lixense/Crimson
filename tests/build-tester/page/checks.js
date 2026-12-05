@@ -114,9 +114,9 @@ const buildTester = (() => {
     context.fillStyle = "#f60";
     context.fillRect(100, 1, 62, 20);
     context.fillStyle = "#069";
-    context.fillText("Camouwolf <canvas> 1.0 \u{1F60A}", 2, 15);
+    context.fillText("Crimson <canvas> 1.0 \u{1F60A}", 2, 15);
     context.fillStyle = "rgba(102, 204, 0, 0.7)";
-    context.fillText("Camouwolf <canvas> 1.0", 4, 17);
+    context.fillText("Crimson <canvas> 1.0", 4, 17);
     context.globalCompositeOperation = "multiply";
     context.beginPath(); context.arc(50, 30, 25, 0, Math.PI * 2); context.fillStyle = "#f0f"; context.fill();
     const data = canvas.toDataURL();

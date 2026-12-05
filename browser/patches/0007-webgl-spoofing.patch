@@ -5,16 +5,16 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    ScriptValue GetWebGLFloatArrayParameter(ScriptState*, GLenum);
    ScriptValue GetWebGLIntArrayParameter(ScriptState*, GLenum);
  
-+  // CAMOUWOLF: the configured answer for getParameter(pname), or nullopt when
++  // CRIMSON: the configured answer for getParameter(pname), or nullopt when
 +  // the identity does not carry one. Shared by this class's getParameter and
 +  // WebGL2RenderingContextBase's, which handles the WebGL2-only names itself
 +  // and never reaches the base switch for them.
-+  std::optional<ScriptValue> CamouwolfParameter(ScriptState*, GLenum pname);
-+  // CAMOUWOLF: the identity's raw value for pname, or null without one.
-+  const base::Value* CamouwolfParameterValue(GLenum pname) const;
-+  // CAMOUWOLF: `source` with its built-in limit constants set to the claimed
++  std::optional<ScriptValue> CrimsonParameter(ScriptState*, GLenum pname);
++  // CRIMSON: the identity's raw value for pname, or null without one.
++  const base::Value* CrimsonParameterValue(GLenum pname) const;
++  // CRIMSON: `source` with its built-in limit constants set to the claimed
 +  // limits, which is what the shader compiler is handed.
-+  String CamouwolfShaderSource(const String& source) const;
++  String CrimsonShaderSource(const String& source) const;
 +
    // Clear the backbuffer if it was composited since the last operation.
    // clearMask is set to the bitfield of any clear that would happen anyway at
@@ -39,9 +39,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "base/metrics/histogram_functions.h"
  #include "base/metrics/histogram_macros.h"
  #include "base/notimplemented.h"
-+#include "base/camouwolf_config.h"   // CAMOUWOLF
-+#include "base/strings/string_number_conversions.h"  // CAMOUWOLF
-+#include "base/values.h"  // CAMOUWOLF
++#include "base/crimson_config.h"   // CRIMSON
++#include "base/strings/string_number_conversions.h"  // CRIMSON
++#include "base/values.h"  // CRIMSON
  #include "base/numerics/checked_math.h"
  #include "base/strings/stringprintf.h"
  #include "base/synchronization/lock.h"
@@ -49,7 +49,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      return false;
    if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
      return false;
-+  // CAMOUWOLF: the claimed GPU's extension list.
++  // CRIMSON: the claimed GPU's extension list.
 +  //
 +  // Hooked here, and only here, because this predicate is what both
 +  // getSupportedExtensions() and getExtension() ask. A list that only
@@ -67,7 +67,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  // WebGL1 and WebGL2 have separate keys with no fallback between them: the
 +  // two lists share almost nothing (most WebGL1 extensions are core in
 +  // WebGL2), so one applied to the other would strip the context bare.
-+  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
 +  if (const base::ListValue* listed =
 +          IsWebGL2() ? kcfg.GetList("webGl2:supportedExtensions")
 +                     : kcfg.GetList("webGl:supportedExtensions")) {
@@ -86,7 +86,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
                              webgl_angle_implementation);
  }
  
-+// CAMOUWOLF: one getParameter() value from the identity.
++// CRIMSON: one getParameter() value from the identity.
 +//
 +// A WebGL2 context reads `webGl2:parameters`; a WebGL1 context reads
 +// `webGl:parameters`. They are separate maps because the two contexts really
@@ -100,9 +100,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +// JSON null is a configured null: the parameter is one this GPU does not have.
 +// A list becomes the typed array upstream returns for that name — Float32Array
 +// for the float ranges and colours, Int32Array otherwise.
-+const base::Value* WebGLRenderingContextBase::CamouwolfParameterValue(
++const base::Value* WebGLRenderingContextBase::CrimsonParameterValue(
 +    GLenum pname) const {
-+  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
 +  const base::DictValue* params = nullptr;
 +  if (IsWebGL2()) {
 +    params = kcfg.GetDict("webGl2:parameters");
@@ -113,10 +113,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  return params ? params->Find(base::NumberToString(pname)) : nullptr;
 +}
 +
-+std::optional<ScriptValue> WebGLRenderingContextBase::CamouwolfParameter(
++std::optional<ScriptValue> WebGLRenderingContextBase::CrimsonParameter(
 +    ScriptState* script_state,
 +    GLenum pname) {
-+  const base::Value* v = CamouwolfParameterValue(pname);
++  const base::Value* v = CrimsonParameterValue(pname);
 +  if (!v) {
 +    return std::nullopt;
 +  }
@@ -188,18 +188,18 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +
 +namespace {
 +
-+// CAMOUWOLF: the GLSL ES built-in constants that restate a getParameter()
++// CRIMSON: the GLSL ES built-in constants that restate a getParameter()
 +// limit, per language version: ESSL 3.00 dropped gl_MaxVaryingVectors and
 +// added the rest. gl_MaxDrawBuffers is left alone in ESSL 1.00, where it
 +// depends on whether a shader enables EXT_draw_buffers.
-+struct CamouwolfShaderConstant {
++struct CrimsonShaderConstant {
 +  std::string_view name;
 +  GLenum pname;
 +  int divisor;  // The *_COMPONENTS limits are four components to a vector.
 +  bool essl1;
 +  bool essl3;
 +};
-+constexpr auto kCamouwolfShaderConstants = std::to_array<CamouwolfShaderConstant>({
++constexpr auto kCrimsonShaderConstants = std::to_array<CrimsonShaderConstant>({
 +    {"gl_MaxVertexAttribs", GL_MAX_VERTEX_ATTRIBS, 1, true, true},
 +    {"gl_MaxVertexUniformVectors", GL_MAX_VERTEX_UNIFORM_VECTORS, 1, true, true},
 +    {"gl_MaxVaryingVectors", GL_MAX_VARYING_VECTORS, 1, true, false},
@@ -220,12 +220,12 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +
 +}  // namespace
 +
-+// CAMOUWOLF: a shader reads its limits from built-in constants as well as
++// CRIMSON: a shader reads its limits from built-in constants as well as
 +// getParameter(), and the compiler in the GPU process fills those from the
 +// host's GPU, which the process shares with contexts claiming other GPUs. Each
 +// use outside a preprocessor line becomes the claimed value, as the compiler
 +// folds it anyway; getShaderSource() still returns the page's own text.
-+String WebGLRenderingContextBase::CamouwolfShaderSource(
++String WebGLRenderingContextBase::CrimsonShaderSource(
 +    const String& source) const {
 +  if (!source.contains("gl_M")) {
 +    return source;
@@ -263,10 +263,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +    bool replaced = false;
 +    if (!directive && token.starts_with("gl_M")) {
 +      const std::string name = token.Utf8();
-+      for (const CamouwolfShaderConstant& constant : kCamouwolfShaderConstants) {
++      for (const CrimsonShaderConstant& constant : kCrimsonShaderConstants) {
 +        const base::Value* v = constant.name == name &&
 +                                       (essl3 ? constant.essl3 : constant.essl1)
-+                                   ? CamouwolfParameterValue(constant.pname)
++                                   ? CrimsonParameterValue(constant.pname)
 +                                   : nullptr;
 +        if (v && v->is_int()) {
 +          // Parenthesised so a negative offset stays one operand.
@@ -289,7 +289,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
                                                      GLenum pname) {
    if (isContextLost())
      return ScriptValue::CreateNull(script_state->GetIsolate());
-+  // CAMOUWOLF: numeric limit overrides, applied before the upstream switch.
++  // CRIMSON: numeric limit overrides, applied before the upstream switch.
 +  //
 +  // The unmasked vendor/renderer strings are not the whole GPU fingerprint.
 +  // Detectors also read the numeric limits (MAX_TEXTURE_SIZE,
@@ -303,7 +303,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  // vendor/renderer pair came from, so the limits are the ones that adapter
 +  // really reports rather than a hand-picked set.
 +  if (std::optional<ScriptValue> configured =
-+          CamouwolfParameter(script_state, pname)) {
++          CrimsonParameter(script_state, pname)) {
 +    return *configured;
 +  }
    const int kIntZero = 0;
@@ -313,7 +313,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
-+        // CAMOUWOLF: the claimed GPU. This string is THE canonical GPU fingerprint —
++        // CRIMSON: the claimed GPU. This string is THE canonical GPU fingerprint —
 +        // it is what every commercial detector reads first, and stock headless
 +        // Chromium answers with "ANGLE (Google, Vulkan 1.3.0 (SwiftShader
 +        // Device (Subzero)...))", which is a hard headless tell on its own.
@@ -323,7 +323,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +        // an "ANGLE (NVIDIA, ... Direct3D11 ...)" renderer on a persona claiming
 +        // macOS is a contradiction, as is a D3D11 renderer with a Linux UA.
 +        if (const auto r =
-+                base::CamouwolfConfig::Get().GetString("webGl:renderer")) {
++                base::CrimsonConfig::Get().GetString("webGl:renderer")) {
 +          return WebGLAny(script_state, String::FromUtf8(*r));
 +        }
          return WebGLAny(script_state,
@@ -333,8 +333,8 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
-+        // CAMOUWOLF: see kUnmaskedRendererWebgl. Written as a pair with it.
-+        if (const auto v = base::CamouwolfConfig::Get().GetString("webGl:vendor")) {
++        // CRIMSON: see kUnmaskedRendererWebgl. Written as a pair with it.
++        if (const auto v = base::CrimsonConfig::Get().GetString("webGl:vendor")) {
 +          return WebGLAny(script_state, String::FromUtf8(*v));
 +        }
          return WebGLAny(script_state,
@@ -346,7 +346,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        return nullptr;
 +  }
 +
-+  // CAMOUWOLF: the claimed GPU's shader precision table.
++  // CRIMSON: the claimed GPU's shader precision table.
 +  //
 +  // Keyed "<shaderType>,<precisionType>" in decimal — the form Camoufox uses,
 +  // so one adapter record serves both browsers — with a
@@ -361,9 +361,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +        base::NumberToString(shader_type) + "," +
 +        base::NumberToString(precision_type);
 +    const base::Value* configured =
-+        IsWebGL2() ? base::CamouwolfConfig::Get().GetNested(
++        IsWebGL2() ? base::CrimsonConfig::Get().GetNested(
 +                         "webGl2:shaderPrecisionFormats", format_key)
-+                   : base::CamouwolfConfig::Get().GetNested(
++                   : base::CrimsonConfig::Get().GetNested(
 +                         "webGl:shaderPrecisionFormats", format_key);
 +    if (const base::DictValue* format =
 +            configured ? configured->GetIfDict() : nullptr) {
@@ -385,7 +385,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      return;
 -  String ascii_string = ReplaceNonASCII(string).Result();
 +  String ascii_string =
-+      CamouwolfShaderSource(ReplaceNonASCII(string).Result());  // CAMOUWOLF
++      CrimsonShaderSource(ReplaceNonASCII(string).Result());  // CRIMSON
    shader->SetSource(string);
    DCHECK(ascii_string.Is8Bit() && ascii_string.ContainsOnlyAsciiOrEmpty());
    const GLchar* shader_data = base::as_chars(ascii_string.Span8()).data();
@@ -396,7 +396,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_b
  #include "third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h"
  
  #include <memory>
-+#include <optional>  // CAMOUWOLF
++#include <optional>  // CRIMSON
  
  #include "base/compiler_specific.h"
  #include "base/containers/heap_array.h"
@@ -404,13 +404,13 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_b
                                                       GLenum pname) {
    if (isContextLost())
      return ScriptValue::CreateNull(script_state->GetIsolate());
-+  // CAMOUWOLF: the configured limits, before this class's own switch. The
++  // CRIMSON: the configured limits, before this class's own switch. The
 +  // WebGL2-only names (MAX_3D_TEXTURE_SIZE, MAX_DRAW_BUFFERS, MAX_SAMPLES,
 +  // the uniform-block limits ...) are answered below and never reach the base
 +  // class, so the hook there cannot cover them. Reads `webGl2:parameters`; see
-+  // WebGLRenderingContextBase::CamouwolfParameter.
++  // WebGLRenderingContextBase::CrimsonParameter.
 +  if (std::optional<ScriptValue> configured =
-+          CamouwolfParameter(script_state, pname)) {
++          CrimsonParameter(script_state, pname)) {
 +    return *configured;
 +  }
    switch (pname) {

@@ -1,11 +1,11 @@
 /**
  * The browser build this copy of the library was released with.
  *
- * Twin of python/src/camouwolf/browser_pin.py, reading the same
+ * Twin of python/src/crimson/browser_pin.py, reading the same
  * `browser-pin.json` (a DATA_FILES entry). Every published package is stamped
  * with the one browser release built from the same sources; by default the
  * library fetches and launches exactly that build. An explicit user choice
- * (`camouwolf set ...`) is kept, with a warning at launch. A development
+ * (`crimson set ...`) is kept, with a warning at launch. A development
  * checkout carries `{}` and pins nothing.
  */
 
@@ -27,7 +27,7 @@ export interface BrowserPin {
 	build: string;
 }
 
-/** `<chromium version>-<release>`, the form `camouwolf set` and the cache use. */
+/** `<chromium version>-<release>`, the form `crimson set` and the cache use. */
 export function pinSpec(pin: BrowserPin): string {
 	return `${pin.version}-${pin.build}`;
 }
@@ -95,9 +95,9 @@ export function warnIfUnpaired(
 	warned = true;
 	warn(
 		`Launching ${repoName.toLowerCase()} ${version}-${build}, which you selected explicitly. ` +
-			`This camouwolf release was built and tested with ${pin.repoName} ${pinSpec(pin)} ` +
+			`This crimson release was built and tested with ${pin.repoName} ${pinSpec(pin)} ` +
 			`(${pin.tag}); other builds may not be compatible. ` +
-			"Run `camouwolf set --release` to go back to the paired build.",
+			"Run `crimson set --release` to go back to the paired build.",
 	);
 }
 

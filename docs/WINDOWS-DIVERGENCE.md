@@ -1,4 +1,4 @@
-# Real Windows Chrome vs Camouwolf-on-Linux: measured divergences
+# Real Windows Chrome vs Crimson-on-Linux: measured divergences
 
 A direct A/B of every fingerprint surface a page can read, measured on real
 Google Chrome on Windows 11 and on stock Chromium on this Linux box, both
@@ -15,17 +15,17 @@ section numbers are cited from `browser/`, so they are kept as they were.
 | --- | --- | --- |
 | **A — real Windows** | Google Chrome **151.0.7922.169** | Win 11 Home 26200, i9-11900H (16t), Intel UHD via **D3D11**, 1383x864 @2.5 |
 | **B — stock Linux** | Chrome for Testing **151.0.7922.34** | this box, RTX 5080 via **ANGLE/OpenGL ES**, 1920x1080 @1 |
-| **C — Camouwolf's claim** | — | the `CAMOU_CONFIG` the launcher builds for `--os windows --seed 1` |
+| **C — Crimson's claim** | — | the `CRIMSON_CONFIG` the launcher builds for `--os windows --seed 1` |
 
 Both browsers are milestone 151 on the same `7922` branch, so version skew is
 nearly zero and essentially every difference is OS, GPU or branding.
 
-**The fourth leg — a real Camouwolf binary — could not be run: there is no build on
-this machine** (no `browser-cache/`, no `.camouwolf-build/`, no
-`CAMOUWOLF_EXECUTABLE_PATH`, no Chromium checkout, and `browser/scripts/build.sh` is
-a multi-hour ~100 GB job). So this report proves what Camouwolf *intends* to report
+**The fourth leg — a real Crimson binary — could not be run: there is no build on
+this machine** (no `browser-cache/`, no `.crimson-build/`, no
+`CRIMSON_EXECUTABLE_PATH`, no Chromium checkout, and `browser/scripts/build.sh` is
+a multi-hour ~100 GB job). So this report proves what Crimson *intends* to report
 (leg C, from the config it actually builds) and what it *starts from* (leg B),
-but every claim about what a running Camouwolf emits is marked **[needs binary]**.
+but every claim about what a running Crimson emits is marked **[needs binary]**.
 
 Two legs are driven over a CDP + reverse-HTTP tunnel so the Windows browser
 stays windowed on its own desktop and still fetches the probe page from
@@ -48,7 +48,7 @@ SystemFontFamily`; `SystemFontSize` in
 `layout_theme_font_provider_default.cc` returns `DefaultFontSize()` = 16px for
 every keyword. Windows' own provider returns the NONCLIENTMETRICS sizes.
 
-So a Camouwolf Windows persona reports **`Segoe UI` at `16px`** — a pairing no real
+So a Crimson Windows persona reports **`Segoe UI` at `16px`** — a pairing no real
 Windows machine produces, and one that only appears *because* the patch ran.
 Fix: override `SystemFontSize` for the same three keywords.
 
@@ -84,7 +84,7 @@ mask it either, since two different reads farble to two different results.
 
 ### 2.2 WebGL — the backend signature contradicts the claimed renderer
 
-Camouwolf claims `ANGLE (NVIDIA, ... Direct3D11 vs_5_0 ps_5_0, D3D11)`. These are
+Crimson claims `ANGLE (NVIDIA, ... Direct3D11 vs_5_0 ps_5_0, D3D11)`. These are
 **D3D11-vs-OpenGL backend signatures**, not GPU-specific values, so they hold
 regardless of which card either box has:
 
@@ -105,7 +105,7 @@ Extension lists also disagree, in both directions:
 - Windows-only: `WEBGL_draw_buffers` (WebGL1), `OVR_multiview2`,
   `WEBGL_provoking_vertex` (WebGL2)
 
-Of the numeric parameters, **20 differ in WebGL2** and Camouwolf spoofs **10**
+Of the numeric parameters, **20 differ in WebGL2** and Crimson spoofs **10**
 (`webGl:parameters`). Those 10 are correct — see §3.
 
 Leg A is a complete real-Windows-D3D11 record, which is what the WebGL backend
@@ -259,13 +259,13 @@ route through the patched `AffineTransform::Rotate` is likewise unverified.
 
 ## 4. Stale data
 
-| item | Camouwolf | reality |
+| item | Crimson | reality |
 | --- | --- | --- |
 | `Sec-CH-UA-Platform-Version` ladder | `["10.0.0","13.0.0","14.0.0","15.0.0"]` | Win 11 build 26200 reports **`19.0.0`** |
 | UA Chrome version | `152.0.0.0` (pin `152.0.7977.42`, `release=alpha.1`) | stable is **151** |
 | `deviceMemory` | presets emit `8` | Chrome 151 reported **32** on both boxes — the old cap of 8 has moved |
 
-The ladder is the important one: it tops out at `15.0.0` (24H2), so **no Camouwolf
+The ladder is the important one: it tops out at `15.0.0` (24H2), so **no Crimson
 persona can claim a current Windows 11**, and seed 1 draws `10.0.0` — Windows
 10, which is past end-of-support. The same stale ladder is quoted in
 `CLAUDE.md`. Add `16.0.0`–`19.0.0`, verified against build 26200.
@@ -279,7 +279,7 @@ the cap to 32 (`coherence.py`).
 
 Branding: the Chromium build emits two brands (`Chromium` + GREASE); real Chrome
 emits three, including `"Google Chrome"`. The public build claims Chromium on
-purpose; Chrome's brand list is part of Camouwolf Pro.
+purpose; Chrome's brand list is part of Crimson Pro.
 
 ## 5. Not covered by this run
 
@@ -287,9 +287,9 @@ purpose; Chrome's brand list is part of Camouwolf Pro.
 - TLS/JA3/JA4 and HTTP/2 SETTINGS — the probe serves plain HTTP.
 - Behavioural/timing signals; a single sample of `connection.*`.
 - `maxTouchPoints`: the ground-truth box is a **touchscreen** laptop (10 points,
-  `any-pointer: coarse`). Camouwolf claims 0 and cannot model a touch device
+  `any-pointer: coarse`). Crimson claims 0 and cannot model a touch device
   (`navigator.maxTouchPoints` was in `KNOWN_DEAD`) — self-consistent, but it
-  meant every Camouwolf Windows persona was a non-touch desktop. Since then
+  meant every Crimson Windows persona was a non-touch desktop. Since then
   0024 answers `maxTouchPoints` and the pointer media queries from the
   identity.
 

@@ -2,7 +2,7 @@
 
 Left to itself, `import fpgen` downloads the first release the GitHub API
 lists -- model-4/2025, whose WebGL records carry no vendor or renderer -- so a
-pip-installed camouwolf failed every generated launch with KeyError: 'vendor' in
+pip-installed crimson failed every generated launch with KeyError: 'vendor' in
 webgl.py. python/scripts/pin-fpgen-model.py pinned the model for CI only.
 """
 
@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-import camouwolf
+import crimson
 
-PACKAGE = Path(camouwolf.__file__).resolve().parent
+PACKAGE = Path(crimson.__file__).resolve().parent
 
 
 def test_no_module_imports_fpgen_directly():
@@ -45,7 +45,7 @@ def spy(*args, **kwargs):
     seen.append("fpgen" in sys.modules)
     return real(*args, **kwargs)
 fpgen_model.ensure_fpgen_model = spy
-from camouwolf import {module}
+from crimson import {module}
 {call}
 print(seen)
 """

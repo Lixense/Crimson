@@ -1,5 +1,5 @@
 /**
- * Port of python/tests/test_cli_list.py: `camouwolf list --path` shows
+ * Port of python/tests/test_cli_list.py: `crimson list --path` shows
  * install paths in both listing modes.
  */
 import * as fs from "node:fs";
@@ -12,7 +12,7 @@ let savedXdg: string | undefined;
 let savedArgv: string[];
 
 beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-cli-"));
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-cli-"));
 	savedXdg = process.env.XDG_CACHE_HOME;
 	savedArgv = process.argv;
 	process.env.XDG_CACHE_HOME = tmp;
@@ -59,7 +59,7 @@ it("list all --path shows the path of an installed build", async () => {
 		output += String(chunk);
 		return true;
 	});
-	process.argv = ["node", "camouwolf", "list", "all", "--path"];
+	process.argv = ["node", "crimson", "list", "all", "--path"];
 	await import("../src/__main__.js");
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	vi.mocked(process.stdout.write).mockRestore();

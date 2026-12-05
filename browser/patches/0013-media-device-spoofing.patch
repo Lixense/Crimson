@@ -6,7 +6,7 @@ diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/t
  
  #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
 +
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  
  #include <algorithm>
  #include <utility>
@@ -14,20 +14,20 @@ diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/t
        value);
  }
  
-+// CAMOUWOLF: the identity's devices, per type, in place of the host's: a
++// CRIMSON: the identity's devices, per type, in place of the host's: a
 +// headless host has none, and the count and kinds are readable without a
 +// permission prompt. Entries are "kind|deviceId|label|groupId"; before a grant
 +// Chrome reports every field but the kind empty, so the launcher writes them
 +// empty. An empty result means the host's devices stand.
 +Vector<Vector<WebMediaDeviceInfo>> ClaimedDevices() {
 +  Vector<Vector<WebMediaDeviceInfo>> devices;
-+  if (!base::CamouwolfConfig::Get().Has("mediaDevices:enumerated")) {
++  if (!base::CrimsonConfig::Get().Has("mediaDevices:enumerated")) {
 +    return devices;
 +  }
 +  devices.resize(static_cast<wtf_size_t>(
 +      mojom::blink::MediaDeviceType::kNumMediaDeviceTypes));
 +  for (const std::string& packed :
-+       base::CamouwolfConfig::Get().GetStringList("mediaDevices:enumerated")) {
++       base::CrimsonConfig::Get().GetStringList("mediaDevices:enumerated")) {
 +    // Parsed by hand: String::Split() drops the empty fields this record is
 +    // made of.
 +    const size_t sep1 = packed.find('|');
@@ -59,7 +59,7 @@ diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/t
                  mojom::blink::MediaDeviceType::kNumMediaDeviceTypes),
              enumeration.size());
  
-+  // CAMOUWOLF: stock's loop below builds the claimed devices, so inputs are
++  // CRIMSON: stock's loop below builds the claimed devices, so inputs are
 +  // InputDeviceInfo as a real enumeration's are. The host's capabilities
 +  // describe the host's devices, so they go with them.
 +  const Vector<Vector<WebMediaDeviceInfo>> claimed = ClaimedDevices();

@@ -20,7 +20,7 @@ from pathlib import Path
 try:
     from camoucore.fpgen_model import PIN, ensure_fpgen_model, fpgen_data_dir, is_pinned
 except ImportError:
-    sys.exit('camouwolf is not installed; `pip install -e python` from the repo root first')
+    sys.exit('crimson is not installed; `pip install -e python` from the repo root first')
 
 
 def main():

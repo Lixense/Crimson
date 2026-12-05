@@ -5,7 +5,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  
  #include "base/android/device_info.h"
  #include "base/command_line.h"
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/crimson_config.h"  // CRIMSON
  #include "base/feature_list.h"
  #include "base/logging.h"
  #include "base/no_destructor.h"
@@ -13,7 +13,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  #if !BUILDFLAG(CHROMIUM_BRANDING)
    brand = version_info::GetProductName();
  #endif
-+  // CAMOUWOLF: claim "Google Chrome" in the UA-CH brand list (Sec-CH-UA,
++  // CRIMSON: claim "Google Chrome" in the UA-CH brand list (Sec-CH-UA,
 +  // navigator.userAgentData.brands, and fullVersionList).
 +  brand = "Google Chrome";
  
@@ -23,7 +23,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  }
  
  std::string GetUserAgent() {
-+  // CAMOUWOLF: the configured UA wins over both --user-agent and the built string.
++  // CRIMSON: the configured UA wins over both --user-agent and the built string.
 +  //
 +  // We deliberately do NOT reuse the --user-agent path. Upstream treats a
 +  // command-line UA as an *override* and then either blanks the client-hint
@@ -31,10 +31,10 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
 +  // below) — so `--user-agent` produces a browser whose UA string says one thing
 +  // and whose Sec-CH-UA-Platform / Sec-CH-UA-Platform-Version headers say
 +  // another. That desync is trivially checkable server-side and is the single
-+  // most common way a "spoofed" Chrome gives itself away. Camouwolf drives the UA
++  // most common way a "spoofed" Chrome gives itself away. Crimson drives the UA
 +  // and the full hint set from one config, so they cannot disagree; the launcher
 +  // refuses to pass --user-agent at all (see src/switches.ts).
-+  if (const auto ua = base::CamouwolfConfig::Get().GetString("navigator.userAgent")) {
++  if (const auto ua = base::CrimsonConfig::Get().GetString("navigator.userAgent")) {
 +    return *ua;
 +  }
    std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
@@ -44,10 +44,10 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  }
  
  std::string GetPlatformForUAMetadata() {
-+  // CAMOUWOLF: Sec-CH-UA-Platform. Must match the OS named in navigator.userAgent
++  // CRIMSON: Sec-CH-UA-Platform. Must match the OS named in navigator.userAgent
 +  // and in navigator.platform; the launcher derives all three from one identity.
 +  if (const auto p =
-+          base::CamouwolfConfig::Get().GetString("userAgentData.platform")) {
++          base::CrimsonConfig::Get().GetString("userAgentData.platform")) {
 +    return *p;
 +  }
  #if BUILDFLAG(IS_ANDROID)
@@ -57,13 +57,13 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
    metadata.mobile = GetMobileBitForUAMetadata();
    metadata.platform = GetPlatformForUAMetadata();
  
-+  // CAMOUWOLF: override the low-entropy hints from config before the command-line
++  // CRIMSON: override the low-entropy hints from config before the command-line
 +  // early-return below, so they are coherent on every path.
 +  //
 +  // The `mobile` bit is included on purpose: Sec-CH-UA-Mobile is sent on EVERY
 +  // request, needs no permission, and a desktop UA arriving with `?1` is an
 +  // instant fail. It is derived from the same identity as the UA, not sampled.
-+  const base::CamouwolfConfig& kcfg = base::CamouwolfConfig::Get();
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
 +  if (const auto mobile = kcfg.GetBool("userAgentData.mobile")) {
 +    metadata.mobile = *mobile;
 +  }
@@ -76,7 +76,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
    metadata.wow64 = IsWoW64();
    metadata.platform_version = GetPlatformVersion();
 +
-+  // CAMOUWOLF: high-entropy hints.
++  // CRIMSON: high-entropy hints.
 +  //
 +  // These are what a page gets from
 +  // navigator.userAgentData.getHighEntropyValues() and, on an Accept-CH site,

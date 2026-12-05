@@ -1,5 +1,5 @@
 /**
- * Chrome identities: drawing one with fpgen and turning it into Camouwolf config.
+ * Chrome identities: drawing one with fpgen and turning it into Crimson config.
  *
  * An fpgen fingerprint is one recorded Chrome on one real machine, so its
  * fields agree with each other; the launcher maps them and leaves them
@@ -7,7 +7,7 @@
  * milestone the binary really is, and the client hints that milestone and OS
  * imply (clienthints.ts).
  *
- * TypeScript twin of python/src/camouwolf/fingerprints.py.
+ * TypeScript twin of python/src/crimson/fingerprints.py.
  */
 
 import {
@@ -28,7 +28,7 @@ type Config = Record<string, any>;
 export const FPGEN_DATA: Readonly<Record<string, any>> =
 	loadDataFile<Record<string, any>>("fpgen.yml");
 
-/** Camouwolf's OS names and the keys the rest of the launcher uses for them. */
+/** Crimson's OS names and the keys the rest of the launcher uses for them. */
 export const OS_KEYS: Readonly<Record<string, OsKey>> = {
 	macos: "mac",
 	windows: "win",
@@ -47,7 +47,7 @@ export function platformToOs(platform: string): string {
 	return "linux";
 }
 
-/** fpgen's OS names, from Camouwolf's. */
+/** fpgen's OS names, from Crimson's. */
 export const FPGEN_OS: Readonly<Record<string, string>> = {
 	lin: "Linux",
 	linux: "Linux",
@@ -714,9 +714,9 @@ export function fontList(fonts: unknown, targetOs: OsKey): string[] | null {
 	return [...families.values()];
 }
 
-/** Copy the scalar fields fpgen.yml names into Camouwolf config properties. */
+/** Copy the scalar fields fpgen.yml names into Crimson config properties. */
 function castToProperties(
-	camouwolfData: Config,
+	crimsonData: Config,
 	castEnum: Record<string, any>,
 	fp: Record<string, any>,
 ): void {
@@ -724,7 +724,7 @@ function castToProperties(
 		const typeKey = Object.hasOwn(castEnum, key) ? castEnum[key] : undefined;
 		if (!pyTruthy(typeKey)) continue;
 		if (isPlainObject(raw)) {
-			if (isPlainObject(typeKey)) castToProperties(camouwolfData, typeKey, raw);
+			if (isPlainObject(typeKey)) castToProperties(crimsonData, typeKey, raw);
 			continue;
 		}
 		// fpgen writes a field the browser did not have as None or "undefined".
@@ -735,40 +735,40 @@ function castToProperties(
 		// Fix values that are out of bounds
 		if (typeKey.startsWith("screen.") && isInt(data) && Number(data) < 0)
 			data = 0;
-		camouwolfData[typeKey] = data;
+		crimsonData[typeKey] = data;
 	}
 }
 
 /** Sets window.screenY based on the generated screenX value. */
 export function handleScreenXY(
-	camouwolfData: Config,
+	crimsonData: Config,
 	fingerprint: Record<string, any>,
 ): void {
 	// Skip if manually provided
-	if ("window.screenY" in camouwolfData) return;
+	if ("window.screenY" in crimsonData) return;
 	const screen = pyTruthy(fingerprint.screen) ? fingerprint.screen : {};
 	const window = pyTruthy(fingerprint.window) ? fingerprint.window : {};
 	// Default screenX to 0 if not provided
 	const screenX = window.screenX;
 	if (!pyTruthy(screenX)) {
-		camouwolfData["window.screenX"] = 0;
-		camouwolfData["window.screenY"] = 0;
+		crimsonData["window.screenX"] = 0;
+		crimsonData["window.screenY"] = 0;
 		return;
 	}
 	// If screenX is within [-50, 50], use the same value for screenY
 	const x = num(screenX);
 	if (Number.isInteger(x) && x >= -50 && x <= 50) {
-		camouwolfData["window.screenY"] = screenX;
+		crimsonData["window.screenY"] = screenX;
 		return;
 	}
 	// The generator thinks the browser is windowed. Randomly generate a screenY.
 	const screenY =
 		num(pyTruthy(screen.availHeight) ? screen.availHeight : 0) -
 		num(pyTruthy(window.outerHeight) ? window.outerHeight : 0);
-	if (screenY === 0) camouwolfData["window.screenY"] = 0;
+	if (screenY === 0) crimsonData["window.screenY"] = 0;
 	else if (screenY > 0)
-		camouwolfData["window.screenY"] = random.randrange(0, screenY);
-	else camouwolfData["window.screenY"] = random.randrange(screenY, 0);
+		crimsonData["window.screenY"] = random.randrange(0, screenY);
+	else crimsonData["window.screenY"] = random.randrange(screenY, 0);
 }
 
 /** The OS key ('win', 'mac', 'lin') an fpgen fingerprint was recorded on. */
@@ -781,7 +781,7 @@ export function fingerprintOs(fingerprint: Record<string, any>): OsKey | null {
 }
 
 /**
- * Converts an fpgen Chrome fingerprint to a Camouwolf config.
+ * Converts an fpgen Chrome fingerprint to a Crimson config.
  *
  * `chromeVersion` is the Chromium milestone of the browser that will run; the
  * recorded user agent is rewritten to it. `networkVoices` keeps the recorded
@@ -792,13 +792,13 @@ export function fromFpgen(
 	chromeVersion?: string | number | null,
 	networkVoices = false,
 ): Config {
-	const camouwolfData: Config = {};
-	castToProperties(camouwolfData, FPGEN_DATA, fingerprint);
-	handleScreenXY(camouwolfData, fingerprint);
+	const crimsonData: Config = {};
+	castToProperties(crimsonData, FPGEN_DATA, fingerprint);
+	handleScreenXY(crimsonData, fingerprint);
 
-	const userAgent = camouwolfData["navigator.userAgent"];
+	const userAgent = crimsonData["navigator.userAgent"];
 	if (pyTruthy(chromeVersion) && typeof userAgent === "string") {
-		camouwolfData["navigator.userAgent"] = retargetUserAgent(
+		crimsonData["navigator.userAgent"] = retargetUserAgent(
 			userAgent,
 			pyStr(chromeVersion).split(".", 1)[0],
 		);
@@ -806,24 +806,24 @@ export function fromFpgen(
 	const targetOs = fingerprintOs(fingerprint);
 
 	const voices = packVoices(fingerprint.voices, networkVoices);
-	if (voices) camouwolfData.voices = voices;
+	if (voices) crimsonData.voices = voices;
 	Object.assign(
-		camouwolfData,
-		webglIdentity(fingerprint, camouwolfData["webGl:renderer"]),
+		crimsonData,
+		webglIdentity(fingerprint, crimsonData["webGl:renderer"]),
 		webgpuAdapter(
 			fingerprint.gpuInfo,
-			camouwolfData["webGl:renderer"],
+			crimsonData["webGl:renderer"],
 			targetOs,
 		),
 		platformCodecs(fingerprint, targetOs),
 	);
 	const devices = mediaDevices(fingerprint.devices);
-	if (devices) camouwolfData["mediaDevices:enumerated"] = devices;
+	if (devices) crimsonData["mediaDevices:enumerated"] = devices;
 	if (targetOs) {
 		const fonts = fontList(fingerprint.allFonts, targetOs);
-		if (fonts) camouwolfData.fonts = fonts;
+		if (fonts) crimsonData.fonts = fonts;
 	}
-	return camouwolfData;
+	return crimsonData;
 }
 
 /** Sets a custom outer window size and centers it in the screen (in place). */
@@ -869,7 +869,7 @@ export interface GenerateFingerprintOptions {
 	window?: readonly [number, number] | null;
 	/** A bound on the generated screen (best-effort, see below). */
 	screen?: Screen | null;
-	/** Camouwolf OS name(s): 'linux', 'macos', 'windows' (or lin/mac/win). */
+	/** Crimson OS name(s): 'linux', 'macos', 'windows' (or lin/mac/win). */
 	os?: string | readonly string[] | null;
 	/** Any other fpgen conditions. */
 	[condition: string]: any;
@@ -880,7 +880,7 @@ export interface GenerateFingerprintOptions {
  * `await ensureFpgenModel()`).
  *
  * `screen` bounds the generated screen; `window` overrides the outer window
- * size afterwards. `os` is Camouwolf's name for the platform ('linux',
+ * size afterwards. `os` is Crimson's name for the platform ('linux',
  * 'macos', 'windows', or several); anything else is passed to fpgen as a
  * condition.
  */

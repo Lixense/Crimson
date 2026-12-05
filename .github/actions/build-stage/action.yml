@@ -174,7 +174,7 @@ runs:
         [ -z "${CRIMSON_MAC_SDK_DIR:-}" ] || find "$CRIMSON_MAC_SDK_DIR" -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
         if [ -f /mnt/crimson/out/out.tar.zst ]; then
           mkdir -p "$src/out"
-          tar -C "$src/out" --zstd -xf /mnt/crimson/out/out.tar.zst
+          zstd -dc -T0 /mnt/crimson/out/out.tar.zst | tar -C "$src/out" -xf -
           rm /mnt/crimson/out/out.tar.zst
           if [ "${{ inputs.first }}" = "true" ]; then
             warm_sha="$(cat /mnt/crimson/out/warm-sha.txt 2>/dev/null || true)"
@@ -217,7 +217,7 @@ runs:
           --arch "${{ inputs.arch }}" \
           "${flags[@]}"
         mkdir -p /mnt/crimson/out
-        tar -C "$CRIMSON_BUILD_DIR/chromium/src/out" --zstd -cf /mnt/crimson/out/out.tar.zst .
+        tar -C "$CRIMSON_BUILD_DIR/chromium/src/out" -cf - . | zstd -1 -T0 -o /mnt/crimson/out/out.tar.zst
 
     - name: Hand out/ to the next job
       if: inputs.finished != 'true'

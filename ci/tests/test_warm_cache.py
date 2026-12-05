@@ -300,3 +300,17 @@ def test_workflows_and_build_stage_yaml_valid() -> None:
     release_wf = yaml.safe_load((REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     assert "fast_link" not in tests_wf["jobs"]["build"].get("with", {})
     assert "fast_link" not in release_wf["jobs"]["build-browser"].get("with", {})
+
+    # Multi-threaded zstd pack/unpack and short-circuiting of finished stages.
+    pack_step = next(s for s in action["runs"]["steps"] if s.get("name") == "Pack out/")
+    unpack_step = next(s for s in action["runs"]["steps"] if s.get("name") == "Line up the timestamps")
+    assert "zstd -1 -T0" in pack_step["run"]
+    assert "zstd -dc -T0" in unpack_step["run"]
+    for i in range(2, 17):
+        cond = str(browser["jobs"][f"stage-{i}"]["if"])
+        assert f"needs.stage-{i - 1}.outputs.finished != 'true'" in cond
+    pkg = browser["jobs"]["package"]
+    assert pkg["needs"] == [f"stage-{i}" for i in range(1, 17)]
+    assert "needs.stage-1.outputs.finished == 'true'" in str(pkg["if"])
+    pkg_restore = next(s for s in pkg["steps"] if s.get("name") == "Restore out/")
+    assert "zstd -dc -T0" in pkg_restore["run"]

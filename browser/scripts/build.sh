@@ -341,7 +341,24 @@ echo "==> built: $BIN"
 # --no-sandbox as Playwright launches it: a host that restricts unprivileged
 # user namespaces otherwise aborts before the config is read.
 echo "==> config smoke test"
-CRIMSON_CONFIG_1='{"navigator.platform":"Win32"}' \
-  "$BIN" --headless=new --disable-gpu --no-sandbox --dump-dom about:blank >/dev/null \
-  && echo "    ok" \
-  || { echo "    FAILED to start with CRIMSON_CONFIG set" >&2; exit 1; }
+if [ -n "${CRIMSON_LICENSE_PUBKEY:-}" ]; then
+  # Licensed build (patch 0058): an unlicensed launch must be rejected by
+  # chrome_main_delegate rather than silently running without a lease.
+  set +e
+  smoke_err="$(CRIMSON_CONFIG_1='{"navigator.platform":"Win32"}' \
+    "$BIN" --headless=new --disable-gpu --no-sandbox --dump-dom about:blank 2>&1 >/dev/null)"
+  smoke_rc=$?
+  set -e
+  if [ "$smoke_rc" -ne 0 ] && printf '%s' "$smoke_err" | grep -q '\[crimson-license\] fatal'; then
+    echo "    ok (unlicensed launch rejected by patch 0058)"
+  else
+    echo "    FAILED: licensed build did not reject unlicensed launch (rc=$smoke_rc)" >&2
+    printf '%s\n' "$smoke_err" >&2
+    exit 1
+  fi
+else
+  CRIMSON_CONFIG_1='{"navigator.platform":"Win32"}' \
+    "$BIN" --headless=new --disable-gpu --no-sandbox --dump-dom about:blank >/dev/null \
+    && echo "    ok" \
+    || { echo "    FAILED to start with CRIMSON_CONFIG set" >&2; exit 1; }
+fi

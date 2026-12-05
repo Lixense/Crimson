@@ -52,7 +52,9 @@ def test_gn_args_sh_appends_use_thin_lto_false_only_when_fast_link() -> None:
         check=True,
     )
     assert "use_thin_lto = false" not in official.stdout
+    assert "is_cfi = false" not in official.stdout
     assert "use_thin_lto = false" in fast.stdout
+    assert "is_cfi = false" in fast.stdout
 
     h_official = warm_cache.compute_gn_args_sha256("linux", "x86_64", fast_link=False)
     h_fast = warm_cache.compute_gn_args_sha256("linux", "x86_64", fast_link=True)

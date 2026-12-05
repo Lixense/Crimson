@@ -14,7 +14,9 @@ set -euo pipefail
 ARGS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cat "$ARGS/args.gn" "$ARGS/args/${1:?target}.gn" "$ARGS/args/${2:?arch}.gn"
 if [ "${CRIMSON_FAST_LINK:-0}" = 1 ]; then
-  printf '\nuse_thin_lto = false\n'
+  # Official Linux x86_64 builds enable is_cfi = true, and compiler.gni asserts
+  # assert(!is_cfi || use_thin_lto, "CFI requires ThinLTO").
+  printf '\nuse_thin_lto = false\nis_cfi = false\n'
 fi
 if [ -n "${CRIMSON_LICENSE_PUBKEY:-}" ]; then
   if ! [[ "${CRIMSON_LICENSE_PUBKEY}" =~ ^[0-9a-fA-F]{64}$ ]]; then

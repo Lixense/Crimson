@@ -144,9 +144,7 @@ describe("launching", () => {
 
 	it("refuses an installed browser this library cannot drive", async () => {
 		const { pkgman } = await activeInstall(NEWER);
-		expect(() => pkgman.crimsonPath()).toThrow(
-			/npm install crimson@latest/,
-		);
+		expect(() => pkgman.crimsonPath()).toThrow(/npm install crimson@latest/);
 	});
 
 	it.each([

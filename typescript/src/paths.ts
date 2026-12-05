@@ -66,9 +66,7 @@ export const LAUNCHER_CONSTANTS: Readonly<LauncherConstants> = loadDataFile(
 );
 
 // Crimson keeps the fpgen model in its cache, beside the browsers.
-setModelDir(
-	process.env.CRIMSON_FPGEN_DATA || path.join(INSTALL_DIR, "fpgen"),
-);
+setModelDir(process.env.CRIMSON_FPGEN_DATA || path.join(INSTALL_DIR, "fpgen"));
 
 export const OS_ARCH_MATRIX: Record<string, string[]> = {
 	win: ["x86_64", "i686"],

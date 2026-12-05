@@ -125,9 +125,9 @@ describe.skipIf(!MODEL.ok)(
 				expect(
 					run.warnings.map((w) => [w.category, portable(w.message)]),
 				).toEqual(golden.warnings);
-				expect(
-					printed.filter((line) => line.startsWith("[crimson]")),
-				).toEqual(golden.stdout);
+				expect(printed.filter((line) => line.startsWith("[crimson]"))).toEqual(
+					golden.stdout,
+				);
 				if (golden.error) {
 					expect(run.error, "Python refused this launch").toBeDefined();
 					const error = run.error as Error;

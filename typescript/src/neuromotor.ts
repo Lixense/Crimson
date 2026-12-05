@@ -477,7 +477,7 @@ function distributeNotches(
 	weights: number[],
 ): number[] {
 	const counts = new Array<number>(nTicks).fill(1);
-	let extra = totalNotches - nTicks;
+	const extra = totalNotches - nTicks;
 	if (extra <= 0) return counts;
 	const wSum = weights.reduce((a, b) => a + b, 0);
 	const raw = weights.map((w) => (extra * w) / wSum);

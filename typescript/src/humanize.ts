@@ -382,10 +382,7 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 				}),
 			);
 			if (page && typeof page === "object") {
-				lastPos.set(
-					page,
-					finalStep ? [finalStep.x, finalStep.y] : target,
-				);
+				lastPos.set(page, finalStep ? [finalStep.x, finalStep.y] : target);
 			}
 			return result;
 		},

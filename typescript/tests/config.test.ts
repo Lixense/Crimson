@@ -184,13 +184,9 @@ describe("the environment", () => {
 	it("asks for UCRT math for a Windows identity on another host", () => {
 		stubHost("lin");
 		expect(utils.getEnvVars({}, "win").CRIMSON_UCRT_MATH).toBe("1");
-		expect(utils.getEnvVars({}, "lin")).not.toHaveProperty(
-			"CRIMSON_UCRT_MATH",
-		);
+		expect(utils.getEnvVars({}, "lin")).not.toHaveProperty("CRIMSON_UCRT_MATH");
 		stubHost("win");
-		expect(utils.getEnvVars({}, "win")).not.toHaveProperty(
-			"CRIMSON_UCRT_MATH",
-		);
+		expect(utils.getEnvVars({}, "win")).not.toHaveProperty("CRIMSON_UCRT_MATH");
 	});
 
 	it("makes the timezone the process zone too", () => {

@@ -810,11 +810,7 @@ export function fromFpgen(
 	Object.assign(
 		crimsonData,
 		webglIdentity(fingerprint, crimsonData["webGl:renderer"]),
-		webgpuAdapter(
-			fingerprint.gpuInfo,
-			crimsonData["webGl:renderer"],
-			targetOs,
-		),
+		webgpuAdapter(fingerprint.gpuInfo, crimsonData["webGl:renderer"], targetOs),
 		platformCodecs(fingerprint, targetOs),
 	);
 	const devices = mediaDevices(fingerprint.devices);

@@ -1,9 +1,10 @@
 name: Build stage
 description: >-
   One job of a chained release build (build-browser.yml). A hosted job stops at
-  six hours and a Chromium build takes several times that, so each job syncs
-  and patches the source, restores the out/ directory the previous job left,
-  compiles until its time is nearly up, and hands out/ on as an artifact.
+  six hours and a Chromium build takes several times that, so each job restores
+  a pre-synced Chromium source snapshot (falling back to gclient sync), applies
+  the patch series, restores the out/ directory the previous job left, compiles
+  until its time is nearly up, and hands out/ on as an artifact.
 
 inputs:
   target:
@@ -25,9 +26,13 @@ inputs:
     required: false
     default: "3.12"
   github-token:
-    description: GITHUB_TOKEN for Stage 1 warm out/ artifact lookup (optional)
+    description: GITHUB_TOKEN for source snapshot release and Stage 1 warm out/ lookup (optional)
     required: false
     default: ""
+  fast-link:
+    description: "true to disable ThinLTO (CRIMSON_FAST_LINK=1) and isolate warm cache as out-fast-<target>-<arch>"
+    required: false
+    default: "false"
 
 outputs:
   finished:
@@ -40,7 +45,11 @@ runs:
     - name: Start the clock
       if: inputs.finished != 'true'
       shell: bash
-      run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      run: |
+        echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+        if [ "${{ inputs.fast-link }}" = "true" ]; then
+          echo "CRIMSON_FAST_LINK=1" >> "$GITHUB_ENV"
+        fi
 
     - uses: ./.github/actions/build-host
       if: inputs.finished != 'true'
@@ -77,6 +86,8 @@ runs:
         enc="$(ls /mnt/crimson/toolchain-enc/*.enc)"
         plain="/mnt/crimson/$(basename "$enc" .enc)"
         openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in "$enc" -out "$plain"
+        # Encrypted copy was already re-uploaded for the next stage above; reclaim /mnt space.
+        rm -rf /mnt/crimson/toolchain-enc
         if [ "$TARGET" = windows ]; then
           echo "CRIMSON_WIN_TOOLCHAIN_ZIP=$plain" >> "$GITHUB_ENV"
         else
@@ -84,16 +95,43 @@ runs:
           echo "CRIMSON_MAC_SDK_DIR=/mnt/crimson/macsdk" >> "$GITHUB_ENV"
         fi
 
-    - name: Sync Chromium and apply the series
+    - name: Restore pre-synced Chromium source snapshot
+      id: src_cache
       if: inputs.finished != 'true'
       shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        python3 -m ci.source_cache restore \
+          --work "$CRIMSON_BUILD_DIR" \
+          --target "${{ inputs.target }}" \
+          --arch "${{ inputs.arch }}" \
+          --cache-dir /mnt/crimson/src-cache
+
+    - name: Apply the patch series to restored source
+      if: inputs.finished != 'true' && steps.src_cache.outputs.restored == 'true'
+      shell: bash
+      run: python3 -m ci.run_prepare --target "${{ inputs.target }}" --arch "${{ inputs.arch }}" --stages patch
+
+    - name: Sync Chromium and apply the series
+      if: inputs.finished != 'true' && steps.src_cache.outputs.restored != 'true'
+      shell: bash
       run: python3 -m ci.run_prepare --target "${{ inputs.target }}" --arch "${{ inputs.arch }}"
+
+    - name: Reclaim Windows toolchain zip after unpack
+      # vs_toolchain.py has already unpacked the SDK into vs_files.ciopfs and
+      # written build/win_toolchain.json; drop the decrypted zip before out/
+      # download/packing to free ~4-5 GB on /mnt.
+      if: inputs.finished != 'true' && inputs.target == 'windows'
+      shell: bash
+      run: |
+        [ -z "${CRIMSON_WIN_TOOLCHAIN_ZIP:-}" ] || rm -f "$CRIMSON_WIN_TOOLCHAIN_ZIP"
 
     - name: Restore the previous job's out/
       if: inputs.finished != 'true' && inputs.first != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        name: out-${{ inputs.target }}-${{ inputs.arch }}
+        name: ${{ inputs.fast-link == 'true' && format('out-fast-{0}-{1}', inputs.target, inputs.arch) || format('out-{0}-{1}', inputs.target, inputs.arch) }}
         path: /mnt/crimson/out
 
     - name: Restore warm out/ from latest prior run
@@ -102,18 +140,22 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
+        flags=()
+        if [ "${{ inputs.fast-link }}" = "true" ]; then flags+=(--fast-link); fi
         python3 -m ci.warm_cache restore \
           --src "$CRIMSON_BUILD_DIR/chromium/src" \
           --target "${{ inputs.target }}" \
           --arch "${{ inputs.arch }}" \
-          --dest-dir /mnt/crimson/out
+          --dest-dir /mnt/crimson/out \
+          "${flags[@]}"
 
     - name: Line up the timestamps
-      # ninja rebuilds whatever is older than its inputs, and a fresh sync makes
-      # every source file new. Every job gives the source and the toolchain the
-      # same old time, and tar keeps out/'s own, so a job compiles only what the
-      # previous one did not. On a warm Stage 1 restore, warm_cache touches ONLY
-      # files whose content changed since the cached build.
+      # ninja rebuilds whatever is older than its inputs, and a fresh sync or
+      # snapshot extract makes every source file new. Every job gives the source
+      # and the toolchain the same old time, and tar keeps out/'s own, so a job
+      # compiles only what the previous one did not. On a warm Stage 1 restore,
+      # warm_cache validates version/GN args/toolchain and touches ONLY files
+      # whose content changed since the cached build.
       if: inputs.finished != 'true'
       shell: bash
       run: |
@@ -128,11 +170,14 @@ runs:
           if [ "${{ inputs.first }}" = "true" ]; then
             warm_sha="$(cat /mnt/crimson/out/warm-sha.txt 2>/dev/null || true)"
             rm -f /mnt/crimson/out/warm-sha.txt
+            flags=()
+            if [ "${{ inputs.fast-link }}" = "true" ]; then flags+=(--fast-link); fi
             python3 -m ci.warm_cache apply-timestamps \
               --src "$src" \
               --target "${{ inputs.target }}" \
               --arch "${{ inputs.arch }}" \
-              --artifact-sha "$warm_sha"
+              --artifact-sha "$warm_sha" \
+              "${flags[@]}"
           fi
         fi
 
@@ -155,10 +200,13 @@ runs:
       if: inputs.finished != 'true'
       shell: bash
       run: |
+        flags=()
+        if [ "${{ inputs.fast-link }}" = "true" ]; then flags+=(--fast-link); fi
         python3 -m ci.warm_cache write-manifest \
           --src "$CRIMSON_BUILD_DIR/chromium/src" \
           --target "${{ inputs.target }}" \
-          --arch "${{ inputs.arch }}"
+          --arch "${{ inputs.arch }}" \
+          "${flags[@]}"
         mkdir -p /mnt/crimson/out
         tar -C "$CRIMSON_BUILD_DIR/chromium/src/out" --zstd -cf /mnt/crimson/out/out.tar.zst .
 
@@ -166,7 +214,7 @@ runs:
       if: inputs.finished != 'true'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: out-${{ inputs.target }}-${{ inputs.arch }}
+        name: ${{ inputs.fast-link == 'true' && format('out-fast-{0}-{1}', inputs.target, inputs.arch) || format('out-{0}-{1}', inputs.target, inputs.arch) }}
         path: /mnt/crimson/out/out.tar.zst
         retention-days: ${{ steps.build.outputs.finished == 'true' && 7 || 1 }}
         compression-level: 0

@@ -89,12 +89,21 @@ fi
 
 free_gb() { df -BG --output=avail "$WORK" | tail -1 | tr -dc '0-9'; }
 
+STAGES=" ${CRIMSON_STAGES:-sync patch build} "
+stage() { case "$STAGES" in *" $1 "*) return 0 ;; esac; return 1; }
+
 # The startup check. Cold, a Chromium checkout plus an official build lands
-# around 100-120 GB, so refuse rather than discover it three hours in. A hosted
-# CI job has less, and builds a non-official target in a chain of jobs.
+# around 100-120 GB, so refuse before syncing rather than discovering it three
+# hours in. For non-sync stages (patch or build on an already-synced/restored
+# tree, which may also hold an extracted warm out/), only MIN_FREE_GB is needed.
 AVAIL="$(free_gb)"
-if [ "$AVAIL" -lt "$START_FREE_GB" ]; then
-  echo "!! only ${AVAIL}G free on $(df --output=target "$WORK" | tail -1)." >&2
+if stage sync; then
+  NEED_FREE_GB="$START_FREE_GB"
+else
+  NEED_FREE_GB="$MIN_FREE_GB"
+fi
+if [ "$AVAIL" -lt "$NEED_FREE_GB" ]; then
+  echo "!! only ${AVAIL}G free on $(df --output=target "$WORK" | tail -1) (need >= ${NEED_FREE_GB}G for stages:${STAGES})." >&2
   echo "   A cold Chromium checkout + official build needs ~120G." >&2
   echo "   Point CRIMSON_BUILD_DIR at a bigger volume." >&2
   exit 1
@@ -123,9 +132,6 @@ watchdog() {
 watchdog &
 WATCHDOG_PID=$!
 trap 'kill "$WATCHDOG_PID" 2>/dev/null || true' EXIT
-
-STAGES=" ${CRIMSON_STAGES:-sync patch build} "
-stage() { case "$STAGES" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # ----------------------------------------------------------------- rate limit
 if [ -n "${CRIMSON_RATE_LIMIT_MB:-}" ] && stage sync; then
@@ -195,13 +201,19 @@ sed -i '/^target_os *=/d; /^target_cpu *=/d' ../.gclient
 
 # The sync's win_toolchain hook unpacks the Visual Studio zip named for this
 # tag's TOOLCHAIN_HASH; GYP_MSVS_HASH_<that> maps it to the zip packed here.
+# CRIMSON_SKIP_WIN_TOOLCHAIN=1 is used only when packing a clean public source
+# snapshot so no Microsoft Visual Studio / Windows SDK files are ever unpacked.
 if [ "$TARGET" = windows ]; then
-  ZIP="${CRIMSON_WIN_TOOLCHAIN_ZIP:?windows needs CRIMSON_WIN_TOOLCHAIN_ZIP}"
-  [ -f "$ZIP" ] || { echo "!! no toolchain zip at $ZIP" >&2; exit 1; }
-  PIN="$(sed -nE "s/^TOOLCHAIN_HASH = '(.*)'/\1/p" build/vs_toolchain.py)"
-  export DEPOT_TOOLS_WIN_TOOLCHAIN=1
-  export DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL="$(cd "$(dirname "$ZIP")" && pwd)"
-  export "GYP_MSVS_HASH_$PIN=$(basename "$ZIP" .zip)"
+  if [ "${CRIMSON_SKIP_WIN_TOOLCHAIN:-0}" = 1 ]; then
+    export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+  else
+    ZIP="${CRIMSON_WIN_TOOLCHAIN_ZIP:?windows needs CRIMSON_WIN_TOOLCHAIN_ZIP}"
+    [ -f "$ZIP" ] || { echo "!! no toolchain zip at $ZIP" >&2; exit 1; }
+    PIN="$(sed -nE "s/^TOOLCHAIN_HASH = '(.*)'/\1/p" build/vs_toolchain.py)"
+    export DEPOT_TOOLS_WIN_TOOLCHAIN=1
+    export DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL="$(cd "$(dirname "$ZIP")" && pwd)"
+    export "GYP_MSVS_HASH_$PIN=$(basename "$ZIP" .zip)"
+  fi
 fi
 
 # `-j` capped deliberately. gclient defaults to one job per core, and Chromium's
@@ -257,14 +269,37 @@ if [ "$TARGET" = macos ]; then
   [ -f "${CRIMSON_MAC_SDK_DIR:?macos needs CRIMSON_MAC_SDK_DIR}/Contents/version.plist" ] \
     || { echo "!! $CRIMSON_MAC_SDK_DIR has no Contents/version.plist" >&2; exit 1; }
   rm -rf "$XCODE" && mkdir -p "$(dirname "$XCODE")" && ln -s "$CRIMSON_MAC_SDK_DIR" "$XCODE"
+  touch -h -r "$CRIMSON_MAC_SDK_DIR/Contents/version.plist" "$XCODE"
   SDKS="$XCODE/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
   for v in $(sed -nE 's/^ *mac_sdk_official(_universal)?_version = "(.*)"/\2/p' build/config/mac/mac_sdk.gni); do
-    [ -e "$SDKS/MacOSX$v.sdk" ] || ln -s MacOSX.sdk "$SDKS/MacOSX$v.sdk"
+    if [ ! -e "$SDKS/MacOSX$v.sdk" ]; then
+      ln -s MacOSX.sdk "$SDKS/MacOSX$v.sdk"
+      touch -h -r "$CRIMSON_MAC_SDK_DIR/Contents/version.plist" "$SDKS/MacOSX$v.sdk"
+    fi
   done
 fi
 
+# Skip `gn gen` when out/$OUT already has a matching build.ninja + args.gn so
+# warm restores and stage resumes never rewrite args.gn/build.ninja with newer
+# mtimes and invalidate unchanged targets. Edited BUILD.gn files are still
+# picked up automatically by ninja's built-in `gn --regeneration` rule.
+ARGS_STAMP="out/$OUT/.crimson-args-sha"
 GN_ARGS="$(bash "$REPO/browser/scripts/gn-args.sh" "$TARGET" "$ARCH")"
-gn gen "out/$OUT" --args="$GN_ARGS"
+STAMP_INPUT="$GN_ARGS"$'\n'"$(pwd)"
+if [ "$TARGET" = windows ] && [ -f build/win_toolchain.json ]; then
+  STAMP_INPUT+=$'\n'"$(cat build/win_toolchain.json)"
+fi
+if [ "$TARGET" = macos ] && [ -f "$CRIMSON_MAC_SDK_DIR/Contents/version.plist" ]; then
+  STAMP_INPUT+=$'\n'"$(cat "$CRIMSON_MAC_SDK_DIR/Contents/version.plist")"
+fi
+NEW_SHA="$(printf '%s' "$STAMP_INPUT" | sha256sum | cut -d' ' -f1)"
+if [ ! -f "out/$OUT/build.ninja" ] || [ ! -f "out/$OUT/args.gn" ] \
+   || [ ! -f "$ARGS_STAMP" ] || [ "$(cat "$ARGS_STAMP")" != "$NEW_SHA" ]; then
+  gn gen "out/$OUT" --args="$GN_ARGS"
+  printf '%s\n' "$NEW_SHA" > "$ARGS_STAMP"
+else
+  echo "==> GN args unchanged — reusing out/$OUT/build.ninja"
+fi
 
 # On Linux the crash handler is its own executable; on Windows and macOS
 # `chrome` already contains or bundles it.

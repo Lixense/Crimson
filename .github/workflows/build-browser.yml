@@ -34,6 +34,11 @@ on:
         description: the commit to build
         required: true
         type: string
+      fast_link:
+        description: Disable ThinLTO (use_thin_lto = false) for faster dev links
+        required: false
+        default: false
+        type: boolean
     secrets:
       toolchain_key:
         description: encrypts the toolchain artifact (windows and macos)
@@ -114,6 +119,7 @@ jobs:
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-2:
     name: Stage 2 (${{ inputs.target }} ${{ inputs.arch }})
@@ -140,6 +146,8 @@ jobs:
           finished: ${{ needs.stage-1.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-3:
     name: Stage 3 (${{ inputs.target }} ${{ inputs.arch }})
@@ -166,6 +174,8 @@ jobs:
           finished: ${{ needs.stage-2.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-4:
     name: Stage 4 (${{ inputs.target }} ${{ inputs.arch }})
@@ -192,6 +202,8 @@ jobs:
           finished: ${{ needs.stage-3.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-5:
     name: Stage 5 (${{ inputs.target }} ${{ inputs.arch }})
@@ -218,6 +230,8 @@ jobs:
           finished: ${{ needs.stage-4.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-6:
     name: Stage 6 (${{ inputs.target }} ${{ inputs.arch }})
@@ -244,6 +258,8 @@ jobs:
           finished: ${{ needs.stage-5.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-7:
     name: Stage 7 (${{ inputs.target }} ${{ inputs.arch }})
@@ -270,6 +286,8 @@ jobs:
           finished: ${{ needs.stage-6.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-8:
     name: Stage 8 (${{ inputs.target }} ${{ inputs.arch }})
@@ -296,6 +314,8 @@ jobs:
           finished: ${{ needs.stage-7.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-9:
     name: Stage 9 (${{ inputs.target }} ${{ inputs.arch }})
@@ -322,6 +342,8 @@ jobs:
           finished: ${{ needs.stage-8.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-10:
     name: Stage 10 (${{ inputs.target }} ${{ inputs.arch }})
@@ -348,6 +370,8 @@ jobs:
           finished: ${{ needs.stage-9.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-11:
     name: Stage 11 (${{ inputs.target }} ${{ inputs.arch }})
@@ -374,6 +398,8 @@ jobs:
           finished: ${{ needs.stage-10.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-12:
     name: Stage 12 (${{ inputs.target }} ${{ inputs.arch }})
@@ -400,6 +426,8 @@ jobs:
           finished: ${{ needs.stage-11.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-13:
     name: Stage 13 (${{ inputs.target }} ${{ inputs.arch }})
@@ -426,6 +454,8 @@ jobs:
           finished: ${{ needs.stage-12.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-14:
     name: Stage 14 (${{ inputs.target }} ${{ inputs.arch }})
@@ -452,6 +482,8 @@ jobs:
           finished: ${{ needs.stage-13.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-15:
     name: Stage 15 (${{ inputs.target }} ${{ inputs.arch }})
@@ -478,6 +510,8 @@ jobs:
           finished: ${{ needs.stage-14.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   stage-16:
     name: Stage 16 (${{ inputs.target }} ${{ inputs.arch }})
@@ -504,6 +538,8 @@ jobs:
           finished: ${{ needs.stage-15.outputs.finished }}
           toolchain-key: ${{ secrets.toolchain_key }}
           python-version: ${{ env.PYTHON_VERSION }}
+          github-token: ${{ github.token }}
+          fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
 
   package:
     name: Package (${{ inputs.target }} ${{ inputs.arch }})
@@ -527,7 +563,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: out-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && format('out-fast-{0}-{1}', inputs.target, inputs.arch) || format('out-{0}-{1}', inputs.target, inputs.arch) }}
           path: /mnt/crimson/out
       - name: Restore out/
         run: |

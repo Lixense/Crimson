@@ -1,20 +1,22 @@
 """Warm out/ cache for GitHub Actions hosted builds.
 
 A finished build already packs out/ into out.tar.zst (~2.5 GB) between stages.
-This module reuses the latest finished out-<target>-<arch> artifact on Stage 1:
-it records a SHA-256 manifest of every patched, added, and branded file inside
-out/.crimson-warm-manifest.json, restores the newest matching artifact for the
-same Chromium version, and touches ONLY the files whose content changed so ninja
-recompiles only what changed (~20-30 min instead of ~9 hours).
+This module reuses the latest finished out-<target>-<arch> (or
+out-fast-<target>-<arch> when CRIMSON_FAST_LINK=1 / --fast-link) artifact on
+Stage 1: it records a SHA-256 manifest of every patched, added, and branded
+file plus gn_args_sha256 inside out/.crimson-warm-manifest.json, restores the
+newest matching artifact for the same Chromium version and GN configuration,
+and touches ONLY the files whose content changed so ninja recompiles only what
+changed (~20-30 min instead of ~9 hours).
 
-Any missing artifact, version mismatch, or network error falls back cleanly to a
-cold build — never fails a run.
+Any missing artifact, version/GN mismatch, or network error falls back cleanly
+to a cold build — never fails a run.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -40,6 +42,23 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _resolve_fast_link(fast_link: Optional[bool] = None) -> bool:
+    if fast_link is not None:
+        return bool(fast_link)
+    return os.environ.get("CRIMSON_FAST_LINK") == "1"
+
+
+def artifact_name(target: str, arch: str, *, fast_link: Optional[bool] = None) -> str:
+    """Return the GitHub Actions artifact name for this target/arch/link mode.
+
+    Dev fast-link caches (use_thin_lto=false) use `out-fast-<target>-<arch>`
+    so they never clobber or mix with official ThinLTO `out-<target>-<arch>`
+    artifacts.
+    """
+    prefix = "out-fast" if _resolve_fast_link(fast_link) else "out"
+    return f"{prefix}-{target}-{arch}"
 
 
 def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
@@ -95,7 +114,41 @@ def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
     return paths
 
 
-def compute_manifest(src: Path, target: str, arch: str, repo_root: Path = REPO_ROOT) -> Dict[str, object]:
+def compute_gn_args_sha256(
+    target: str,
+    arch: str,
+    repo_root: Path = REPO_ROOT,
+    *,
+    fast_link: Optional[bool] = None,
+) -> str:
+    """Hash the exact GN args output for (target, arch, fast_link)."""
+    gn_script = repo_root / "browser" / "scripts" / "gn-args.sh"
+    if not gn_script.is_file():
+        return ""
+    env = dict(os.environ)
+    env["CRIMSON_FAST_LINK"] = "1" if _resolve_fast_link(fast_link) else "0"
+    proc = subprocess.run(
+        ["bash", str(gn_script), target, arch],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return ""
+    return hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
+
+
+def compute_manifest(
+    src: Path,
+    target: str,
+    arch: str,
+    repo_root: Path = REPO_ROOT,
+    *,
+    fast_link: Optional[bool] = None,
+) -> Dict[str, object]:
+    is_fast = _resolve_fast_link(fast_link)
     up = read_upstream_sh()
     files: Dict[str, str] = {}
     for rel in sorted(tracked_chromium_paths(src, repo_root)):
@@ -103,30 +156,46 @@ def compute_manifest(src: Path, target: str, arch: str, repo_root: Path = REPO_R
         if full.is_file():
             files[rel] = _sha256_file(full)
 
-    gn_hash = ""
-    gn_script = repo_root / "browser" / "scripts" / "gn-args.sh"
-    if gn_script.is_file():
-        proc = subprocess.run(
-            ["bash", str(gn_script), target, arch],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
+    gn_hash = compute_gn_args_sha256(target, arch, repo_root, fast_link=is_fast)
+
+    win_tc_hash = ""
+    if target == "windows":
+        tc_json = src / "build" / "win_toolchain.json"
+        if tc_json.is_file():
+            win_tc_hash = _sha256_file(tc_json)
+
+    mac_sdk_hash = ""
+    if target == "macos":
+        sdk_dir = os.environ.get("CRIMSON_MAC_SDK_DIR", "").strip()
+        plist = (
+            Path(sdk_dir) / "Contents" / "version.plist"
+            if sdk_dir
+            else src / "build" / "mac_files" / "xcode_binaries" / "Contents" / "version.plist"
         )
-        if proc.returncode == 0:
-            gn_hash = hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
+        if plist.is_file():
+            mac_sdk_hash = _sha256_file(plist)
 
     return {
         "version": up["version"],
         "target": target,
         "arch": arch,
+        "fast_link": is_fast,
         "gn_args_sha256": gn_hash,
+        "win_toolchain_sha256": win_tc_hash,
+        "mac_sdk_sha256": mac_sdk_hash,
         "files": files,
     }
 
 
-def write_manifest(src: Path, target: str, arch: str, repo_root: Path = REPO_ROOT) -> Path:
-    manifest = compute_manifest(src, target, arch, repo_root)
+def write_manifest(
+    src: Path,
+    target: str,
+    arch: str,
+    repo_root: Path = REPO_ROOT,
+    *,
+    fast_link: Optional[bool] = None,
+) -> Path:
+    manifest = compute_manifest(src, target, arch, repo_root, fast_link=fast_link)
     dest = src / MANIFEST_REL
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -159,6 +228,27 @@ def dirty_paths_from_git(old_sha: str, repo_root: Path = REPO_ROOT) -> Optional[
             old_version = line.split("=", 1)[1].strip()
             break
     if not old_version:
+        return None
+
+    # Refuse pre-manifest bootstrap if GN args changed between old_sha and HEAD.
+    gn_diff = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--name-only",
+            old_sha,
+            "HEAD",
+            "--",
+            "browser/args.gn",
+            "browser/args/",
+            "browser/scripts/gn-args.sh",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if gn_diff.returncode != 0 or gn_diff.stdout.strip():
         return None
 
     diff_proc = subprocess.run(
@@ -224,11 +314,13 @@ def apply_warm_timestamps(
     *,
     artifact_sha: str = "",
     repo_root: Path = REPO_ROOT,
+    fast_link: Optional[bool] = None,
 ) -> bool:
-    """Validate restored out/ against current Chromium version and touch dirty inputs.
+    """Validate restored out/ against current version, GN args, and toolchain, then touch dirty inputs.
 
     Returns True if the restored out/ is valid and kept; False if out/ was discarded.
     """
+    is_fast = _resolve_fast_link(fast_link)
     out_dir = src / "out" / "Crimson"
     if not out_dir.is_dir():
         print("[warm-cache] restored out/ missing out/Crimson; discarding cached out/", flush=True)
@@ -239,7 +331,7 @@ def apply_warm_timestamps(
         shutil.rmtree(src / "out", ignore_errors=True)
         return False
 
-    current = compute_manifest(src, target, arch, repo_root)
+    current = compute_manifest(src, target, arch, repo_root, fast_link=is_fast)
     manifest_file = src / MANIFEST_REL
 
     if manifest_file.is_file():
@@ -247,6 +339,10 @@ def apply_warm_timestamps(
             old = json.loads(manifest_file.read_text(encoding="utf-8"))
         except Exception as exc:
             print(f"[warm-cache] unreadable manifest ({exc}); discarding cached out/", flush=True)
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        if not isinstance(old, dict):
+            print("[warm-cache] malformed manifest; discarding cached out/", flush=True)
             shutil.rmtree(src / "out", ignore_errors=True)
             return False
         if old.get("version") != current["version"] or old.get("target") != target or old.get("arch") != arch:
@@ -257,12 +353,61 @@ def apply_warm_timestamps(
             )
             shutil.rmtree(src / "out", ignore_errors=True)
             return False
-        dirty = dirty_paths_from_manifests(old.get("files", {}), current["files"])  # type: ignore[arg-type]
+        if bool(old.get("fast_link", False)) != is_fast:
+            print(
+                f"[warm-cache] fast_link mismatch (cached={bool(old.get('fast_link', False))} "
+                f"vs current={is_fast}); discarding cached out/",
+                flush=True,
+            )
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        old_gn = str(old.get("gn_args_sha256") or "")
+        cur_gn = str(current.get("gn_args_sha256") or "")
+        if not old_gn or not cur_gn or old_gn != cur_gn:
+            print(
+                f"[warm-cache] gn_args_sha256 mismatch (cached={old_gn[:12] or 'missing'} "
+                f"vs current={cur_gn[:12] or 'missing'}); discarding cached out/",
+                flush=True,
+            )
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        if target == "windows":
+            old_tc = str(old.get("win_toolchain_sha256") or "")
+            cur_tc = str(current.get("win_toolchain_sha256") or "")
+            if (old_tc or cur_tc) and old_tc != cur_tc:
+                print(
+                    f"[warm-cache] Windows toolchain mismatch (cached={old_tc[:12] or 'missing'} "
+                    f"vs current={cur_tc[:12] or 'missing'}); discarding cached out/",
+                    flush=True,
+                )
+                shutil.rmtree(src / "out", ignore_errors=True)
+                return False
+        if target == "macos":
+            old_sdk = str(old.get("mac_sdk_sha256") or "")
+            cur_sdk = str(current.get("mac_sdk_sha256") or "")
+            if (old_sdk or cur_sdk) and old_sdk != cur_sdk:
+                print(
+                    f"[warm-cache] macOS SDK mismatch (cached={old_sdk[:12] or 'missing'} "
+                    f"vs current={cur_sdk[:12] or 'missing'}); discarding cached out/",
+                    flush=True,
+                )
+                shutil.rmtree(src / "out", ignore_errors=True)
+                return False
+        old_files = old.get("files")
+        if not isinstance(old_files, dict):
+            print("[warm-cache] manifest missing files map; discarding cached out/", flush=True)
+            shutil.rmtree(src / "out", ignore_errors=True)
+            return False
+        dirty = dirty_paths_from_manifests(old_files, current["files"])  # type: ignore[arg-type]
         count = touch_paths(src, dirty)
-        print(f"[warm-cache] manifest matched {current['version']}; touched {count} changed file(s)", flush=True)
+        print(
+            f"[warm-cache] manifest matched {current['version']} (gn={cur_gn[:12]}, fast_link={is_fast}); "
+            f"touched {count} changed file(s)",
+            flush=True,
+        )
         return True
 
-    if artifact_sha:
+    if artifact_sha and not is_fast:
         git_info = dirty_paths_from_git(artifact_sha, repo_root)
         if git_info is not None:
             old_version, dirty = git_info
@@ -294,19 +439,30 @@ def _artifact_retention_days(artifact: Dict[str, object]) -> Optional[float]:
     return (t1 - t0).total_seconds() / 86400.0
 
 
+def _artifact_created_ts(artifact: Dict[str, object]) -> float:
+    created = artifact.get("created_at")
+    if not isinstance(created, str):
+        return 0.0
+    try:
+        return datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def select_warm_artifact(
     artifacts: List[Dict[str, object]],
     *,
     exclude_run_id: str = "",
 ) -> Optional[Dict[str, object]]:
-    """Pick the newest finished out-<target>-<arch> artifact.
+    """Pick the newest finished warm out/ artifact.
 
     build-stage/action.yml sets retention-days=7 only when finished==true and
     retention-days=1 on every unfinished intermediate stage. Requiring >=2 days
     of retention prevents Stage 1 from ever pulling a half-built cache from an
     in-progress or cancelled run.
     """
-    for a in artifacts:
+    ordered = sorted(artifacts, key=_artifact_created_ts, reverse=True)
+    for a in ordered:
         if a.get("expired"):
             continue
         run_info = a.get("workflow_run")
@@ -330,10 +486,11 @@ def download_latest_artifact(
     dest_dir: Path,
     *,
     exclude_run_id: str = "",
+    fast_link: Optional[bool] = None,
 ) -> Optional[Tuple[Path, str]]:
-    """Fetch the newest non-expired finished out-<target>-<arch> artifact zip from GitHub Actions."""
-    artifact_name = f"out-{target}-{arch}"
-    url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}&per_page=30"
+    """Fetch the newest non-expired finished warm out/ artifact zip from GitHub Actions."""
+    name = artifact_name(target, arch, fast_link=fast_link)
+    url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={name}&per_page=30"
     req = urllib.request.Request(
         url,
         headers={
@@ -351,13 +508,13 @@ def download_latest_artifact(
 
     chosen = select_warm_artifact(data.get("artifacts", []), exclude_run_id=exclude_run_id)
     if chosen is None:
-        print(f"[warm-cache] no finished warm {artifact_name} artifact found; running cold build", flush=True)
+        print(f"[warm-cache] no finished warm {name} artifact found; running cold build", flush=True)
         return None
     art_id = chosen["id"]
     head_sha = str(chosen.get("workflow_run", {}).get("head_sha", ""))
     size_mb = int(chosen["size_in_bytes"]) / (1024 * 1024)
     print(
-        f"[warm-cache] downloading {artifact_name} (id={art_id}, {size_mb:.1f} MB, sha={head_sha[:7]})",
+        f"[warm-cache] downloading {name} (id={art_id}, {size_mb:.1f} MB, sha={head_sha[:7]})",
         flush=True,
     )
 
@@ -370,6 +527,8 @@ def download_latest_artifact(
             "-fsSL",
             "--retry",
             "3",
+            "--retry-delay",
+            "5",
             "-H",
             f"Authorization: Bearer {token}",
             "-H",
@@ -409,23 +568,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_write.add_argument("--src", required=True, type=Path)
     p_write.add_argument("--target", required=True)
     p_write.add_argument("--arch", required=True)
+    p_write.add_argument("--fast-link", action="store_true", help="record a fast-link (use_thin_lto=false) manifest")
 
     p_restore = sub.add_parser("restore")
     p_restore.add_argument("--src", required=True, type=Path)
     p_restore.add_argument("--target", required=True)
     p_restore.add_argument("--arch", required=True)
     p_restore.add_argument("--dest-dir", required=True, type=Path)
+    p_restore.add_argument("--fast-link", action="store_true", help="restore out-fast-<target>-<arch> artifact")
 
     p_apply = sub.add_parser("apply-timestamps")
     p_apply.add_argument("--src", required=True, type=Path)
     p_apply.add_argument("--target", required=True)
     p_apply.add_argument("--arch", required=True)
     p_apply.add_argument("--artifact-sha", default="")
+    p_apply.add_argument("--fast-link", action="store_true", help="validate against fast-link GN args")
 
     args = parser.parse_args(argv)
+    fast_link = True if args.fast_link else None
 
     if args.cmd == "write-manifest":
-        dest = write_manifest(args.src, args.target, args.arch)
+        dest = write_manifest(args.src, args.target, args.arch, fast_link=fast_link)
         print(f"[warm-cache] wrote {dest}", flush=True)
         return 0
 
@@ -436,7 +599,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not token or not repo:
             print("[warm-cache] GITHUB_TOKEN/GITHUB_REPOSITORY unset; running cold build", flush=True)
             return 0
-        found = download_latest_artifact(repo, token, args.target, args.arch, args.dest_dir, exclude_run_id=run_id)
+        found = download_latest_artifact(
+            repo,
+            token,
+            args.target,
+            args.arch,
+            args.dest_dir,
+            exclude_run_id=run_id,
+            fast_link=fast_link,
+        )
         if found is None:
             return 0
         _, head_sha = found
@@ -444,7 +615,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.cmd == "apply-timestamps":
-        apply_warm_timestamps(args.src, args.target, args.arch, artifact_sha=args.artifact_sha)
+        apply_warm_timestamps(
+            args.src,
+            args.target,
+            args.arch,
+            artifact_sha=args.artifact_sha,
+            fast_link=fast_link,
+        )
         return 0
 
     return 2

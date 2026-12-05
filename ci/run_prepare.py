@@ -54,6 +54,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", default="linux")
     parser.add_argument("--arch", default="x86_64")
+    parser.add_argument("--stages", default="sync patch", help="CRIMSON_STAGES for build.sh (default: 'sync patch')")
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--backoff", type=int, default=60, help="seconds before the first retry")
     parser.add_argument("--timeout", type=int, default=6 * 3600)
@@ -62,7 +63,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     target = require_enabled(args.target, args.arch)
-    env = build_env("sync patch", target)
+    env = build_env(args.stages, target)
     cmd = ["bash", str(BUILD_SH)]
     if args.dry_run:
         print(" ".join(f"{k}={v!r}" for k, v in env.items()), " ".join(cmd))

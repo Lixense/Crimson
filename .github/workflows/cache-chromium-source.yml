@@ -1,0 +1,266 @@
+name: Cache Chromium Source Snapshot
+
+# Builds clean, unpatched, open-source Chromium source snapshots at the tag
+# pinned in browser/upstream.sh and publishes them as <= 1900 MiB split
+# .tar.zst.partNN release assets under tag `src-cache-<version>`.
+#
+# Every build stage in build-browser.yml restores from this release in a few
+# minutes instead of repeating a ~35-40 minute `gclient sync`.
+#
+# LICENSING / SECURITY:
+# This workflow NEVER receives CRIMSON_TOOLCHAIN_KEY or any Windows Visual
+# Studio / Windows SDK or Apple Xcode SDK files. It runs `gclient sync` with
+# CRIMSON_SKIP_WIN_TOOLCHAIN=1 / DEPOT_TOOLS_WIN_TOOLCHAIN=0 and
+# ci.source_cache pack refuses to archive any tree containing proprietary SDK
+# paths.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Which target snapshot(s) to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - linux-x86_64
+          - linux-arm64
+          - windows-x86_64
+          - windows-i686
+          - macos-x86_64
+          - macos-arm64
+      force:
+        description: "Overwrite an existing verified snapshot for the selected target(s)"
+        required: false
+        default: false
+        type: boolean
+      zstd_level:
+        description: "zstd compression level"
+        required: false
+        default: "3"
+        type: choice
+        options:
+          - "1"
+          - "3"
+          - "6"
+          - "9"
+  push:
+    branches: [dev, main]
+    paths:
+      - browser/upstream.sh
+
+permissions: {}
+
+concurrency:
+  group: src-cache-${{ github.ref }}-${{ inputs.targets || 'all' }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  CRIMSON_BUILD_DIR: ${{ github.workspace }}/.crimson-build
+  CRIMSON_START_FREE_GB: "25"
+  CRIMSON_MIN_FREE_GB: "4"
+
+jobs:
+  plan:
+    name: Plan source snapshots
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      force: ${{ steps.plan.outputs.force }}
+      zstd_level: ${{ steps.plan.outputs.zstd_level }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Resolve version and target matrix
+        id: plan
+        env:
+          SELECTED: ${{ inputs.targets || 'all' }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level || '3' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from ci._util import read_upstream_sh
+          from ci.source_cache import release_tag
+          from ci.targets import TARGETS
+
+          ver = read_upstream_sh()["version"]
+          selected = os.environ["SELECTED"]
+          if selected == "all":
+              chosen = [{"target": t.os, "arch": t.arch} for t in TARGETS.values() if t.enabled]
+          else:
+              t = TARGETS[selected]
+              chosen = [{"target": t.os, "arch": t.arch}]
+          print(f"version={ver}")
+          print(f"tag={release_tag(ver)}")
+          print("matrix=" + json.dumps(chosen, separators=(",", ":")))
+          print("force=" + os.environ["FORCE"])
+          print("zstd_level=" + os.environ["ZSTD_LEVEL"])
+          PY
+
+  snapshot:
+    name: Snapshot (${{ matrix.target }} ${{ matrix.arch }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Check whether snapshot already exists
+        id: check
+        if: needs.plan.outputs.force != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m ci.source_cache check-remote \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.plan.outputs.version }}"
+
+      - name: Maximize disk space
+        if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef # v4.1
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+
+      - name: Remove unwanted tools and install zstd
+        if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' \
+            '^mongodb-.*' '^mysql-.*' azure-cli google-chrome-stable firefox mono-devel \
+            libgl1-mesa-dri > /dev/null 2>&1 || true
+          sudo apt-get autoremove -y > /dev/null 2>&1 || true
+          sudo apt-get clean > /dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -q && sudo apt-get install -y -q zstd
+          python3 -m pip install -q -r ci/requirements.txt
+          sudo mkdir -p /mnt/crimson/src-pack && sudo chown -R "$USER" /mnt/crimson
+          df -h / /mnt
+
+      - name: Sync clean open-source Chromium tree
+        if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
+        env:
+          # Never download or unpack Microsoft Visual Studio / Windows SDK or Apple Xcode SDK.
+          CRIMSON_SKIP_WIN_TOOLCHAIN: "1"
+          DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+          FORCE_MAC_TOOLCHAIN: "0"
+        run: |
+          python3 -m ci.run_prepare \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --stages sync
+
+      - name: Pack and verify split source snapshot
+        if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
+        run: |
+          python3 -m ci.source_cache pack \
+            --work "$CRIMSON_BUILD_DIR" \
+            --out-dir /mnt/crimson/src-pack \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.plan.outputs.version }}" \
+            --zstd-level "${{ needs.plan.outputs.zstd_level }}"
+          python3 -m ci.source_cache verify \
+            --dir /mnt/crimson/src-pack \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.plan.outputs.version }}"
+          rm -rf "$CRIMSON_BUILD_DIR"
+          ls -lh /mnt/crimson/src-pack
+
+      - name: Publish snapshot to GitHub Release
+        if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # Create the release idempotently across parallel matrix jobs.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+                 --target "$GITHUB_SHA" \
+                 --title "Chromium $VERSION Source Cache" \
+                 --notes "Pre-synced clean open-source Chromium $VERSION source snapshots (excludes all proprietary Windows/macOS SDKs)." \
+                 --prerelease --latest=false \
+            || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1
+
+          PREFIX="crimson-src-${VERSION}-${TARGET}-${ARCH}"
+          upload_asset() {
+            local file="$1"
+            for attempt in 1 2 3; do
+              if gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$file"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                local wait=$(( attempt * 30 ))
+                echo "::warning::upload failed for $(basename "$file") (attempt $attempt/3); retrying in ${wait}s"
+                sleep "$wait"
+              fi
+            done
+            echo "::error::upload failed for $(basename "$file") after 3 attempts"
+            return 1
+          }
+
+          # Upload parts first, then SHA256SUMS, then meta.json LAST so a concurrent
+          # reader never observes metadata referencing unuploaded parts.
+          for part in /mnt/crimson/src-pack/"${PREFIX}.tar.zst.part"*; do
+            upload_asset "$part"
+          done
+          upload_asset "/mnt/crimson/src-pack/${PREFIX}.SHA256SUMS"
+          upload_asset "/mnt/crimson/src-pack/${PREFIX}.meta.json"
+
+          # Prune any obsolete part numbers left from an earlier larger snapshot.
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          prefix = f"crimson-src-{os.environ['VERSION']}-{os.environ['TARGET']}-{os.environ['ARCH']}"
+          meta = json.loads(Path(f"/mnt/crimson/src-pack/{prefix}.meta.json").read_text(encoding="utf-8"))
+          keep = {p["name"] for p in meta["parts"]}
+          out = subprocess.check_output(
+              ["gh", "release", "view", tag, "--repo", repo, "--json", "assets"],
+              text=True,
+          )
+          for asset in json.loads(out).get("assets", []):
+              name = asset.get("name", "")
+              if name.startswith(f"{prefix}.tar.zst.part") and name not in keep:
+                  subprocess.run(
+                      ["gh", "release", "delete-asset", tag, name, "--repo", repo, "--yes"],
+                      check=False,
+                  )
+          PY

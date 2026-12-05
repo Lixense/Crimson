@@ -10,12 +10,14 @@
 
     <!-- NuGet package metadata -->
     <IsPackable>true</IsPackable>
-    <PackageId>Crimson.Browser</PackageId>
+    <PackageId>CrimsonBrowser</PackageId>
     <Version>0.2.0</Version>
     <Authors>Crimson Browser</Authors>
-    <Description>.NET 8 launcher client for Crimson anti-detect Chromium (Playwright and Selenium WebDriver compatible).</Description>
-    <PackageTags>crimson;chromium;playwright;selenium;anti-detect;automation;browser</PackageTags>
+    <Description>.NET 8 launcher client for CrimsonBrowser anti-detect Chromium (Playwright and Selenium WebDriver compatible).</Description>
+    <PackageTags>crimson;crimsonbrowser;chromium;playwright;selenium;anti-detect;automation;browser</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Lixense/Crimson</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>

@@ -110,9 +110,12 @@ describe("RepoConfig", () => {
 		expect(match?.groups?.build).toBe("beta.28");
 	});
 
-	it("does not match another platform's asset", () => {
+	it("does not match another platform's asset or .sha256 sidecars", () => {
 		const pattern = RepoConfig.getDefault().buildPattern("lin", "x86_64");
 		expect(pattern.exec("crimson-152.0.4-beta.28-win.x86_64.zip")).toBeNull();
+		expect(
+			pattern.exec("crimson-152.0.4-beta.28-lin.x86_64.zip.sha256"),
+		).toBeNull();
 	});
 
 	it("applies the stable channel's build floor", () => {

@@ -1,12 +1,25 @@
 """Crimson Python SDK — first-class entry point for the Crimson anti-detect browser.
 
-Re-exports the full sync, async, ContextPool, humanize, and Selenium APIs::
+Re-exports the full sync, async, ProfileManager, ContextPool, SessionManager,
+doctor, humanize, and Selenium APIs::
 
-    from crimson import Crimson, AsyncCrimson, NewContext, ContextPool, CrimsonChrome
+    from crimson import (
+        Crimson,
+        AsyncCrimson,
+        NewContext,
+        ContextPool,
+        ProfileManager,
+        SessionManager,
+        CrimsonChrome,
+    )
 """
 
+# Preload the `crimson.neuromotor` submodule before binding the `neuromotor`
+# function below so a later `import crimson.neuromotor` never shadows the export.
+from . import neuromotor as _neuromotor_module  # noqa: F401
 from .addons import DefaultAddons
 from .async_api import AsyncCrimson, AsyncNewBrowser, AsyncNewContext
+from .doctor import DoctorCheck, DoctorReport, run_doctor
 from .fingerprints import Screen
 from .humanize import (
     cursory,
@@ -18,7 +31,21 @@ from .humanize import (
     neuromotor_scroll,
     raw,
 )
-from .pool import AsyncContextPool, AsyncPooledContext, ContextPool, PooledContext
+from .pool import (
+    AsyncContextPool,
+    AsyncPooledContext,
+    AsyncSessionManager,
+    ContextPool,
+    PooledContext,
+    SessionManager,
+)
+from .profiles import (
+    CrimsonProfile,
+    ProfileLock,
+    ProfileLockedError,
+    ProfileManager,
+    validate_profile_id,
+)
 from .selenium import (
     CrimsonChrome,
     SeleniumLaunchSpec,
@@ -39,6 +66,16 @@ __all__ = [
     "AsyncContextPool",
     "PooledContext",
     "AsyncPooledContext",
+    "SessionManager",
+    "AsyncSessionManager",
+    "ProfileManager",
+    "CrimsonProfile",
+    "ProfileLock",
+    "ProfileLockedError",
+    "validate_profile_id",
+    "run_doctor",
+    "DoctorCheck",
+    "DoctorReport",
     "CrimsonChrome",
     "SeleniumLaunchSpec",
     "build_selenium_options",

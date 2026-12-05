@@ -460,13 +460,18 @@ def test_the_scenario_reads_as_intended():
     # hover(position=) stops on the padding-box point: box + border + position, after the scroll.
     near = LAYOUT["#near"]
     assert any(e[0] == "mouse.move" and e[1] == near["x"] + 2 + 5 for e in events)
-    # fill clicks the unfocused field, selects its text and types key by key.
-    select = kinds.index("locator.selectText")
-    assert kinds[select - 1] == "mouse.up" and kinds[select + 1] == "keyboard.down"
+    # fill clicks the unfocused field, selects all + Backspace via trusted key events, and types key by key.
+    select_all_idx = events.index(["keyboard.press", "Control+a"])
+    assert kinds[select_all_idx - 1] == "mouse.up"
+    assert events[select_all_idx + 1] == ["keyboard.press", "Backspace"]
+    assert kinds[select_all_idx + 2] == "keyboard.down"
+    assert "locator.selectText" not in kinds
     # The key part's own Playwright call is not routed back into the part.
     assert ["keyboard.press", "Enter"] in events and "keyboard.type" not in kinds
-    # fill("") is Playwright's alone.
-    assert ["locator.fill", "#name", ""] in events
+    # fill("") clears via Control+a + Backspace with no raw locator.fill("") fallback.
+    assert events.count(["keyboard.press", "Control+a"]) == 2
+    assert events.count(["keyboard.press", "Backspace"]) == 2
+    assert ["locator.fill", "#name", ""] not in events
 
 
 # ---- myuri's own parts ---------------------------------------------------------------
@@ -551,11 +556,16 @@ def test_myuri_types_into_the_field_it_selected():
     browser, page = attached_page({"keyboard": myuri(wpm=200)})
     page.fill("#name", "hi")
     kinds = names(browser)
-    # With a raw mouse the click before the fill is Playwright's.
-    assert kinds.index("locator.click") < kinds.index("locator.selectText") < kinds.index("keyboard.down")
-    # What the field holds, with myuri's typos corrected as it corrects them.
+    # With a raw mouse the click before the fill is Playwright's, followed by
+    # trusted Control+a + Backspace key events (no programmatic selectText).
+    assert "locator.selectText" not in kinds
+    ctrl_down = browser.rec.events.index(["keyboard.down", "Control"])
+    bs_down = browser.rec.events.index(["keyboard.down", "Backspace"])
+    assert kinds.index("locator.click") < ctrl_down < bs_down
+    # What the field holds after the initial Control+a + Backspace clear, with
+    # myuri's typos corrected as it corrects them.
     field = ""
-    for kind, key in [e[:2] for e in browser.rec.events if e[0] in ("keyboard.down", "keyboard.insertText")]:
+    for kind, key in [e[:2] for e in browser.rec.events[bs_down + 1 :] if e[0] in ("keyboard.down", "keyboard.insertText")]:
         field = field[:-1] if key == "Backspace" else field + key
     assert field == "hi"
 

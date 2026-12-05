@@ -549,16 +549,24 @@ describe("myuri", () => {
 		});
 		await page.fill("#name", "hi");
 		const kinds = names(browser);
-		// With a raw mouse the click before the fill is Playwright's.
-		expect(kinds.indexOf("locator.click")).toBeLessThan(
-			kinds.indexOf("locator.selectText"),
+		// With a raw mouse the click before the fill is Playwright's, followed by
+		// trusted Control+a + Backspace key events (no programmatic selectText).
+		expect(kinds).not.toContain("locator.selectText");
+		const ctrlDown = browser.events.findIndex(
+			(e) => e[0] === "keyboard.down" && e[1] === "Control",
 		);
-		expect(kinds.indexOf("locator.selectText")).toBeLessThan(
-			kinds.indexOf("keyboard.down"),
+		const bsDown = browser.events.findIndex(
+			(e) => e[0] === "keyboard.down" && e[1] === "Backspace",
 		);
-		// What the field holds, with myuri's typos corrected as it corrects them.
+		expect(kinds.indexOf("locator.click")).toBeLessThan(ctrlDown);
+		expect(ctrlDown).toBeLessThan(bsDown);
+		// What the field holds after the initial Control+a + Backspace clear, with
+		// myuri's typos corrected as it corrects them.
 		let field = "";
-		for (const [kind, key] of browser.events as [string, string][])
+		for (const [kind, key] of browser.events.slice(bsDown + 1) as [
+			string,
+			string,
+		][])
 			if (kind === "keyboard.down" || kind === "keyboard.insertText")
 				field = key === "Backspace" ? field.slice(0, -1) : field + key;
 		expect(field).toBe("hi");

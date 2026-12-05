@@ -199,7 +199,7 @@ describe("ContextPool", () => {
 });
 
 describe("Covered input focus guarantee", () => {
-	it("calls locator.focus() before selectText + typing when an overlay prevents clickToFocus", async () => {
+	it("calls locator.focus() before select-all + Backspace + typing when an overlay prevents clickToFocus", async () => {
 		const realSleep = clock.sleep;
 		clock.sleep = async () => {};
 		try {
@@ -280,8 +280,8 @@ describe("Covered input focus guarantee", () => {
 					dblclick: async () => {},
 				},
 				keyboard: {
-					down: async () => events.push("keyDown"),
-					up: async () => events.push("keyUp"),
+					down: async (key: string) => events.push(`keyDown:${key}`),
+					up: async (key: string) => events.push(`keyUp:${key}`),
 					insertText: async () => events.push("insertText"),
 					type: async () => {},
 					press: async () => {},
@@ -299,13 +299,15 @@ describe("Covered input focus guarantee", () => {
 			);
 
 			await page.locator("#email").fill("ok");
-			expect(events.indexOf("focus")).toBeGreaterThanOrEqual(0);
-			expect(events.indexOf("focus")).toBeLessThan(
-				events.indexOf("selectText"),
-			);
-			expect(events.indexOf("selectText")).toBeLessThan(
-				events.indexOf("keyDown"),
-			);
+			expect(events).not.toContain("selectText");
+			const focusIdx = events.indexOf("focus");
+			const ctrlIdx = events.indexOf("keyDown:Control");
+			const bsIdx = events.indexOf("keyDown:Backspace");
+			const oIdx = events.indexOf("keyDown:o");
+			expect(focusIdx).toBeGreaterThanOrEqual(0);
+			expect(focusIdx).toBeLessThan(ctrlIdx);
+			expect(ctrlIdx).toBeLessThan(bsIdx);
+			expect(bsIdx).toBeLessThan(oIdx);
 		} finally {
 			clock.sleep = realSleep;
 		}

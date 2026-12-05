@@ -74,13 +74,41 @@ export function sampleTargetPoint(
 ): { x: number; y: number } {
 	const w = Math.max(1, box.width);
 	const h = Math.max(1, box.height);
-	let rx = Math.max(0.15, Math.min(0.85, gauss(rng, 0.5, 0.16)));
-	const ry = Math.max(0.15, Math.min(0.85, gauss(rng, 0.5, 0.16)));
-	if (Math.abs(rx - 0.5) < 0.015 && Math.abs(ry - 0.5) < 0.015) {
-		rx = Math.min(0.85, rx + (rng() < 0.5 ? 0.04 : -0.04));
+	const padX = w > 4 ? Math.max(1, w * 0.15) : w * 0.15;
+	const padY = h > 4 ? Math.max(1, h * 0.15) : h * 0.15;
+	const maxDx = Math.max(0, w * 0.5 - padX);
+	const maxDy = Math.max(0, h * 0.5 - padY);
+	const sigmaX = Math.min(w * 0.18, 28);
+	const sigmaY = Math.min(h * 0.18, 14);
+	let dx = Math.max(-maxDx, Math.min(maxDx, gauss(rng, 0, sigmaX)));
+	let dy = Math.max(-maxDy, Math.min(maxDy, gauss(rng, 0, sigmaY)));
+	const minX = Math.max(0.75, w * 0.015);
+	const minY = Math.max(0.75, h * 0.015);
+	if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
+		if (rng() < 0.5 && maxDx >= 1) {
+			const sign = dx > 0 ? 1 : dx < 0 ? -1 : rng() < 0.5 ? 1 : -1;
+			dx =
+				sign *
+				Math.min(
+					maxDx,
+					Math.max(Math.abs(dx) + Math.max(1, w * 0.04), minX + 0.5),
+				);
+		} else if (maxDy >= 1) {
+			const sign = dy > 0 ? 1 : dy < 0 ? -1 : rng() < 0.5 ? 1 : -1;
+			dy =
+				sign *
+				Math.min(
+					maxDy,
+					Math.max(Math.abs(dy) + Math.max(1, h * 0.04), minY + 0.5),
+				);
+		} else if (maxDx > 0) {
+			dx = rng() < 0.5 ? maxDx : -maxDx;
+		}
 	}
-	return { x: box.x + w * rx, y: box.y + h * ry };
+	return { x: box.x + w * 0.5 + dx, y: box.y + h * 0.5 + dy };
 }
+
+export const pickTargetPoint = sampleTargetPoint;
 
 export function sampleClickTimings(rng: () => number = Math.random): {
 	settleMs: number;
@@ -118,7 +146,7 @@ export function sampleRestPosition(
 
 /**
  * Sample one VSync-coalesced / HID-polled inter-frame interval (~6-17 ms)
- * with sub-millisecond monotonic variance.
+ * with lognormal/Gaussian jitter and occasional 1-2 ms USB/compositor variance.
  */
 export function sampleFrameCadenceMs(
 	rng: () => number = Math.random,
@@ -127,10 +155,14 @@ export function sampleFrameCadenceMs(
 ): { dtMs: number; nextPhase: number } {
 	const anchor =
 		baseMs ?? (rng() < 0.58 ? 7.5 + 2.1 * rng() : 12.4 + 3.6 * rng());
-	const nextPhase = 0.54 * phaseState + gauss(rng, 0, 1.05);
-	const coalesceBump = rng() < 0.14 ? 2.2 + 2.6 * rng() : 0;
-	const subMs = (rng() - 0.5) * 0.46;
-	const rawDt = anchor + nextPhase + coalesceBump + subMs;
+	const nextPhase = 0.54 * phaseState + gauss(rng, 0, 0.95);
+	const lognormScale = Math.exp(gauss(rng, 0, 0.075));
+	// Occasional 1-2 ms USB polling / compositor scheduling jitter.
+	const usbJitter = rng() < 0.22 ? 1 + rng() : 0;
+	const coalesceBump = rng() < 0.12 ? 1.8 + 2.2 * rng() : 0;
+	const subMs = (rng() - 0.5) * 0.48;
+	const rawDt =
+		anchor * lognormScale + nextPhase + usbJitter + coalesceBump + subMs;
 	return {
 		dtMs: Number(Math.max(6, Math.min(17.2, rawDt)).toFixed(3)),
 		nextPhase,
@@ -166,11 +198,18 @@ export function generateTrajectory(
 	const dist = Math.hypot(dx, dy);
 
 	if (dist < 1.5) {
+		const shortDt = Math.max(
+			6,
+			Math.min(
+				17.2,
+				Math.exp(gauss(u, Math.log(9.5), 0.18)) + (u() < 0.2 ? 1 + u() : 0),
+			),
+		);
 		return [
 			{
 				x: endIx,
 				y: endIy,
-				dtMs: Number((6.8 + 7.4 * u()).toFixed(3)),
+				dtMs: Number(shortDt.toFixed(3)),
 			},
 		];
 	}

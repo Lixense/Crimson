@@ -24,18 +24,30 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { asPep440 } from "./pep440.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const problems = [];
+const isWin = process.platform === "win32";
 
-// 1. version lockstep with the Python package
+// 1. package name, bins, and version lockstep with the Python package
 const pyproject = readFileSync(
 	join(root, "..", "python", "pyproject.toml"),
 	"utf8",
 );
+const pyName = pyproject.match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+if (pkg.name !== "crimsonbrowser" || pyName !== pkg.name) {
+	problems.push(
+		`package name mismatch: package.json=${pkg.name}, python/pyproject.toml=${pyName} (expected crimsonbrowser)`,
+	);
+}
+for (const binName of ["crimson", "crimsonbrowser"]) {
+	if (!pkg.bin?.[binName]) {
+		problems.push(`package.json bin is missing "${binName}"`);
+	}
+}
 const pyVersion = pyproject.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 if (pyVersion !== asPep440(pkg.version)) {
 	problems.push(
@@ -54,6 +66,7 @@ const packOut = execFileSync(
 	{
 		cwd: root,
 		encoding: "utf8",
+		shell: isWin,
 	},
 );
 const packed = JSON.parse(packOut.slice(packOut.search(/^\[/m)))[0];
@@ -65,7 +78,7 @@ function walk(dir) {
 }
 const src = join(root, "src");
 for (const file of walk(src)) {
-	const rel = relative(src, file);
+	const rel = relative(src, file).replaceAll("\\", "/");
 	if (/\.ts$/.test(rel)) {
 		const js = `dist/${rel.replace(/\.ts$/, ".js")}`;
 		if (!rel.endsWith(".d.ts") && !inTarball.has(js))
@@ -76,7 +89,9 @@ for (const file of walk(src)) {
 		);
 	}
 }
-const { DATA_FILES } = await import(join(root, "dist", "paths.js"));
+const { DATA_FILES } = await import(
+	pathToFileURL(join(root, "dist", "paths.js")).href
+);
 for (const name of DATA_FILES) {
 	if (!inTarball.has(`dist/data-files/${name}`))
 		problems.push(`missing dist/data-files/${name}`);
@@ -95,15 +110,18 @@ if (problems.length === 0) {
 			{
 				cwd: root,
 				encoding: "utf8",
+				shell: isWin,
 			},
 		)
 			.trim()
 			.split("\n")
-			.pop();
+			.pop()
+			.trim();
 		writeFileSync(
 			join(tmp, "package.json"),
 			'{"name":"pack-check","private":true,"type":"module"}',
 		);
+		const pwSpec = `playwright-core@${pkg.peerDependencies["playwright-core"]}`;
 		execFileSync(
 			"npm",
 			[
@@ -111,11 +129,12 @@ if (problems.length === 0) {
 				"--no-audit",
 				"--no-fund",
 				join(tmp, tgz),
-				`playwright-core@${pkg.peerDependencies["playwright-core"]}`,
+				isWin ? `"${pwSpec}"` : pwSpec,
 			],
 			{
 				cwd: tmp,
 				stdio: "inherit",
+				shell: isWin,
 			},
 		);
 		const probe = `
@@ -133,6 +152,7 @@ if (problems.length === 0) {
 			execFileSync("npx", ["--no-install", bin, "--help"], {
 				cwd: tmp,
 				stdio: "ignore",
+				shell: isWin,
 			});
 		}
 	} catch (err) {

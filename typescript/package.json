@@ -1,5 +1,5 @@
 {
-  "name": "crimson",
+  "name": "crimsonbrowser",
   "version": "0.2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -15,7 +15,8 @@
     "golden": "${CRIMSON_PYTHON:-$HOME/.cache/crimson-venv/bin/python} scripts/golden/launch_golden.py"
   },
   "bin": {
-    "crimson": "dist/__main__.js"
+    "crimson": "dist/__main__.js",
+    "crimsonbrowser": "dist/__main__.js"
   },
   "files": [
     "dist"

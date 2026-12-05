@@ -108,6 +108,8 @@ export interface HumanConfigObject {
 	duration_scale?: number;
 	settleMs?: number;
 	settle_ms?: number;
+	microDrift?: boolean;
+	micro_drift?: boolean;
 	wpm?: number;
 	typoProb?: number;
 	typo_prob?: number;
@@ -128,6 +130,7 @@ export interface NormalizedHumanConfig {
 	targetWidth?: number;
 	durationScale?: number;
 	settleMs?: number;
+	microDrift?: boolean;
 	wpm?: number;
 	typoProb?: number;
 	actionability?: boolean;
@@ -151,6 +154,8 @@ const HUMAN_CONFIG_ALIAS: Readonly<
 	duration_scale: "durationScale",
 	settleMs: "settleMs",
 	settle_ms: "settleMs",
+	microDrift: "microDrift",
+	micro_drift: "microDrift",
 	wpm: "wpm",
 	typoProb: "typoProb",
 	typo_prob: "typoProb",
@@ -300,6 +305,7 @@ export interface NeuromotorOptions {
 	overshootProb?: number;
 	tremorAmp?: number;
 	targetWidth?: number;
+	microDrift?: boolean;
 }
 
 /**
@@ -308,7 +314,12 @@ export interface NeuromotorOptions {
  */
 export function neuromotor(options: NeuromotorOptions = {}): Engine {
 	const lastPos = new WeakMap<object, readonly [number, number]>();
-	const { overshootProb = 0.24, tremorAmp = 0.65, targetWidth = 40 } = options;
+	const {
+		overshootProb = 0.24,
+		tremorAmp = 0.65,
+		targetWidth = 40,
+		microDrift = true,
+	} = options;
 
 	const viewportHint = (page: unknown): [number, number] | null => {
 		if (!page || typeof page !== "object") return null;
@@ -392,17 +403,47 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			return { x: Math.round(pt.x), y: Math.round(pt.y) };
 		},
 		press: async (page, button, clickCount, { rng, play }) => {
-			const { sampleClickDrift, sampleClickTimings } = await import(
-				"./neuromotor.js"
-			);
+			const { generateIdleDrift, sampleClickDrift, sampleClickTimings } =
+				await import("./neuromotor.js");
 			const override = currentHumanConfig();
 			let [cx, cy] = await getStart(page, rng);
 			let { settleMs, holdMs } = sampleClickTimings(rng);
 			if (override?.settleMs !== undefined) {
 				settleMs = Math.max(0, override.settleMs);
 			}
-			let t = settleMs;
+			const effTremor = override?.tremorAmp ?? tremorAmp;
+			const useMicroDrift = override?.microDrift ?? microDrift;
 			const steps: any[] = [];
+			if (useMicroDrift && settleMs > 120 && effTremor > 0) {
+				const vp = viewportHint(page);
+				const driftSteps = generateIdleDrift(
+					[cx, cy],
+					settleMs - 25,
+					Math.min(2, Math.max(0.8, effTremor * 1.5)),
+					rng,
+				);
+				let driftT = 0;
+				for (const ds of driftSteps) {
+					if (driftT + ds.dtMs >= settleMs - 5) break;
+					driftT += ds.dtMs;
+					let dxPos = ds.x;
+					let dyPos = ds.y;
+					if (vp && vp[0] > 0 && vp[1] > 0) {
+						dxPos = Math.min(
+							Math.max(Math.round(dxPos), 0),
+							Math.max(0, Math.floor(vp[0]) - 1),
+						);
+						dyPos = Math.min(
+							Math.max(Math.round(dyPos), 0),
+							Math.max(0, Math.floor(vp[1]) - 1),
+						);
+					}
+					steps.push(["move", dxPos, dyPos, Number(driftT.toFixed(3))]);
+					cx = dxPos;
+					cy = dyPos;
+				}
+			}
+			let t = settleMs;
 			const totalClicks = Math.max(1, clickCount);
 			for (let i = 0; i < totalClicks; i++) {
 				if (i > 0) {

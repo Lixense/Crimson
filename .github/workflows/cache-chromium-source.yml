@@ -172,9 +172,9 @@ jobs:
         if: needs.plan.outputs.force == 'true' || steps.check.outputs.exists != 'true'
         env:
           # Never download or unpack Microsoft Visual Studio / Windows SDK or Apple Xcode SDK.
+          # Leave FORCE_MAC_TOOLCHAIN unset: Chromium's build/mac_toolchain.py treats any non-empty value as truthy.
           CRIMSON_SKIP_WIN_TOOLCHAIN: "1"
           DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
-          FORCE_MAC_TOOLCHAIN: "0"
         run: |
           python3 -m ci.run_prepare \
             --target "${{ matrix.target }}" \

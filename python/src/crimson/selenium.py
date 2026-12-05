@@ -12,12 +12,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from .utils import launch_options, start_virtual_display
 
 # ChromeDriver switches to exclude so Selenium never adds automation markers.
 SELENIUM_EXCLUDE_SWITCHES: Tuple[str, ...] = ('enable-automation',)
+
+
+def _reject_humanize(humanize: Any) -> None:
+    """Fail loudly if a caller requests input humanization on Selenium."""
+    if humanize is None or humanize is False:
+        return
+    if isinstance(humanize, Mapping):
+        from .humanize import driven_channels
+
+        try:
+            if not driven_channels(humanize):
+                return
+        except ValueError:
+            pass
+    raise ValueError(
+        'Input humanization is not supported by the Selenium adapter '
+        '(build_selenium_options / CrimsonChrome). Use the Playwright launcher '
+        '(Crimson / AsyncCrimson / NewBrowser) for humanized input instead of '
+        'silently running raw unhumanized events.'
+    )
 
 
 def _import_selenium() -> Tuple[Any, Any, Any]:
@@ -60,6 +80,7 @@ def build_selenium_spec(
     ``env``, ``config``, etc.) are forwarded cleanly.
     """
     launch_kwargs = dict(kwargs)
+    _reject_humanize(launch_kwargs.get('humanize'))
     if user_data_dir is not None:
         launch_kwargs['user_data_dir'] = str(user_data_dir)
     if chromium_prefs is not None and user_data_dir is not None:
@@ -165,6 +186,7 @@ class CrimsonChrome:
         debug: Optional[bool] = None,
         **kwargs: Any,
     ) -> Any:
+        _reject_humanize(kwargs.get('humanize'))
         if webdriver_cls is None or (service is None and service_cls is None) or options is None:
             default_driver, default_options, default_service = _import_selenium()
             webdriver_cls = webdriver_cls or default_driver

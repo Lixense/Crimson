@@ -1,0 +1,130 @@
+diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
+--- a/v8/src/inspector/value-mirror.cc
++++ b/v8/src/inspector/value-mirror.cc
+@@ -344,6 +344,57 @@
+   return function->ScriptId() == v8::UnboundScript::kNoScriptId;
+ }
+ 
++// CRIMSON: returns true when the context's Error constructor defines a custom
++// prepareStackTrace callback or accessor (or is itself an accessor/Proxy), so
++// inspector exception serialization never invokes user JS hooks under CDP.
++bool hasCustomPrepareStackTrace(v8::Local<v8::Context> context) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::TryCatch tryCatch(isolate);
++  v8::Local<v8::Object> global = context->Global();
++  v8::Local<v8::Value> errorDesc;
++  if (!global->GetOwnPropertyDescriptor(context, toV8String(isolate, "Error"))
++           .ToLocal(&errorDesc) ||
++      !errorDesc->IsObject()) {
++    return false;
++  }
++  v8::Local<v8::Object> errorDescObj = errorDesc.As<v8::Object>();
++  v8::Maybe<bool> hasErrorValue =
++      errorDescObj->HasOwnProperty(context, toV8String(isolate, "value"));
++  if (!hasErrorValue.IsJust() || !hasErrorValue.FromJust()) {
++    return true;
++  }
++  v8::Local<v8::Value> errorValue;
++  if (!errorDescObj->Get(context, toV8String(isolate, "value"))
++           .ToLocal(&errorValue) ||
++      !errorValue->IsObject()) {
++    return false;
++  }
++  v8::Local<v8::Object> errorObject = errorValue.As<v8::Object>();
++  if (errorObject->IsProxy()) {
++    return true;
++  }
++  v8::Local<v8::Value> prepDesc;
++  if (!errorObject
++           ->GetOwnPropertyDescriptor(
++               context, toV8String(isolate, "prepareStackTrace"))
++           .ToLocal(&prepDesc) ||
++      !prepDesc->IsObject()) {
++    return false;
++  }
++  v8::Local<v8::Object> prepDescObj = prepDesc.As<v8::Object>();
++  v8::Maybe<bool> hasPrepValue =
++      prepDescObj->HasOwnProperty(context, toV8String(isolate, "value"));
++  if (!hasPrepValue.IsJust() || !hasPrepValue.FromJust()) {
++    return true;
++  }
++  v8::Local<v8::Value> prepValue;
++  if (!prepDescObj->Get(context, toV8String(isolate, "value"))
++           .ToLocal(&prepValue)) {
++    return true;
++  }
++  return prepValue->IsFunction();
++}
++
+ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
+                                            v8::Local<v8::Object> object,
+                                            v8::Local<v8::String> name) {
+@@ -381,11 +432,32 @@
+     }
+     return v8::MaybeLocal<v8::Value>();
+   }
++  // CRIMSON: walk the prototype chain via GetOwnPropertyDescriptor instead of
++  // falling through to object->Get(), so uncaught exceptions and Runtime.enable
++  // serialization never invoke user prototype getters, Proxy traps, or
++  // Error.prepareStackTrace while preserving native pageerror stack traces.
+   v8::Local<v8::Value> descriptor;
+-  if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
++  v8::Local<v8::Object> current = object;
++  for (int depth = 0; depth < 32; ++depth) {
++    if (current->IsProxy()) {
++      return v8::MaybeLocal<v8::Value>();
++    }
++    if (!current->GetOwnPropertyDescriptor(context, name)
++             .ToLocal(&descriptor)) {
++      return v8::MaybeLocal<v8::Value>();
++    }
++    if (descriptor->IsObject()) {
++      break;
++    }
++    v8::Local<v8::Value> proto = current->GetPrototype();
++    if (!proto->IsObject()) {
++      return v8::MaybeLocal<v8::Value>();
++    }
++    current = proto.As<v8::Object>();
++  }
++  if (descriptor.IsEmpty() || !descriptor->IsObject()) {
+     return v8::MaybeLocal<v8::Value>();
+   }
+-  if (!descriptor->IsObject()) return object->Get(context, name);
+ 
+   v8::Local<v8::Object> descriptorObject = descriptor.As<v8::Object>();
+   v8::Maybe<bool> hasGet =
+@@ -394,7 +466,12 @@
+     return v8::MaybeLocal<v8::Value>();
+   }
+   if (!hasGet.FromJust()) {
+-    return object->Get(context, name);
++    v8::Maybe<bool> hasValue =
++        descriptorObject->HasOwnProperty(context, toV8String(isolate, "value"));
++    if (hasValue.IsJust() && hasValue.FromJust()) {
++      return descriptorObject->Get(context, toV8String(isolate, "value"));
++    }
++    return v8::MaybeLocal<v8::Value>();
+   }
+   if (v8::debug::SideEffectCheckScope::IsActive(isolate)) {
+     return v8::MaybeLocal<v8::Value>();
+@@ -407,6 +484,11 @@
+ 
+   if (!getDescriptor->IsFunction() ||
+       !isBuiltinGetter(getDescriptor.As<v8::Function>())) {
++    return v8::MaybeLocal<v8::Value>();
++  }
++
++  if (name->StringEquals(toV8String(isolate, "stack")) &&
++      hasCustomPrepareStackTrace(context)) {
+     return v8::MaybeLocal<v8::Value>();
+   }
+ 
+@@ -1828,6 +1910,7 @@
+           if (name != "__proto__" && !getterFunction.IsEmpty() &&
+               isBuiltinGetter(getterFunction) &&
+               !ScopedConsoleWrap::IsActive() &&
++              !(name == "stack" && hasCustomPrepareStackTrace(context)) &&
+               !doesAttributeHaveObservableSideEffectOnGet(context, object,
+                                                           v8Name)) {
+             v8::TryCatch tryCatchFunction(isolate);

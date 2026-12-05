@@ -304,4 +304,86 @@ describe("neuromotor", () => {
 			expect(ticks.reduce((a, t) => a + t.dy, 0)).toBe(600);
 		}
 	});
+
+	it("scales vertical target spread naturally with tall element height inside safe padding", () => {
+		const tallBox = { x: 50, y: 100, width: 200, height: 160 };
+		const centerY = 180;
+		const rng = seededRng(2026);
+		const dys: number[] = [];
+		for (let i = 0; i < 120; i++) {
+			const pt = sampleTargetPoint(tallBox, rng);
+			expect(pt.x).toBeGreaterThanOrEqual(50 + 30);
+			expect(pt.x).toBeLessThanOrEqual(250 - 30);
+			expect(pt.y).toBeGreaterThanOrEqual(100 + 24);
+			expect(pt.y).toBeLessThanOrEqual(260 - 24);
+			dys.push(pt.y - centerY);
+		}
+		const outside4px = dys.filter((dy) => Math.abs(dy) > 4).length;
+		expect(outside4px).toBeGreaterThan(75);
+		expect(Math.max(...dys.map((dy) => Math.abs(dy)))).toBeGreaterThan(15);
+	});
+
+	it("emits non-constant polling jitter instead of robotic 16.7ms cadence", () => {
+		const steps = generateTrajectory([20, 40], [680, 390], {
+			rng: seededRng(77),
+		});
+		const dts = steps.slice(0, -1).map((s) => s.dtMs);
+		expect(dts.length).toBeGreaterThanOrEqual(15);
+		expect(new Set(dts).size).toBeGreaterThan(dts.length * 0.6);
+		const mean = dts.reduce((a, b) => a + b, 0) / dts.length;
+		const std = Math.sqrt(
+			dts.reduce((a, b) => a + (b - mean) ** 2, 0) / dts.length,
+		);
+		expect(std).toBeGreaterThan(0.75);
+		expect(dts.every((d) => Math.abs(d - 16.7) < 0.25)).toBe(false);
+	});
+
+	it("wires generateIdleDrift into pre-click settle > 120ms when tremorAmp > 0", async () => {
+		const { setHumanConfigReader } = await import("../src/humanize.js");
+		const eng = neuromotor({ tremorAmp: 0.8 });
+		const page = { viewportSize: () => ({ width: 1280, height: 720 }) };
+		await eng.options.move?.(page, 400, 300, {
+			default: async () => {},
+			rng: seededRng(1),
+			play: async () => {},
+		} as any);
+
+		let activeCfg: any = { settleMs: 280 };
+		setHumanConfigReader(() => activeCfg);
+		try {
+			const stepsLong: any[] = [];
+			await eng.options.press?.(page, "left", 1, {
+				default: async () => {},
+				rng: seededRng(42),
+				play: async (s: any[]) => stepsLong.push(...s),
+			} as any);
+			const downIdx = stepsLong.findIndex((s) => s[0] === "down");
+			expect(downIdx).toBeGreaterThan(0);
+			const preMoves = stepsLong
+				.slice(0, downIdx)
+				.filter((s) => s[0] === "move");
+			expect(preMoves.length).toBeGreaterThanOrEqual(1);
+			expect(stepsLong[downIdx][2]).toBe(280);
+
+			for (const cfg of [
+				{ settleMs: 280, microDrift: false },
+				{ settleMs: 280, tremorAmp: 0 },
+			]) {
+				activeCfg = cfg;
+				const stepsOff: any[] = [];
+				await eng.options.press?.(page, "left", 1, {
+					default: async () => {},
+					rng: seededRng(42),
+					play: async (s: any[]) => stepsOff.push(...s),
+				} as any);
+				const offDownIdx = stepsOff.findIndex((s) => s[0] === "down");
+				const offPreMoves = stepsOff
+					.slice(0, offDownIdx)
+					.filter((s) => s[0] === "move");
+				expect(offPreMoves).toHaveLength(0);
+			}
+		} finally {
+			setHumanConfigReader(() => undefined);
+		}
+	});
 });

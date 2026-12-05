@@ -1,6 +1,8 @@
 using System.Collections;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,7 +19,10 @@ public static class CrimsonLauncher
     public const int Socks5DefaultPort = 1080;
     public const int WindowsEnvChunkSize = 2047;
     public const int PosixEnvChunkSize = 32767;
+    public const string ExecutablePathEnvVar = "CRIMSON_EXECUTABLE_PATH";
     public const string LicenseKeyEnvVar = "CRIMSON_LICENSE_KEY";
+    public const string DownloadUrlEnvVar = "CRIMSON_DOWNLOAD_URL";
+    public const string DefaultReleaseApiUrl = "https://api.github.com/repos/Lixense/Crimson/releases/latest";
     public const string WebRtcBlockSwitch = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
     private static readonly string[] GpuConfigPrefixes = ["webGl:", "webGl2:", "webGpu:"];
@@ -201,22 +206,212 @@ public static class CrimsonLauncher
     }
 
     /// <summary>
-    /// Resolves the browser binary path from <see cref="LaunchOptions.ExecutablePath"/>
-    /// or <c>CRIMSON_EXECUTABLE_PATH</c>.
+    /// Resolves the commercial download URL override from <see cref="LaunchOptions.DownloadUrl"/>
+    /// or <c>CRIMSON_DOWNLOAD_URL</c>.
+    /// </summary>
+    public static string? ResolveDownloadUrl(LaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!string.IsNullOrWhiteSpace(options.DownloadUrl))
+        {
+            return options.DownloadUrl.Trim();
+        }
+
+        var fromEnv = Environment.GetEnvironmentVariable(DownloadUrlEnvVar);
+        return string.IsNullOrWhiteSpace(fromEnv) ? null : fromEnv.Trim();
+    }
+
+    /// <summary>
+    /// Returns the default per-user Crimson binary cache directory matching the
+    /// Python and TypeScript <c>crimsonbrowser</c> launchers.
+    /// </summary>
+    public static string GetDefaultCacheDirectory()
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localAppData, "crimson");
+        }
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return Path.Combine(home, "Library", "Caches", "crimson");
+        }
+
+        var xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        if (!string.IsNullOrWhiteSpace(xdg))
+        {
+            return Path.Combine(xdg.Trim(), "crimson");
+        }
+
+        var linuxHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(linuxHome, ".cache", "crimson");
+    }
+
+    /// <summary>
+    /// Searches the local Crimson cache directory for an installed browser binary.
+    /// </summary>
+    public static string? FindInstalledBinary(string? cacheDir = null)
+    {
+        var root = string.IsNullOrWhiteSpace(cacheDir)
+            ? GetDefaultCacheDirectory()
+            : Path.GetFullPath(cacheDir);
+        if (!Directory.Exists(root))
+        {
+            return null;
+        }
+
+        var candidates = new List<string>();
+        var configPath = Path.Combine(root, "config.json");
+        if (File.Exists(configPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(configPath));
+                if (doc.RootElement.TryGetProperty("active", out var active) && active.ValueKind == JsonValueKind.String)
+                {
+                    var activeName = active.GetString();
+                    if (!string.IsNullOrWhiteSpace(activeName))
+                    {
+                        candidates.Add(Path.Combine(root, "versions", activeName));
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore malformed cache metadata and fall back to scanning root.
+            }
+        }
+
+        var versionsDir = Path.Combine(root, "versions");
+        if (Directory.Exists(versionsDir))
+        {
+            candidates.AddRange(Directory.GetDirectories(versionsDir).OrderByDescending(d => d, StringComparer.Ordinal));
+        }
+
+        candidates.Add(root);
+
+        foreach (var dir in candidates)
+        {
+            var found = FindBinaryInDirectory(dir);
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves the browser binary path from <see cref="LaunchOptions.ExecutablePath"/>,
+    /// <c>CRIMSON_EXECUTABLE_PATH</c>, or an installed binary in the local Crimson cache.
     /// </summary>
     public static string ResolveExecutablePath(LaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         var candidate = options.ExecutablePath
-            ?? Environment.GetEnvironmentVariable("CRIMSON_EXECUTABLE_PATH");
+            ?? Environment.GetEnvironmentVariable(ExecutablePathEnvVar)
+            ?? FindInstalledBinary();
 
         if (string.IsNullOrWhiteSpace(candidate))
         {
             throw new InvalidOperationException(
-                "No Crimson binary specified. Set LaunchOptions.ExecutablePath or CRIMSON_EXECUTABLE_PATH.");
+                "No Crimson binary specified or installed. Set LaunchOptions.ExecutablePath, " +
+                "CRIMSON_EXECUTABLE_PATH, call CrimsonLauncher.EnsureInstalledAsync(), or run 'crimson fetch'.");
         }
 
         return Path.GetFullPath(candidate.Trim());
+    }
+
+    /// <summary>
+    /// Ensures a Crimson browser binary is installed locally, downloading from
+    /// <see cref="LaunchOptions.DownloadUrl"/> / <c>CRIMSON_DOWNLOAD_URL</c> (or GitHub Releases)
+    /// using <see cref="LaunchOptions.LicenseKey"/> / <c>CRIMSON_LICENSE_KEY</c> for bearer auth
+    /// (stripped automatically on cross-host redirects) with a cross-process download lock.
+    /// </summary>
+    public static async Task<string> EnsureInstalledAsync(
+        LaunchOptions? options = null,
+        string? installDir = null,
+        CancellationToken cancellationToken = default)
+    {
+        options ??= new LaunchOptions();
+        var configured = options.ExecutablePath ?? Environment.GetEnvironmentVariable(ExecutablePathEnvVar);
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured.Trim()))
+        {
+            return Path.GetFullPath(configured.Trim());
+        }
+
+        var root = string.IsNullOrWhiteSpace(installDir)
+            ? GetDefaultCacheDirectory()
+            : Path.GetFullPath(installDir);
+        var existing = FindInstalledBinary(root);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        Directory.CreateDirectory(root);
+        var lockPath = Path.Combine(root, ".crimson-download.lock");
+        await using var lockStream = await AcquireDownloadLockAsync(lockPath, cancellationToken).ConfigureAwait(false);
+
+        existing = FindInstalledBinary(root);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        var licenseKey = ResolveLicenseKey(options);
+        var downloadUrl = ResolveDownloadUrl(options);
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var http = new HttpClient(handler);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("CrimsonBrowser-DotNet/0.2.0");
+
+        var assetUrl = await ResolveAssetUrlAsync(http, downloadUrl, licenseKey, cancellationToken).ConfigureAwait(false);
+        var stagingDir = Path.Combine(root, $".staging-{Guid.NewGuid():N}");
+        var zipPath = Path.Combine(root, $".download-{Guid.NewGuid():N}.zip");
+        Directory.CreateDirectory(stagingDir);
+
+        try
+        {
+            using (var resp = await SendWithSafeRedirectsAsync(http, assetUrl, licenseKey, cancellationToken).ConfigureAwait(false))
+            {
+                resp.EnsureSuccessStatusCode();
+                await using var netStream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                await using var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                await netStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+            }
+
+            ExtractZipSafely(zipPath, stagingDir);
+            ClearQuarantineAndMotw(stagingDir);
+
+            var targetDir = Path.Combine(root, "versions", "downloaded");
+            if (Directory.Exists(targetDir))
+            {
+                Directory.Delete(targetDir, recursive: true);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(targetDir)!);
+            Directory.Move(stagingDir, targetDir);
+
+            var installedBinary = FindBinaryInDirectory(targetDir)
+                ?? throw new InvalidOperationException($"Downloaded archive did not contain a Crimson binary under '{targetDir}'.");
+            EnsureExecutablePermissions(installedBinary);
+            return installedBinary;
+        }
+        finally
+        {
+            if (File.Exists(zipPath))
+            {
+                File.Delete(zipPath);
+            }
+
+            if (Directory.Exists(stagingDir))
+            {
+                Directory.Delete(stagingDir, recursive: true);
+            }
+        }
     }
 
     /// <summary>
@@ -430,6 +625,12 @@ public static class CrimsonLauncher
             env[LicenseKeyEnvVar] = licenseKey;
         }
 
+        var downloadUrl = ResolveDownloadUrl(options);
+        if (!string.IsNullOrEmpty(downloadUrl))
+        {
+            env[DownloadUrlEnvVar] = downloadUrl;
+        }
+
         if (!isWindows && config.TryGetValue("timezone", out var tzObj) && tzObj is string tz && tz.Length > 0)
         {
             env["TZ"] = tz;
@@ -613,5 +814,252 @@ public static class CrimsonLauncher
         }
 
         return merged;
+    }
+
+    private static string? FindBinaryInDirectory(string dir)
+    {
+        if (!Directory.Exists(dir))
+        {
+            return null;
+        }
+
+        string[] relativeCandidates = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? ["crimson.exe", Path.Combine("app", "crimson.exe")]
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? [Path.Combine("Crimson.app", "Contents", "MacOS", "crimson"), "crimson"]
+                : ["crimson"];
+
+        foreach (var rel in relativeCandidates)
+        {
+            var full = Path.Combine(dir, rel);
+            if (File.Exists(full))
+            {
+                return Path.GetFullPath(full);
+            }
+        }
+
+        foreach (var sub in Directory.GetDirectories(dir))
+        {
+            foreach (var rel in relativeCandidates)
+            {
+                var full = Path.Combine(sub, rel);
+                if (File.Exists(full))
+                {
+                    return Path.GetFullPath(full);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string GetPlatformAssetSuffix()
+    {
+        var osShort = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? "win"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "mac"
+                : "lin";
+        var arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.X64 => "x86_64",
+            Architecture.Arm64 => "arm64",
+            Architecture.X86 => "i686",
+            _ => throw new PlatformNotSupportedException($"Unsupported CPU architecture: {RuntimeInformation.OSArchitecture}"),
+        };
+        return $"-{osShort}.{arch}.zip";
+    }
+
+    private static async Task<string> ResolveAssetUrlAsync(
+        HttpClient http,
+        string? downloadUrl,
+        string? licenseKey,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(downloadUrl))
+        {
+            var trimmed = downloadUrl.Trim();
+            if (trimmed.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+        }
+
+        var apiUrl = string.IsNullOrWhiteSpace(downloadUrl)
+            ? DefaultReleaseApiUrl
+            : downloadUrl.Trim();
+        var suffix = GetPlatformAssetSuffix();
+
+        using var resp = await SendWithSafeRedirectsAsync(http, apiUrl, licenseKey, cancellationToken).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var asset in assets.EnumerateArray())
+            {
+                var name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
+                var url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(url)
+                    && name.StartsWith("crimson-", StringComparison.OrdinalIgnoreCase)
+                    && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return url;
+                }
+            }
+        }
+
+        throw new InvalidOperationException($"No Crimson release asset matching '*{suffix}' found at '{apiUrl}'.");
+    }
+
+    private static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(
+        HttpClient http,
+        string url,
+        string? licenseKey,
+        CancellationToken cancellationToken)
+    {
+        var currentUri = new Uri(url);
+        var originalHost = currentUri.Host;
+        const int maxRedirects = 8;
+
+        for (var i = 0; i <= maxRedirects; i++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            req.Headers.Accept.ParseAdd("application/vnd.github+json, application/octet-stream, */*");
+
+            // Strip Authorization header on cross-host redirects (e.g. GitHub/CDN -> S3/Azure Blob).
+            if (!string.IsNullOrEmpty(licenseKey)
+                && string.Equals(currentUri.Host, originalHost, StringComparison.OrdinalIgnoreCase))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", licenseKey);
+            }
+
+            var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var code = (int)resp.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location is not null)
+            {
+                var nextUri = resp.Headers.Location.IsAbsoluteUri
+                    ? resp.Headers.Location
+                    : new Uri(currentUri, resp.Headers.Location);
+                resp.Dispose();
+                currentUri = nextUri;
+                continue;
+            }
+
+            return resp;
+        }
+
+        throw new HttpRequestException($"Too many redirects while downloading Crimson from '{url}'.");
+    }
+
+    private static async Task<FileStream> AcquireDownloadLockAsync(string lockPath, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void ExtractZipSafely(string zipPath, string destinationDir)
+    {
+        var destFull = Path.GetFullPath(destinationDir);
+        if (!destFull.EndsWith(Path.DirectorySeparatorChar))
+        {
+            destFull += Path.DirectorySeparatorChar;
+        }
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            var target = Path.GetFullPath(Path.Combine(destFull, entry.FullName));
+            if (!target.StartsWith(destFull, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException($"Archive entry '{entry.FullName}' escapes extraction directory.");
+            }
+
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(target);
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                entry.ExtractToFile(target, overwrite: true);
+            }
+        }
+    }
+
+    private static void EnsureExecutablePermissions(string binaryPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(
+                    binaryPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+            catch (Exception)
+            {
+                // Best-effort chmod when filesystem does not support POSIX permissions.
+            }
+        }
+    }
+
+    private static void ClearQuarantineAndMotw(string installDir)
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            foreach (var file in Directory.EnumerateFiles(installDir, "*", SearchOption.AllDirectories))
+            {
+                if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    || file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        File.Delete(file + ":Zone.Identifier");
+                    }
+                    catch (IOException)
+                    {
+                        // Ignore when Mark-of-the-Web ADS is absent.
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Best-effort cleanup.
+                    }
+                }
+            }
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "xattr",
+                    ArgumentList = { "-dr", "com.apple.quarantine", installDir },
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                proc?.WaitForExit(15_000);
+            }
+            catch (Exception)
+            {
+                // Best-effort cleanup when xattr is unavailable.
+            }
+        }
     }
 }

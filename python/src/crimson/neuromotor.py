@@ -80,12 +80,14 @@ def sample_target_point(
     box: Any,
     rng: Optional[Any] = None,
 ) -> Point:
-    """Sample a realistic landing point inside an element's bounding box.
+    """Sample a realistic 2D landing point inside an element's bounding box.
 
-    Uses a truncated 2D Gaussian slightly biased toward center, avoiding exact
-    mathematical center (0.5, 0.5) and outer 15% borders. Accepts either a
-    mapping (``{"x", "y", "width", "height"}``) or an object with attributes
-    (such as ``myuri.BoundingBox``).
+    Uses a truncated 2D Gaussian scaled to element dimensions (with vertical
+    spread ``sigma_y = min(height * 0.18, 14)`` clamped inside safe padding)
+    so clicks on tall buttons/cards do not cluster within +/-4px of vertical
+    center, while avoiding exact mathematical center. Accepts either a mapping
+    (``{"x", "y", "width", "height"}``) or an object with attributes (such as
+    ``myuri.BoundingBox``).
     """
     u = _as_rng(rng)
     if isinstance(box, Mapping):
@@ -94,11 +96,29 @@ def sample_target_point(
         bx, by, bw, bh = box.x, box.y, box.width, box.height
     w = max(1.0, float(bw))
     h = max(1.0, float(bh))
-    rx = max(0.15, min(0.85, _gauss(u, 0.5, 0.16)))
-    ry = max(0.15, min(0.85, _gauss(u, 0.5, 0.16)))
-    if abs(rx - 0.5) < 0.015 and abs(ry - 0.5) < 0.015:
-        rx = min(0.85, rx + (0.04 if u() < 0.5 else -0.04))
-    return (float(bx) + w * rx, float(by) + h * ry)
+    pad_x = max(1.0, w * 0.15) if w > 4.0 else w * 0.15
+    pad_y = max(1.0, h * 0.15) if h > 4.0 else h * 0.15
+    max_dx = max(0.0, w * 0.5 - pad_x)
+    max_dy = max(0.0, h * 0.5 - pad_y)
+    sigma_x = min(w * 0.18, 28.0)
+    sigma_y = min(h * 0.18, 14.0)
+    dx = max(-max_dx, min(max_dx, _gauss(u, 0.0, sigma_x)))
+    dy = max(-max_dy, min(max_dy, _gauss(u, 0.0, sigma_y)))
+    min_x = max(0.75, w * 0.015)
+    min_y = max(0.75, h * 0.015)
+    if abs(dx) < min_x and abs(dy) < min_y:
+        if u() < 0.5 and max_dx >= 1.0:
+            sign = 1.0 if dx > 0 else (-1.0 if dx < 0 else (1.0 if u() < 0.5 else -1.0))
+            dx = sign * min(max_dx, max(abs(dx) + max(1.0, w * 0.04), min_x + 0.5))
+        elif max_dy >= 1.0:
+            sign = 1.0 if dy > 0 else (-1.0 if dy < 0 else (1.0 if u() < 0.5 else -1.0))
+            dy = sign * min(max_dy, max(abs(dy) + max(1.0, h * 0.04), min_y + 0.5))
+        elif max_dx > 0:
+            dx = max_dx if u() < 0.5 else -max_dx
+    return (float(bx) + w * 0.5 + dx, float(by) + h * 0.5 + dy)
+
+
+pick_target_point = sample_target_point
 
 
 def sample_click_timings(rng: Optional[Any] = None) -> Tuple[float, float]:
@@ -144,14 +164,18 @@ def sample_frame_cadence_ms(
     phase_state: float = 0.0,
 ) -> Tuple[float, float]:
     """Sample one VSync-coalesced / HID-polled inter-frame interval (~6-17 ms)
-    with sub-millisecond monotonic variance, returning ``(dt_ms, next_phase)``.
+    with lognormal/Gaussian jitter and occasional 1-2 ms USB/compositor
+    variance, returning ``(dt_ms, next_phase)``.
     """
     u = _as_rng(rng)
     anchor = base_ms if base_ms is not None else ((7.5 + 2.1 * u()) if u() < 0.58 else (12.4 + 3.6 * u()))
-    next_phase = 0.54 * phase_state + _gauss(u, 0.0, 1.05)
-    coalesce_bump = (2.2 + 2.6 * u()) if u() < 0.14 else 0.0
-    sub_ms = (u() - 0.5) * 0.46
-    raw_dt = anchor + next_phase + coalesce_bump + sub_ms
+    next_phase = 0.54 * phase_state + _gauss(u, 0.0, 0.95)
+    lognorm_scale = math.exp(_gauss(u, 0.0, 0.075))
+    # Occasional 1-2 ms USB polling / compositor scheduling jitter.
+    usb_jitter = (1.0 + u()) if u() < 0.22 else 0.0
+    coalesce_bump = (1.8 + 2.2 * u()) if u() < 0.12 else 0.0
+    sub_ms = (u() - 0.5) * 0.48
+    raw_dt = anchor * lognorm_scale + next_phase + usb_jitter + coalesce_bump + sub_ms
     return (round(max(6.0, min(17.2, raw_dt)), 3), next_phase)
 
 
@@ -187,7 +211,8 @@ def generate_trajectory(
     dist = math.hypot(dx, dy)
 
     if dist < 1.5:
-        return [TrajectoryStep(x=float(end_ix), y=float(end_iy), dt_ms=round(6.8 + 7.4 * u(), 3))]
+        short_dt = max(6.0, min(17.2, math.exp(_gauss(u, math.log(9.5), 0.18)) + ((1.0 + u()) if u() < 0.2 else 0.0)))
+        return [TrajectoryStep(x=float(end_ix), y=float(end_iy), dt_ms=round(short_dt, 3))]
 
     duration_ms = fitts_duration_ms(dist, target_width=target_width, rng=u, duration_scale=duration_scale)
     duration_s = duration_ms / 1000.0

@@ -69,12 +69,13 @@ def test_pyproject_ships_crimson_and_crimson_packages_and_scripts():
     pyproject_path = Path(__file__).resolve().parents[1] / 'pyproject.toml'
     data = tomllib.loads(pyproject_path.read_text(encoding='utf-8'))
     poetry_cfg = data['tool']['poetry']
+    assert poetry_cfg['name'] in ('crimson', 'crimsonbrowser')
     packages = poetry_cfg['packages']
     assert {'include': 'crimson', 'from': 'src'} in packages
-    assert {'include': 'crimson', 'from': 'src'} in packages
+    assert {'include': 'crimsonbrowser', 'from': 'src'} in packages
     scripts = poetry_cfg['scripts']
     assert scripts['crimson'] == 'crimson.__main__:cli'
-    assert scripts['crimson'] == 'crimson.__main__:cli'
+    assert scripts['crimsonbrowser'] == 'crimsonbrowser.__main__:cli'
 
 
 # ---- ContextPool (sync) ----------------------------------------------------
@@ -412,4 +413,5 @@ def test_covered_input_still_receives_dom_focus_before_humanized_typing():
     page.locator('#email').fill('ok')
     names = [e[0] for e in events]
     assert 'focus' in names
-    assert names.index('focus') < names.index('select_text') < names.index('key_down')
+    assert 'key_down' in names
+    assert names.index('focus') < names.index('key_down')

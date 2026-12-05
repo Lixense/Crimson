@@ -240,3 +240,68 @@ def test_trajectory_viewport_clamping_and_os_notch_scroll():
             assert tick.dy > 0 and tick.dy % notch == 0
         assert sum(t.dy for t in ticks) == 600.0
 
+
+def test_tall_element_vertical_target_spread_scales_with_height():
+    # On a tall 200x160 button/card, sigma_y = min(160 * 0.18, 14) = 14px;
+    # clicks must spread well beyond +/-4px of vertical center while respecting 15% safe padding.
+    tall_box = {'x': 50.0, 'y': 100.0, 'width': 200.0, 'height': 160.0}
+    center_y = 180.0
+    rng = random.Random(2026)
+    pts = [sample_target_point(tall_box, rng=rng) for _ in range(120)]
+    dys = [y - center_y for _, y in pts]
+    for x, y in pts:
+        assert 50.0 + 30.0 <= x <= 250.0 - 30.0
+        assert 100.0 + 24.0 <= y <= 260.0 - 24.0
+    outside_4px = sum(1 for dy in dys if abs(dy) > 4.0)
+    assert outside_4px > 75
+    assert max(abs(dy) for dy in dys) > 15.0
+
+
+def test_polling_jitter_is_non_constant_and_not_robotic_16_7ms():
+    steps = generate_trajectory((20.0, 40.0), (680.0, 390.0), rng=random.Random(77))
+    dts = [s.dt_ms for s in steps[:-1]]
+    assert len(dts) >= 15
+    assert len(set(dts)) > len(dts) * 0.6
+    # Must not cluster robotically at constant 16.7ms
+    mean_dt = sum(dts) / len(dts)
+    var_dt = sum((d - mean_dt) ** 2 for d in dts) / len(dts)
+    assert math.sqrt(var_dt) > 0.75
+    assert not all(abs(d - 16.7) < 0.25 for d in dts)
+
+
+def test_micro_drift_fires_during_long_settle_when_tremor_positive():
+    from crimson.humanize import _ACTIVE_HUMAN_CONFIG
+    from myuri.actions import validate_steps
+
+    class DummyPage:
+        viewport_size = {'width': 1280, 'height': 720}
+
+    eng = neuromotor(tremor_amp=0.8)
+    page = DummyPage()
+    eng['options']['move'](page, 400.0, 300.0, default=None, rng=random.Random(1).random, play=lambda _: None)
+
+    # Long settle (>120ms) with tremor_amp > 0 emits idle micro-drift moves before mousedown.
+    token = _ACTIVE_HUMAN_CONFIG.set({'settle_ms': 280.0})
+    try:
+        steps_long = []
+        eng['options']['press'](page, 'left', 1, default=None, rng=random.Random(42).random, play=steps_long.extend)
+    finally:
+        _ACTIVE_HUMAN_CONFIG.reset(token)
+    validate_steps(steps_long)
+    down_idx = next(i for i, s in enumerate(steps_long) if s[0] == 'down')
+    pre_down_moves = [s for s in steps_long[:down_idx] if s[0] == 'move']
+    assert len(pre_down_moves) >= 1
+    assert steps_long[down_idx][2] == 280.0
+
+    # Disabled via micro_drift=False or tremor_amp=0 emits zero pre-down moves.
+    for cfg in ({'settle_ms': 280.0, 'micro_drift': False}, {'settle_ms': 280.0, 'tremor_amp': 0.0}):
+        token = _ACTIVE_HUMAN_CONFIG.set(cfg)
+        try:
+            steps_off = []
+            eng['options']['press'](page, 'left', 1, default=None, rng=random.Random(42).random, play=steps_off.extend)
+        finally:
+            _ACTIVE_HUMAN_CONFIG.reset(token)
+        down_i = next(i for i, s in enumerate(steps_off) if s[0] == 'down')
+        assert [s for s in steps_off[:down_i] if s[0] == 'move'] == []
+
+

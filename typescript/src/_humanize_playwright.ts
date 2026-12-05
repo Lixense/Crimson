@@ -19,17 +19,18 @@
  * What is wrapped, per page, and the channel that drives it:
  *
  *     mouse     Mouse.move / click / dblclick; Page/Frame/Locator click,
- *               dblclick, hover, check and uncheck, and the click that focuses
- *               a field before fill
+ *               dblclick, hover, check, uncheck, setChecked, dragAndDrop /
+ *               dragTo, and the click that focuses a field before fill / type /
+ *               clear
  *     keyboard  Keyboard.type / press; Page/Frame/Locator fill, type, press,
- *               and Locator.pressSequentially
- *     scroll    Mouse.wheel; Locator.scrollIntoViewIfNeeded, and the scroll
- *               into view before a pointer action, fill, type or
+ *               Locator.clear, and Locator.pressSequentially
+ *     scroll    Mouse.wheel; Locator.scrollIntoViewIfNeeded, top-page scroll
+ *               for below-the-fold cross-origin iframes, and the scroll into
+ *               view before pointer, drag, clear, fill, type or
  *               pressSequentially
  *
- * ElementHandle methods, tap, dragAndDrop and dragTo are Playwright's own. An
- * ElementHandle cannot be measured and moved to as a Locator can, and a drag's
- * moves happen inside Playwright's server.
+ * ElementHandle methods and tap are Playwright's own. An ElementHandle cannot
+ * be measured and moved to as a Locator can.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -53,6 +54,7 @@ import {
 	asEngine,
 	CHANNELS,
 	type Channel,
+	clearPendingClickCounts,
 	consumePendingClickCount,
 	type Engine,
 	type HumanConfig,
@@ -433,15 +435,188 @@ function timeoutOf(locator: any, options: Options): number {
 	return options.timeout ?? locator.page()._timeoutSettings.timeout({}).timeout;
 }
 
+function locatorFrame(locator: any): any {
+	if (!locator || typeof locator !== "object") return null;
+	if (typeof locator.frame === "function") {
+		try {
+			return locator.frame();
+		} catch {
+			return null;
+		}
+	}
+	if (locator.frame && typeof locator.frame === "object") return locator.frame;
+	return locator._frame ?? null;
+}
+
+function topChildFrame(frame: any, mainFrame: any): any {
+	let cur = frame;
+	const seen = new Set<any>();
+	while (cur && !seen.has(cur)) {
+		seen.add(cur);
+		let parent: any = null;
+		if (typeof cur.parentFrame === "function") {
+			try {
+				parent = cur.parentFrame();
+			} catch {
+				parent = null;
+			}
+		} else if (cur.parentFrame && typeof cur.parentFrame === "object") {
+			parent = cur.parentFrame;
+		}
+		if (!parent || parent === mainFrame) return cur;
+		cur = parent;
+	}
+	return frame;
+}
+
+function hasEnterFrameSelector(locator: any): boolean {
+	const sel = locator?._selector;
+	return (
+		typeof sel === "string" && sel.includes("internal:control=enter-frame")
+	);
+}
+
+function boxOutsideViewport(
+	box:
+		| { x: number; y: number; width: number; height: number }
+		| null
+		| undefined,
+	vw: number,
+	vh: number,
+): boolean {
+	if (!box) return false;
+	return (
+		box.y < 0 || box.y + box.height > vh || box.x < 0 || box.x + box.width > vw
+	);
+}
+
+function safeTopPagePoint(
+	vw: number,
+	vh: number,
+	frameBox:
+		| { x: number; y: number; width: number; height: number }
+		| null
+		| undefined,
+): [number, number] {
+	const hx = vw * 0.5;
+	const hy = vh * 0.5;
+	if (!frameBox) return [hx, hy];
+	const { x: fx, y: fy, width: fw, height: fh } = frameBox;
+	if (!(fx <= hx && hx <= fx + fw && fy <= hy && hy <= fy + fh)) {
+		return [hx, hy];
+	}
+	if (fx > 16) return [Math.max(8, Math.min(vw - 8, fx * 0.5)), hy];
+	if (fy > 16) return [hx, Math.max(8, Math.min(vh - 8, fy * 0.5))];
+	if (fx + fw < vw - 16)
+		return [Math.min(vw - 8, fx + fw + (vw - (fx + fw)) * 0.5), hy];
+	if (fy + fh < vh - 16)
+		return [hx, Math.min(vh - 8, fy + fh + (vh - (fy + fh)) * 0.5)];
+	return [Math.max(8, vw * 0.04), Math.max(8, vh * 0.04)];
+}
+
+/**
+ * When `locator` lives inside a child iframe (including cross-origin iframes
+ * below the fold), scroll the top page with humanized wheel steps first so
+ * `myuri` / `neuromotor` never clamps to the top viewport edge.
+ */
+async function ensureIframeInView(
+	setup: Setup,
+	actions: Actions<any>,
+	locator: any,
+	timeout: number | undefined,
+): Promise<void> {
+	const page = typeof locator.page === "function" ? locator.page() : null;
+	if (!page) return;
+	const frame = locatorFrame(locator);
+	const mainFrame =
+		typeof page.mainFrame === "function" ? page.mainFrame() : null;
+	const isChildFrame = Boolean(frame && mainFrame && frame !== mainFrame);
+	const hasEnterFrame = hasEnterFrameSelector(locator);
+	if (!isChildFrame && !hasEnterFrame) return;
+
+	const vp = await actions.host.viewport();
+	if (!vp || vp.length < 2 || vp[0] <= 0 || vp[1] <= 0) return;
+	const [vw, vh] = vp;
+
+	let frameEl: any = null;
+	if (isChildFrame) {
+		const topChild = topChildFrame(frame, mainFrame);
+		if (typeof topChild?.frameElement === "function") {
+			frameEl = await topChild.frameElement();
+		}
+	}
+
+	const effTimeout = timeout ?? timeoutOf(locator, {});
+	const finishPos = Number((actions as any).finishPosition ?? 0.5) || 0.5;
+
+	for (let pass = 0; pass < 3; pass++) {
+		const frameBox =
+			frameEl && typeof frameEl.boundingBox === "function"
+				? await frameEl.boundingBox()
+				: null;
+		const targetBox =
+			typeof locator.boundingBox === "function"
+				? await locator.boundingBox({ timeout: effTimeout })
+				: null;
+
+		const activeBox = boxOutsideViewport(targetBox, vw, vh)
+			? targetBox
+			: boxOutsideViewport(frameBox, vw, vh)
+				? frameBox
+				: null;
+		if (!activeBox) return;
+
+		const deltaY =
+			activeBox.y < 0 || activeBox.y + activeBox.height > vh
+				? activeBox.y + activeBox.height / 2 - vh * finishPos
+				: 0;
+		const deltaX =
+			activeBox.x < 0 || activeBox.x + activeBox.width > vw
+				? activeBox.x + activeBox.width / 2 - vw * 0.5
+				: 0;
+		if (Math.abs(deltaY) < 1 && Math.abs(deltaX) < 1) return;
+
+		if (setup.drives("scroll")) {
+			const [hx, hy] = safeTopPagePoint(vw, vh, frameBox);
+			await actions.move(hx, hy);
+			await actions.wheel(deltaX, deltaY);
+			await actions.host.sleep(50);
+		} else {
+			if (frameEl && typeof frameEl.scrollIntoViewIfNeeded === "function") {
+				await frameEl.scrollIntoViewIfNeeded({ timeout: effTimeout });
+			} else {
+				await actions.host.wheel(deltaX, deltaY);
+			}
+			return;
+		}
+	}
+}
+
+async function scrollIntoView(
+	setup: Setup,
+	actions: Actions<any>,
+	locator: any,
+	timeout?: number,
+): Promise<void> {
+	await ensureIframeInView(setup, actions, locator, timeout);
+	await actions.intoView(locator);
+}
+
+function selectAllChord(setup: Setup): string {
+	return setup.os === "macos" ? "Meta+a" : "Control+a";
+}
+
 /** myuri's click (or, for hover, its move) onto the locator, failing as
  * Playwright's action does: a timeout naming why the point was never reached. */
 async function reach(
+	setup: Setup,
 	actions: Actions<any>,
 	locator: any,
 	name: string,
 	options: Options,
 	timeout: number,
 ): Promise<void> {
+	await ensureIframeInView(setup, actions, locator, timeout);
 	try {
 		await actions.click(locator, {
 			button: options.button ?? "left",
@@ -481,7 +656,7 @@ function pointer(name: string): Flow {
 					humanCfg,
 				);
 				if (!mouse) {
-					await actions.intoView(locator);
+					await scrollIntoView(setup, actions, locator, timeout);
 					return original(locator, options);
 				}
 				const checkbox = name === "check" || name === "uncheck";
@@ -490,7 +665,7 @@ function pointer(name: string): Flow {
 					(await locator.isChecked({ timeout })) === (name === "check")
 				)
 					return;
-				await reach(actions, locator, name, options, timeout);
+				await reach(setup, actions, locator, name, options, timeout);
 				if (
 					checkbox &&
 					(await locator.isChecked({ timeout })) !== (name === "check")
@@ -504,9 +679,51 @@ function pointer(name: string): Flow {
 	};
 }
 
-/** The click before a fill (driver_defaults), with myuri's move when it drives
- * the mouse. Returns `false` when an overlay prevented clicking so the caller
- * can still DOM-focus before typing. */
+/** setChecked(checked, options): inspect isChecked() and humanized-click only when toggling. */
+const setCheckedFlow: Flow = (
+	setup,
+	actions,
+	locator,
+	original,
+	[checkedArg, options = {}],
+	humanCfg,
+) => {
+	if (options.trial || !(setup.drives("mouse") || setup.drives("scroll")))
+		return null;
+	const checked = Boolean(checkedArg);
+	const actionName = checked ? "check" : "uncheck";
+	const timeout = timeoutOf(locator, options);
+	const mouse = setup.drives("mouse");
+	return timed(
+		timeout,
+		async () => {
+			await waitForActionable(
+				locator,
+				"setChecked",
+				options,
+				timeout,
+				true,
+				humanCfg,
+			);
+			if (!mouse) {
+				await scrollIntoView(setup, actions, locator, timeout);
+				return original(locator, checked, options);
+			}
+			if (Boolean(await locator.isChecked({ timeout })) === checked) return;
+			await reach(setup, actions, locator, actionName, options, timeout);
+			if (Boolean(await locator.isChecked({ timeout })) !== checked) {
+				throw new Error(
+					`Clicking the checkbox did not change its state (setChecked(${checked}))`,
+				);
+			}
+		},
+		humanCfg,
+	);
+};
+
+/** The click before a fill/type/clear (driver_defaults), with myuri's move
+ * when it drives the mouse. Returns `false` when an overlay prevented clicking
+ * so the caller can still DOM-focus before typing. */
 async function clickToFocus(
 	setup: Setup,
 	actions: Actions<any>,
@@ -520,11 +737,18 @@ async function clickToFocus(
 		}))
 	)
 		return true;
-	await actions.intoView(locator);
+	await scrollIntoView(setup, actions, locator, timeout);
 	if ((await locator.evaluate(HIT_TEST_JS, null, { timeout })) !== null)
 		return false;
 	if (setup.drives("mouse"))
-		await reach(actions, locator, "click", { force: options.force }, timeout);
+		await reach(
+			setup,
+			actions,
+			locator,
+			"click",
+			{ force: options.force },
+			timeout,
+		);
 	else
 		await locatorOriginal(locator, "click")(locator, {
 			timeout,
@@ -532,6 +756,48 @@ async function clickToFocus(
 		});
 	return true;
 }
+
+/** clear(): clickToFocus -> humanized Control+a / Meta+a -> Backspace. */
+const clearFlow: Flow = (
+	setup,
+	actions,
+	locator,
+	original,
+	[options = {}],
+	humanCfg,
+) => {
+	const keyboard = setup.drives("keyboard");
+	const mouse = setup.drives("mouse");
+	const scroll = setup.drives("scroll");
+	if (!(keyboard || mouse || scroll)) return null;
+	return timed(
+		options.timeout,
+		async () => {
+			const timeout = timeoutOf(locator, options);
+			await waitForActionable(
+				locator,
+				"clear",
+				options,
+				options.timeout,
+				true,
+				humanCfg,
+			);
+			if (scroll) await scrollIntoView(setup, actions, locator, timeout);
+			const focusedByClick = await clickToFocus(
+				setup,
+				actions,
+				locator,
+				options,
+			);
+			if (!keyboard) return original(locator, options);
+			if (!focusedByClick && typeof locator.focus === "function")
+				await locator.focus({ timeout });
+			await actions.key(selectAllChord(setup));
+			await actions.key("Backspace");
+		},
+		humanCfg,
+	);
+};
 
 /** fill / type / pressSequentially / press on a locator. */
 function keys(kind: "fill" | "type" | "press"): Flow {
@@ -550,6 +816,7 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 		return timed(
 			options.timeout,
 			async () => {
+				const timeout = timeoutOf(locator, options);
 				await waitForActionable(
 					locator,
 					kind,
@@ -558,30 +825,128 @@ function keys(kind: "fill" | "type" | "press"): Flow {
 					kind !== "press",
 					humanCfg,
 				);
-				if (scroll) await actions.intoView(locator);
+				if (scroll) await scrollIntoView(setup, actions, locator, timeout);
 				let focusedByClick = true;
 				if (kind === "fill" || kind === "type")
 					focusedByClick = await clickToFocus(setup, actions, locator, options);
-				if (!keyboard || text === "") return original(locator, text, options);
-				const timeout = timeoutOf(locator, options);
-				const { force } = options;
-				// Typing then replaces what the field held, as fill() does.
+				if (!keyboard || (kind !== "fill" && text === ""))
+					return original(locator, text, options);
 				if (kind === "fill") {
 					if (!focusedByClick && typeof locator.focus === "function")
 						await locator.focus({ timeout });
-					await locator.selectText({ force, timeout });
-				} else if (kind === "type") {
+					// Select-all + Backspace replaces the field via real trusted key events.
+					await actions.key(selectAllChord(setup));
+					await actions.key("Backspace");
+					if (text === "") return;
+					return actions.type(text);
+				}
+				if (kind === "type") {
 					if (!focusedByClick && typeof locator.focus === "function")
 						await locator.focus({ timeout });
-				} else {
-					await locator.focus({ timeout });
+					return actions.type(text);
 				}
-				return kind === "press" ? actions.key(text) : actions.type(text);
+				await locator.focus({ timeout });
+				return actions.key(text);
 			},
 			humanCfg,
 		);
 	};
 }
+
+async function dragPoint(
+	actions: Actions<any>,
+	plan: any,
+	position?: { x: number; y: number },
+): Promise<[number, number]> {
+	if (position) {
+		const [left, top] = plan.borders;
+		return [plan.box.x + left + position.x, plan.box.y + top + position.y];
+	}
+	const region = plan.region ?? plan.box;
+	const pt = (await (actions as any).part("point", [region, 0])) as {
+		x: number;
+		y: number;
+	};
+	return [pt.x, pt.y];
+}
+
+/** dragTo(target, options): humanized move to source -> pause -> down -> curved move to target -> settle -> up. */
+const dragToFlow: Flow = (
+	setup,
+	actions,
+	locator,
+	original,
+	[target, options = {}],
+	humanCfg,
+) => {
+	if (options.trial || !(setup.drives("mouse") || setup.drives("scroll")))
+		return null;
+	const timeout = timeoutOf(locator, options);
+	const mouse = setup.drives("mouse");
+	return timed(
+		timeout,
+		async () => {
+			await waitForActionable(
+				locator,
+				"dragTo",
+				options,
+				timeout,
+				false,
+				humanCfg,
+			);
+			await waitForActionable(
+				target,
+				"dragTo",
+				options,
+				timeout,
+				false,
+				humanCfg,
+			);
+			if (!mouse) {
+				await scrollIntoView(setup, actions, locator, timeout);
+				return original(locator, target, options);
+			}
+
+			await scrollIntoView(setup, actions, locator, timeout);
+			const srcPlan = await actions.measure(locator);
+			if (!srcPlan) {
+				throw new errors.TimeoutError(
+					`Timeout ${timeout}ms exceeded: dragTo source element is not visible`,
+				);
+			}
+			const [sx, sy] = await dragPoint(
+				actions,
+				srcPlan,
+				options.sourcePosition,
+			);
+			await actions.move(sx, sy);
+			await actions.host.sleep(35 + 60 * actions.rng());
+
+			clearPendingClickCounts(locator.page());
+			await actions.host.down("left");
+			try {
+				await scrollIntoView(setup, actions, target, timeout);
+				const dstPlan = await actions.measure(target);
+				if (!dstPlan) {
+					throw new errors.TimeoutError(
+						`Timeout ${timeout}ms exceeded: dragTo target element is not visible`,
+					);
+				}
+				const [tx, ty] = await dragPoint(
+					actions,
+					dstPlan,
+					options.targetPosition,
+				);
+				await actions.move(tx, ty);
+				await actions.host.sleep(45 + 70 * actions.rng());
+			} finally {
+				await actions.host.up("left");
+				(actions as any).releasedAt = actions.host.now();
+			}
+		},
+		humanCfg,
+	);
+};
 
 const scrollLocator: Flow = (
 	setup,
@@ -603,7 +968,7 @@ const scrollLocator: Flow = (
 						false,
 						humanCfg,
 					);
-					return actions.intoView(locator);
+					return scrollIntoView(setup, actions, locator, options.timeout);
 				},
 				humanCfg,
 			)
@@ -615,10 +980,13 @@ const LOCATOR_FLOWS: Record<string, Flow> = {
 	hover: pointer("hover"),
 	check: pointer("check"),
 	uncheck: pointer("uncheck"),
+	setChecked: setCheckedFlow,
+	clear: clearFlow,
 	fill: keys("fill"),
 	type: keys("type"),
 	pressSequentially: keys("type"),
 	press: keys("press"),
+	dragTo: dragToFlow,
 	scrollIntoViewIfNeeded: scrollLocator,
 };
 
@@ -628,10 +996,13 @@ const LOCATOR_OPTION_INDEX: Record<string, number> = {
 	hover: 0,
 	check: 0,
 	uncheck: 0,
+	setChecked: 1,
+	clear: 0,
 	fill: 1,
 	type: 1,
 	pressSequentially: 1,
 	press: 1,
+	dragTo: 1,
 	scrollIntoViewIfNeeded: 0,
 };
 
@@ -643,6 +1014,7 @@ function patchLocatorClass(cls: any): void {
 	LOCATOR_ORIGINALS.set(cls, originals);
 	for (const [name, flow] of Object.entries(LOCATOR_FLOWS)) {
 		const original = cls.prototype[name];
+		if (typeof original !== "function") continue;
 		originals[name] = direct((locator: any, ...args: any[]) =>
 			original.apply(locator, args),
 		);
@@ -679,31 +1051,42 @@ function patchLocatorClass(cls: any): void {
 	}
 }
 
-// Page and Frame methods that take a selector, routed to the Locator method of
-// the same name when myuri drives one of these channels.
+// Page and Frame methods that take a selector, always routed to Locator when
+// setup is attached so per-call humanConfig overrides work even when base
+// channels are raw().
 const PAGE_ROUTES: Record<string, Channel[]> = {
 	click: ["mouse", "scroll"],
 	dblclick: ["mouse", "scroll"],
 	hover: ["mouse", "scroll"],
 	check: ["mouse", "scroll"],
 	uncheck: ["mouse", "scroll"],
+	setChecked: ["mouse", "scroll"],
 	fill: ["mouse", "keyboard", "scroll"],
 	type: ["mouse", "keyboard", "scroll"],
 	press: ["keyboard"],
+	dragAndDrop: ["mouse", "scroll"],
 };
-const ROUTES_WITH_TEXT = ["fill", "type", "press"];
-
-const myuriOn = (setup: Setup | undefined, channels: Channel[]) =>
-	channels.some((channel) => setup?.engines[channel].engine === "myuri");
+const ROUTES_WITH_ARG = ["fill", "type", "press", "setChecked"];
 
 function routed(owner: any, name: string): Original {
-	const texts = ROUTES_WITH_TEXT.includes(name) ? 1 : 0;
+	if (name === "dragAndDrop") {
+		return (source: string, target: string, rawOptions?: Options) => {
+			const { strict, ...options } = rawOptions ?? {};
+			const src = owner.locator(source);
+			const dst = owner.locator(target);
+			return (strict ? src : src.first()).dragTo(
+				strict ? dst : dst.first(),
+				options,
+			);
+		};
+	}
+	const argCount = ROUTES_WITH_ARG.includes(name) ? 1 : 0;
 	return (selector: string, ...rest: any[]) => {
-		const { strict, ...options } = rest[texts] ?? {};
+		const { strict, ...options } = rest[argCount] ?? {};
 		const locator = owner.locator(selector);
 		// Without strict, Page and Frame methods act on the first match.
 		return (strict ? locator : locator.first())[name](
-			...rest.slice(0, texts),
+			...rest.slice(0, argCount),
 			options,
 		);
 	};
@@ -828,27 +1211,25 @@ function attachPage(page: any, setup: Setup): void {
 			: o.press(key, options ? cleanOptions : undefined);
 	};
 
-	// page.click(selector) and friends: the same flow as the locator's.
-	for (const [name, channels] of Object.entries(PAGE_ROUTES))
-		if (myuriOn(setup, channels)) page[name] = routed(page, name);
+	// page.click(selector) and friends: always route through Locator when setup
+	// is attached so per-call humanConfig overrides work even on raw() channels.
+	for (const name of Object.keys(PAGE_ROUTES)) page[name] = routed(page, name);
 	patchFrameClass(Object.getPrototypeOf(page.mainFrame()));
 }
 
-/** Route a Frame class's input methods as a page's are, for frames of a page
- * where myuri drives one of the channels. */
+/** Route a Frame class's input methods as a page's are, for frames of any page
+ * where humanize setup is attached. */
 function patchFrameClass(prototype: any): void {
 	if (Object.hasOwn(prototype, ROUTED_FRAMES)) return;
 	prototype[ROUTED_FRAMES] = true;
 	// Fill's click-first hook stays inside this routing, whichever came first,
 	// so myuri plans a fill's click once.
 	patchFrameFill(prototype);
-	for (const [name, channels] of Object.entries(PAGE_ROUTES)) {
+	for (const name of Object.keys(PAGE_ROUTES)) {
 		const original = prototype[name];
+		if (typeof original !== "function") continue;
 		prototype[name] = function (...args: any[]) {
-			if (
-				scope.getStore()?.inPlaywright ||
-				!myuriOn(this.page()?.[SETUP], channels)
-			)
+			if (scope.getStore()?.inPlaywright || !this.page()?.[SETUP])
 				return original.apply(this, args);
 			return routed(this, name)(...args);
 		};
@@ -893,7 +1274,7 @@ export function attach<T>(
 	iKnowWhatImDoing?: boolean,
 ): T {
 	const { engines, seed } = normalize(humanize);
-	if (CHANNELS.every((channel) => engines[channel].engine === "raw"))
+	if (humanize === null || humanize === undefined || humanize === false)
 		return target;
 	const owner = target as any;
 	if (owner[SETUP])

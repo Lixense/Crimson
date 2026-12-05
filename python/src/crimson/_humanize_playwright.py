@@ -17,17 +17,16 @@ page.mouse.move in a move part moves the mouse once.
 What is wrapped, per page, and the channel that drives it:
 
     mouse     Mouse.move / click / dblclick; Page/Frame/Locator click, dblclick,
-              hover, check and uncheck, and the click that focuses a field
-              before fill
-    keyboard  Keyboard.type / press; Page/Frame/Locator fill, type, press, and
-              Locator.press_sequentially
-    scroll    Mouse.wheel; Locator.scroll_into_view_if_needed, and the scroll
-              into view before a pointer action, fill, type or
-              press_sequentially
+              hover, check, uncheck, set_checked, drag_and_drop / drag_to, and
+              the click that focuses a field before fill / type / clear
+    keyboard  Keyboard.type / press; Page/Frame/Locator fill, type, press,
+              Locator.clear, and Locator.press_sequentially
+    scroll    Mouse.wheel; Locator.scroll_into_view_if_needed, top-page scroll
+              for below-the-fold cross-origin iframes, and the scroll into view
+              before pointer, drag, clear, fill, type or press_sequentially
 
-ElementHandle methods, tap, drag_and_drop and drag_to are Playwright's own. An
-ElementHandle cannot be measured and moved to as a Locator can, and a drag's
-moves happen inside Playwright's server.
+ElementHandle methods and tap are Playwright's own. An ElementHandle cannot be
+measured and moved to as a Locator can.
 
 Playwright runs an action inside its own server, so a client wrapper cannot
 reach into it. The wrappers act first: myuri scrolls the element into view,
@@ -45,7 +44,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Callable, Dict, Generator, Mapping, Optional, Tuple
 
-from myuri import Actions, Missed, make_rng, run_async, run_sync
+from myuri import Actions, BoundingBox, Missed, make_rng, run_async, run_sync
 from myuri.page_functions import HIT_TEST_JS
 from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 
@@ -56,6 +55,7 @@ from .humanize import (
     CHANNELS,
     HumanConfig,
     _as_engine,
+    _clear_pending_click_counts,
     _consume_pending_click_count,
     _set_page_cursor_reader,
     _set_page_os_reader,
@@ -415,9 +415,171 @@ def _timeout_of(locator: Any, params: Mapping[str, Any]) -> float:
     return locator.page._impl_obj._timeout_settings.timeout() if timeout is None else timeout
 
 
-def _reach(actions: Actions, locator: Any, name: str, params: Mapping[str, Any], timeout: float) -> Flow:
+def _locator_frame(locator: Any) -> Any:
+    """Return the Playwright Frame owning `locator`, or None when unknown."""
+    frame = getattr(locator, 'frame', None)
+    if callable(frame):
+        try:
+            frame = frame()
+        except Exception:
+            frame = None
+    if frame is None:
+        frame = getattr(locator, '_frame', None)
+    if frame is None:
+        impl = getattr(locator, '_impl_obj', None)
+        impl_frame = getattr(impl, '_frame', None) if impl is not None else None
+        if impl_frame is not None:
+            page = getattr(locator, 'page', None)
+            for cand in getattr(page, 'frames', ()) or ():
+                if getattr(cand, '_impl_obj', None) is impl_frame:
+                    frame = cand
+                    break
+    return frame
+
+
+def _top_child_frame(frame: Any, main_frame: Any) -> Any:
+    """Walk up nested child frames to the outermost iframe owned by `main_frame`."""
+    cur = frame
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        parent = getattr(cur, 'parent_frame', None)
+        if callable(parent):
+            try:
+                parent = parent()
+            except Exception:
+                parent = None
+        if parent is None or parent is main_frame:
+            return cur
+        cur = parent
+    return frame
+
+
+def _has_enter_frame_selector(locator: Any) -> bool:
+    impl = getattr(locator, '_impl_obj', None)
+    sel = getattr(impl, '_selector', None) if impl is not None else None
+    if sel is None:
+        sel = getattr(locator, '_selector', None)
+    return isinstance(sel, str) and 'internal:control=enter-frame' in sel
+
+
+def _box_outside_viewport(box: Optional[Mapping[str, float]], vw: float, vh: float) -> bool:
+    if box is None:
+        return False
+    return (
+        box['y'] < 0
+        or box['y'] + box['height'] > vh
+        or box['x'] < 0
+        or box['x'] + box['width'] > vw
+    )
+
+
+def _safe_top_page_point(
+    vw: float, vh: float, frame_box: Optional[Mapping[str, float]]
+) -> Tuple[float, float]:
+    """Pick a top-page hover coordinate outside `frame_box` when possible so
+    wheel events scroll the top document instead of being captured by an iframe."""
+    hx, hy = vw * 0.5, vh * 0.5
+    if frame_box is None:
+        return (hx, hy)
+    fx, fy, fw, fh = frame_box['x'], frame_box['y'], frame_box['width'], frame_box['height']
+    if not (fx <= hx <= fx + fw and fy <= hy <= fy + fh):
+        return (hx, hy)
+    if fx > 16.0:
+        return (max(8.0, min(vw - 8.0, fx * 0.5)), hy)
+    if fy > 16.0:
+        return (hx, max(8.0, min(vh - 8.0, fy * 0.5)))
+    if fx + fw < vw - 16.0:
+        return (min(vw - 8.0, fx + fw + (vw - (fx + fw)) * 0.5), hy)
+    if fy + fh < vh - 16.0:
+        return (hx, min(vh - 8.0, fy + fh + (vh - (fy + fh)) * 0.5))
+    return (max(8.0, vw * 0.04), max(8.0, vh * 0.04))
+
+
+def _ensure_iframe_in_view(setup: _Setup, actions: Actions, locator: Any, timeout: Optional[float]) -> Flow:
+    """When `locator` lives inside a child iframe (including cross-origin
+    iframes below the fold), scroll the top page with humanized wheel steps
+    first so `myuri` / `neuromotor` never clamps to the top viewport edge."""
+    page = getattr(locator, 'page', None)
+    if page is None:
+        return
+    frame = _locator_frame(locator)
+    main_frame = getattr(page, 'main_frame', None)
+    is_child_frame = frame is not None and main_frame is not None and frame is not main_frame
+    has_enter_frame = _has_enter_frame_selector(locator)
+    if not is_child_frame and not has_enter_frame:
+        return
+
+    vp = yield actions.host.viewport()
+    if not vp or len(vp) < 2 or vp[0] <= 0 or vp[1] <= 0:
+        return
+    vw, vh = float(vp[0]), float(vp[1])
+
+    frame_el: Any = None
+    if is_child_frame:
+        top_child = _top_child_frame(frame, main_frame)
+        get_frame_el = getattr(top_child, 'frame_element', None)
+        if callable(get_frame_el):
+            frame_el = yield get_frame_el()
+
+    eff_timeout = _timeout_of(locator, {'timeout': timeout}) if timeout is None else timeout
+    finish_pos = float(getattr(actions, 'finish_position', 0.5) or 0.5)
+
+    for _ in range(3):
+        frame_box = None
+        if frame_el is not None and callable(getattr(frame_el, 'bounding_box', None)):
+            frame_box = yield frame_el.bounding_box()
+        target_box = None
+        if callable(getattr(locator, 'bounding_box', None)):
+            target_box = yield locator.bounding_box(timeout=eff_timeout)
+
+        active_box = (
+            target_box
+            if _box_outside_viewport(target_box, vw, vh)
+            else (frame_box if _box_outside_viewport(frame_box, vw, vh) else None)
+        )
+        if active_box is None:
+            return
+
+        delta_y = (
+            (active_box['y'] + active_box['height'] / 2.0) - vh * finish_pos
+            if (active_box['y'] < 0 or active_box['y'] + active_box['height'] > vh)
+            else 0.0
+        )
+        delta_x = (
+            (active_box['x'] + active_box['width'] / 2.0) - vw * 0.5
+            if (active_box['x'] < 0 or active_box['x'] + active_box['width'] > vw)
+            else 0.0
+        )
+        if abs(delta_y) < 1.0 and abs(delta_x) < 1.0:
+            return
+
+        if setup.drives('scroll'):
+            hx, hy = _safe_top_page_point(vw, vh, frame_box)
+            yield from actions.move(hx, hy)
+            yield from actions.wheel(delta_x, delta_y)
+            yield actions.host.sleep(50.0)
+        else:
+            if frame_el is not None and callable(getattr(frame_el, 'scroll_into_view_if_needed', None)):
+                yield frame_el.scroll_into_view_if_needed(timeout=eff_timeout)
+            else:
+                yield actions.host.wheel(delta_x, delta_y)
+            return
+
+
+def _scroll_into_view(setup: _Setup, actions: Actions, locator: Any, timeout: Optional[float] = None) -> Flow:
+    yield from _ensure_iframe_in_view(setup, actions, locator, timeout)
+    yield from actions.into_view(locator)
+
+
+def _select_all_chord(setup: _Setup) -> str:
+    return 'Meta+a' if setup.os == 'macos' else 'Control+a'
+
+
+def _reach(setup: _Setup, actions: Actions, locator: Any, name: str, params: Mapping[str, Any], timeout: float) -> Flow:
     """myuri's click (or, for hover, its move) onto the locator, as Playwright's
     action fails: a timeout naming why the point was never reached."""
+    yield from _ensure_iframe_in_view(setup, actions, locator, timeout)
     try:
         yield from actions.click(
             locator,
@@ -449,12 +611,12 @@ def _pointer(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
             require_enabled=require_enabled, human_cfg=human_cfg,
         )
         if not setup.drives('mouse'):
-            yield from actions.into_view(locator)
+            yield from _scroll_into_view(setup, actions, locator, timeout)
             return (yield original(locator, **params))
         checkbox = name in ('check', 'uncheck')
         if checkbox and (yield locator.is_checked(timeout=timeout)) == (name == 'check'):
             return None
-        yield from _reach(actions, locator, name, params, timeout)
+        yield from _reach(setup, actions, locator, name, params, timeout)
         if checkbox and (yield locator.is_checked(timeout=timeout)) != (name == 'check'):
             raise RuntimeError(f'Clicking the checkbox did not change its state ({name})')
         return None
@@ -462,21 +624,79 @@ def _pointer(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
     return _timed(timeout, flow(), human_cfg)
 
 
+def _set_checked(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
+                 params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
+    """set_checked(checked, ...): inspect is_checked() and humanized-click only when toggling."""
+    if params.get('trial') or not (setup.drives('mouse') or setup.drives('scroll')):
+        return None
+    checked = bool(params['checked'])
+    action_name = 'check' if checked else 'uncheck'
+    timeout = _timeout_of(locator, params)
+
+    def flow() -> Flow:
+        yield from _wait_for_actionable(
+            actions.host, locator, 'set_checked', params, timeout,
+            require_enabled=True, human_cfg=human_cfg,
+        )
+        if not setup.drives('mouse'):
+            yield from _scroll_into_view(setup, actions, locator, timeout)
+            return (yield original(locator, **params))
+        current = yield locator.is_checked(timeout=timeout)
+        if bool(current) == checked:
+            return None
+        yield from _reach(setup, actions, locator, action_name, params, timeout)
+        after = yield locator.is_checked(timeout=timeout)
+        if bool(after) != checked:
+            raise RuntimeError(f'Clicking the checkbox did not change its state (set_checked({checked}))')
+        return None
+
+    return _timed(timeout, flow(), human_cfg)
+
+
 def _click_to_focus(setup: _Setup, actions: Actions, locator: Any, params: Mapping[str, Any]) -> Flow:
-    """The click before a fill (driver_defaults), with myuri's move when it
-    drives the mouse. Returns False when an overlay prevented clicking so the
-    caller can still DOM-focus before typing."""
+    """The click before a fill/type/clear (driver_defaults), with myuri's move
+    when it drives the mouse. Returns False when an overlay prevented clicking
+    so the caller can still DOM-focus before typing."""
     timeout = _timeout_of(locator, params)
     if not (yield locator.evaluate(FILL_NEEDS_CLICK, timeout=timeout)):
         return True
-    yield from actions.into_view(locator)
+    yield from _scroll_into_view(setup, actions, locator, timeout)
     if (yield locator.evaluate(HIT_TEST_JS, None, timeout=timeout)) is not None:
         return False
     if setup.drives('mouse'):
-        yield from _reach(actions, locator, 'click', {'force': params.get('force')}, timeout)
+        yield from _reach(setup, actions, locator, 'click', {'force': params.get('force')}, timeout)
     else:
         yield _locator_original(locator, 'click')(locator, timeout=timeout, force=params.get('force'))
     return True
+
+
+def _clear(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
+           params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
+    """clear(): clickToFocus -> humanized Control+a / Meta+a -> Backspace."""
+    keyboard = setup.drives('keyboard')
+    mouse = setup.drives('mouse')
+    scroll = setup.drives('scroll')
+    if not (keyboard or mouse or scroll):
+        return None
+
+    def flow() -> Flow:
+        timeout = _timeout_of(locator, params)
+        yield from _wait_for_actionable(
+            actions.host, locator, 'clear', params, params.get('timeout'),
+            require_enabled=True, human_cfg=human_cfg,
+        )
+        if scroll:
+            yield from _scroll_into_view(setup, actions, locator, timeout)
+        focused_by_click = yield from _click_to_focus(setup, actions, locator, params)
+        if not keyboard:
+            return (yield original(locator, **params))
+        if not focused_by_click and callable(getattr(locator, 'focus', None)):
+            yield locator.focus(timeout=timeout)
+        yield from actions.key(_select_all_chord(setup))
+        yield from actions.key('Backspace')
+        return None
+
+    return _timed(params.get('timeout'), flow(), human_cfg)
 
 
 def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
@@ -491,33 +711,96 @@ def _keys(kind: str, text_param: str) -> Callable[..., Optional[Flow]]:
         text = params[text_param]
 
         def flow() -> Flow:
+            timeout = _timeout_of(locator, params)
             yield from _wait_for_actionable(
                 actions.host, locator, kind, params, params.get('timeout'),
                 require_enabled=kind != 'press', human_cfg=human_cfg,
             )
             if scroll:
-                yield from actions.into_view(locator)
+                yield from _scroll_into_view(setup, actions, locator, timeout)
             focused_by_click = True
             if kind in ('fill', 'type'):
                 focused_by_click = yield from _click_to_focus(setup, actions, locator, params)
-            if not keyboard or text == '':
+            if not keyboard or (kind != 'fill' and text == ''):
                 return (yield original(locator, **params))
-            timeout = _timeout_of(locator, params)
             if kind == 'fill':
                 if not focused_by_click and callable(getattr(locator, 'focus', None)):
                     yield locator.focus(timeout=timeout)
-                # Typing then replaces what the field held, as fill() does.
-                yield locator.select_text(force=params.get('force'), timeout=timeout)
-            elif kind == 'type':
+                # Select-all + Backspace replaces the field via real trusted key events.
+                yield from actions.key(_select_all_chord(setup))
+                yield from actions.key('Backspace')
+                if text == '':
+                    return None
+                return (yield from actions.type(text))
+            if kind == 'type':
                 if not focused_by_click and callable(getattr(locator, 'focus', None)):
                     yield locator.focus(timeout=timeout)
-            else:
-                yield locator.focus(timeout=timeout)
-            return (yield from (actions.key(text) if kind == 'press' else actions.type(text)))
+                return (yield from actions.type(text))
+            yield locator.focus(timeout=timeout)
+            return (yield from actions.key(text))
 
         return _timed(params.get('timeout'), flow(), human_cfg)
 
     return make
+
+
+def _drag_point(actions: Actions, plan: Mapping[str, Any], position: Optional[Mapping[str, float]]) -> Flow:
+    if position is not None:
+        box, (left, top) = plan['box'], plan['borders']
+        return (float(box['x'] + left + position['x']), float(box['y'] + top + position['y']))
+    region = plan['region'] or plan['box']
+    x, y = yield from actions._part('point', BoundingBox(**region), 0)
+    return (float(x), float(y))
+
+
+def _drag_to(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
+             params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
+    """drag_to(target, ...): humanized move to source -> pause -> down -> curved move to target -> settle -> up."""
+    if params.get('trial') or not (setup.drives('mouse') or setup.drives('scroll')):
+        return None
+    target = params['target']
+    timeout = _timeout_of(locator, params)
+
+    def flow() -> Flow:
+        yield from _wait_for_actionable(
+            actions.host, locator, 'drag_to', params, timeout,
+            require_enabled=False, human_cfg=human_cfg,
+        )
+        yield from _wait_for_actionable(
+            actions.host, target, 'drag_to', params, timeout,
+            require_enabled=False, human_cfg=human_cfg,
+        )
+        if not setup.drives('mouse'):
+            yield from _scroll_into_view(setup, actions, locator, timeout)
+            return (yield original(locator, **params))
+
+        yield from _scroll_into_view(setup, actions, locator, timeout)
+        src_plan = yield from actions.measure(locator)
+        if src_plan is None:
+            raise PlaywrightTimeoutError(f'Timeout {timeout:g}ms exceeded: drag_to source element is not visible')
+        sx, sy = yield from _drag_point(actions, src_plan, params.get('source_position'))
+        yield from actions.move(sx, sy)
+        yield actions.host.sleep(35.0 + 60.0 * actions.rng())
+
+        _clear_pending_click_counts(actions.host.page)
+        yield actions.host.down('left')
+        try:
+            yield from _scroll_into_view(setup, actions, target, timeout)
+            dst_plan = yield from actions.measure(target)
+            if dst_plan is None:
+                raise PlaywrightTimeoutError(f'Timeout {timeout:g}ms exceeded: drag_to target element is not visible')
+            tx, ty = yield from _drag_point(actions, dst_plan, params.get('target_position'))
+            yield from actions.move(tx, ty)
+            yield actions.host.sleep(45.0 + 70.0 * actions.rng())
+        finally:
+            yield actions.host.up('left')
+            if hasattr(actions, '_released_at'):
+                actions._released_at = actions.host.now()
+            elif hasattr(actions, 'released_at'):
+                actions.released_at = actions.host.now()
+        return None
+
+    return _timed(timeout, flow(), human_cfg)
 
 
 def _scroll_locator(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
@@ -530,7 +813,7 @@ def _scroll_locator(setup: _Setup, actions: Actions, locator: Any, original: Cal
             actions.host, locator, 'scroll_into_view_if_needed', params, params.get('timeout'),
             require_enabled=False, human_cfg=human_cfg,
         )
-        return (yield from actions.into_view(locator))
+        return (yield from _scroll_into_view(setup, actions, locator, params.get('timeout')))
 
     return _timed(params.get('timeout'), flow(), human_cfg)
 
@@ -547,10 +830,13 @@ _LOCATOR_FLOWS: Dict[str, Callable[..., Optional[Flow]]] = {
     'hover': _pointing('hover'),
     'check': _pointing('check'),
     'uncheck': _pointing('uncheck'),
+    'set_checked': _set_checked,
+    'clear': _clear,
     'fill': _keys('fill', 'value'),
     'type': _keys('type', 'text'),
     'press_sequentially': _keys('type', 'text'),
     'press': _keys('press', 'key'),
+    'drag_to': _drag_to,
     'scroll_into_view_if_needed': _scroll_locator,
 }
 _LOCATOR_ORIGINALS: Dict[type, Dict[str, Callable[..., Any]]] = {}
@@ -561,7 +847,9 @@ def _patch_locator_class(cls: type) -> None:
     page. A page with no humanize setting (any other browser) gets the original."""
     if cls in _LOCATOR_ORIGINALS:
         return
-    originals = _LOCATOR_ORIGINALS[cls] = {name: getattr(cls, name) for name in _LOCATOR_FLOWS}
+    originals = _LOCATOR_ORIGINALS[cls] = {
+        name: getattr(cls, name) for name in _LOCATOR_FLOWS if hasattr(cls, name)
+    }
 
     for name, original in originals.items():
         def make(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
@@ -588,22 +876,21 @@ def _patch_locator_class(cls: type) -> None:
         setattr(cls, name, make(name, original))
 
 
-# Page and Frame methods that take a selector, routed to the Locator method of
-# the same name when myuri drives one of these channels.
+# Page and Frame methods that take a selector, always routed to Locator when
+# setup is attached so per-call human_config overrides work even when base
+# channels are raw().
 _PAGE_ROUTES = {
     'click': ('mouse', 'scroll'),
     'dblclick': ('mouse', 'scroll'),
     'hover': ('mouse', 'scroll'),
     'check': ('mouse', 'scroll'),
     'uncheck': ('mouse', 'scroll'),
+    'set_checked': ('mouse', 'scroll'),
     'fill': ('mouse', 'keyboard', 'scroll'),
     'type': ('mouse', 'keyboard', 'scroll'),
     'press': ('keyboard',),
+    'drag_and_drop': ('mouse', 'scroll'),
 }
-
-
-def _myuri_on(setup: _Setup, channels: Tuple[str, ...]) -> bool:
-    return any(setup.engines[channel]['engine'] == 'myuri' for channel in channels)
 
 
 def _attach_page(page: Any, setup: _Setup) -> None:
@@ -683,14 +970,31 @@ def _attach_page(page: Any, setup: _Setup) -> None:
     keyboard.type = driven('keyboard', raw_type, lambda act, text, delay=None: act.type(text))
     keyboard.press = driven('keyboard', raw_press, lambda act, key, delay=None: act.key(key))
 
-    # page.click(selector) and friends: the same flow as the locator's.
-    for name, channels in _PAGE_ROUTES.items():
-        if _myuri_on(setup, channels):
+    # page.click(selector) and friends: always route through Locator when setup
+    # is attached so per-call human_config overrides work even on raw() channels.
+    for name in _PAGE_ROUTES:
+        if hasattr(page, name):
             setattr(page, name, _routed(getattr(page, name), page, name))
     _patch_frame_class(type(page.main_frame))
 
 
 def _routed(original: Callable[..., Any], owner: Any, name: str) -> Callable[..., Any]:
+    if name == 'drag_and_drop':
+        @wraps(original)
+        def drag_method(source: str, target: str, *args: Any, **kwargs: Any) -> Any:
+            human_config: HumanConfig = kwargs.pop('human_config', None)
+            params = dict(inspect.signature(original).bind(source, target, *args, **kwargs).arguments)
+            params.pop('source')
+            params.pop('target')
+            strict = params.pop('strict', None)
+            if human_config is not None:
+                params['human_config'] = human_config
+            src_loc = owner.locator(source)
+            dst_loc = owner.locator(target)
+            return (src_loc if strict else src_loc.first).drag_to(dst_loc if strict else dst_loc.first, **params)
+
+        return drag_method
+
     @wraps(original)
     def method(selector: str, *args: Any, **kwargs: Any) -> Any:
         human_config: HumanConfig = kwargs.pop('human_config', None)
@@ -707,23 +1011,26 @@ def _routed(original: Callable[..., Any], owner: Any, name: str) -> Callable[...
 
 
 def _patch_frame_class(cls: type) -> None:
-    """Route a Frame class's input methods as a page's are, for frames of a
-    page where myuri drives one of the channels."""
+    """Route a Frame class's input methods as a page's are, for frames of any
+    page where humanize setup is attached."""
     if _ROUTED_FRAMES in cls.__dict__:
         return
     setattr(cls, _ROUTED_FRAMES, True)
-    for name, channels in _PAGE_ROUTES.items():
-        def make(original: Callable[..., Any], name: str, channels: Tuple[str, ...]) -> Callable[..., Any]:
+    for name in _PAGE_ROUTES:
+        if not hasattr(cls, name):
+            continue
+
+        def make(original: Callable[..., Any], name: str) -> Callable[..., Any]:
             @wraps(original)
             def method(self: Any, *args: Any, **kwargs: Any) -> Any:
                 setup: Optional[_Setup] = getattr(self.page, _SETUP, None)
-                if setup is None or not _myuri_on(setup, channels):
+                if setup is None:
                     return original(self, *args, **kwargs)
                 return _routed(original.__get__(self), self, name)(*args, **kwargs)
 
             return method
 
-        setattr(cls, name, make(getattr(cls, name), name, channels))
+        setattr(cls, name, make(getattr(cls, name), name))
 
 
 def _attach_context(context: Any, setup: _Setup) -> None:
@@ -773,7 +1080,7 @@ def attach(
     if is_async is None:
         is_async = _is_async(target)
     engines, seed = check(humanize, is_async)
-    if all(engine['engine'] == 'raw' for engine in engines.values()):
+    if humanize is None or humanize is False:
         return target
     if getattr(target, _SETUP, None) is not None:
         raise ValueError('humanize is already attached to this browser')

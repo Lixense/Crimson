@@ -9,6 +9,8 @@
 
 import type { ProxyConfig } from "camoucore/ip.js";
 import type { VirtualDisplay } from "camoucore/virtdisplay.js";
+import { drivenChannels } from "./humanize.js";
+import { ValueError } from "./pycompat.js";
 import {
 	attachVirtualDisplay,
 	type GpuDisplayOptions,
@@ -48,6 +50,25 @@ export interface PuppeteerOptions
 
 const HTTP_PROXY_AUTH = Symbol.for("crimson.puppeteerHttpProxyAuth");
 
+function rejectHumanize(humanize: unknown): void {
+	if (humanize === undefined || humanize === null || humanize === false) {
+		return;
+	}
+	if (typeof humanize === "object" && !Array.isArray(humanize)) {
+		try {
+			if (drivenChannels(humanize).length === 0) return;
+		} catch {
+			// Fall through and raise a clear Puppeteer humanization error.
+		}
+	}
+	throw new ValueError(
+		"Input humanization is not supported by the Puppeteer adapter " +
+			"(buildPuppeteerLaunchOptions / launchPuppeteer). Use the Playwright " +
+			"launcher (Crimson / NewBrowser) for humanized input instead of " +
+			"silently running raw unhumanized events.",
+	);
+}
+
 function extractHttpProxyAuth(
 	proxy: ProxyConfig | null,
 ): { username: string; password: string } | null {
@@ -72,6 +93,7 @@ export async function buildPuppeteerLaunchOptions(
 		headless?: boolean | null;
 	} = {},
 ): Promise<PuppeteerLaunchOptions> {
+	rejectHumanize(options.humanize);
 	const rawProxy = normalizeProxy(options.proxy);
 	const httpAuth = extractHttpProxyAuth(rawProxy);
 	const built = await launchOptions(options);
@@ -195,12 +217,13 @@ export async function launchPuppeteer<TBrowser = any>(
 	puppeteerOrOptions?: PuppeteerLike<TBrowser> | PuppeteerOptions,
 	maybeOptions?: PuppeteerOptions,
 ): Promise<TBrowser> {
-	const puppeteer = isPuppeteerInstance(puppeteerOrOptions)
-		? puppeteerOrOptions
-		: await resolveDefaultPuppeteer();
 	const options: PuppeteerOptions = isPuppeteerInstance(puppeteerOrOptions)
 		? { ...(maybeOptions ?? {}) }
 		: { ...(puppeteerOrOptions ?? {}) };
+	rejectHumanize(options.humanize);
+	const puppeteer = isPuppeteerInstance(puppeteerOrOptions)
+		? puppeteerOrOptions
+		: await resolveDefaultPuppeteer();
 
 	const { headless, debug, ...rest } = options;
 	const [virtualDisplay, headlessBool]: [

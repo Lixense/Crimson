@@ -379,6 +379,8 @@ def test_cache_chromium_source_workflow_security_and_permissions() -> None:
     assert "secrets." not in jobs_dump
     assert "CRIMSON_SKIP_WIN_TOOLCHAIN" in jobs_dump
     assert "DEPOT_TOOLS_WIN_TOOLCHAIN" in jobs_dump
+    # Chromium's build/mac_toolchain.py treats any non-empty FORCE_MAC_TOOLCHAIN (even "0") as truthy.
+    assert "FORCE_MAC_TOOLCHAIN" not in jobs_dump
 
 
 def test_download_asset_text_strips_authorization_on_cross_origin_redirect() -> None:

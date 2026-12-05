@@ -980,17 +980,21 @@ class VersionInfo:
         self.t.add_row(self.Text(title, style="bold"), self.Text(""))
 
     def _pkg(self, label, pkg_name):
-        try:
-            self._row(label, f"v{pkg_version(pkg_name)}")
-        except PackageNotFoundError:
-            self._row(label, "?", style="dim")
+        names = (pkg_name,) if isinstance(pkg_name, str) else pkg_name
+        for name in names:
+            try:
+                self._row(label, f"v{pkg_version(name)}")
+                return
+            except PackageNotFoundError:
+                continue
+        self._row(label, "?", style="dim")
 
     def packages(self):
         """
         Add installed package version rows to the table
         """
         self._header("Python Packages")
-        self._pkg("Crimson", "crimson")
+        self._pkg("Crimson", ("crimsonbrowser", "crimson"))
         self._pkg("fpgen", "fpgen")
         self._pkg("Playwright", "playwright")
 
@@ -1179,6 +1183,21 @@ def path_cmd():
     Print the install directory path
     """
     click.echo(INSTALL_DIR)
+
+
+@cli.command(name="doctor")
+@click.option("--json", "as_json", is_flag=True, help="Output diagnostics as JSON")
+@click.option("--executable-path", default=None, help="Inspect a specific Crimson executable")
+def doctor_cmd(as_json: bool, executable_path: Optional[str]) -> None:
+    """
+    Run environment, binary, font, display, commercial CDN, and fpgen diagnostics
+    """
+    from .doctor import print_doctor_report, run_doctor
+
+    report = run_doctor(executable_path=executable_path)
+    print_doctor_report(report, as_json=as_json)
+    if not report.ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

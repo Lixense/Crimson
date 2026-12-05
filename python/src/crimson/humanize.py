@@ -56,6 +56,7 @@ HUMAN_CONFIG_KEYS = frozenset({
     'target_width',
     'duration_scale',
     'settle_ms',
+    'micro_drift',
     'wpm',
     'typo_prob',
     'actionability',
@@ -177,6 +178,7 @@ def neuromotor(
     overshoot_prob: float = 0.24,
     tremor_amp: float = 0.65,
     target_width: float = 40.0,
+    micro_drift: bool = True,
 ) -> Engine:
     """ML-resistant neuromotor mouse engine (Sigma-Lognormal + Fitts's Law +
     8-12 Hz physiological tremor + Gaussian target landing + click settle/hold/drift).
@@ -184,6 +186,7 @@ def neuromotor(
     Use on the mouse channel: `Crimson(humanize={"mouse": neuromotor()})`.
     """
     from .neuromotor import (
+        generate_idle_drift,
         generate_trajectory,
         sample_click_drift,
         sample_click_timings,
@@ -270,8 +273,29 @@ def neuromotor(
         settle_ms, hold_ms = sample_click_timings(rng=rng)
         if 'settle_ms' in override and override['settle_ms'] is not None:
             settle_ms = max(0.0, float(override['settle_ms']))
-        t = float(settle_ms)
+        eff_tremor = float(override.get('tremor_amp', tremor_amp))
+        use_micro_drift = bool(override.get('micro_drift', micro_drift))
         steps: list[Any] = []
+        if use_micro_drift and settle_ms > 120.0 and eff_tremor > 0.0:
+            vp = _viewport_hint(page)
+            drift_steps = generate_idle_drift(
+                (cx, cy),
+                duration_ms=settle_ms - 25.0,
+                amplitude=min(2.0, max(0.8, eff_tremor * 1.5)),
+                rng=rng,
+            )
+            drift_t = 0.0
+            for ds in drift_steps:
+                if drift_t + ds.dt_ms >= settle_ms - 5.0:
+                    break
+                drift_t += ds.dt_ms
+                dx_pos, dy_pos = ds.x, ds.y
+                if vp is not None and vp[0] > 0 and vp[1] > 0:
+                    dx_pos = float(min(max(round(dx_pos), 0), max(0, int(vp[0]) - 1)))
+                    dy_pos = float(min(max(round(dy_pos), 0), max(0, int(vp[1]) - 1)))
+                steps.append(('move', dx_pos, dy_pos, round(drift_t, 3)))
+                cx, cy = dx_pos, dy_pos
+        t = float(settle_ms)
         total_clicks = max(1, int(click_count))
         for i in range(total_clicks):
             if i > 0:

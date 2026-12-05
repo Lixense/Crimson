@@ -49,6 +49,20 @@ checkout, which does.
 
 ```bash
 bash browser/scripts/fetch-sources.sh                  # mirror the pinned tag
+python3 browser/scripts/autopatch.py stage 0056-my-surface
+$EDITOR browser/.work/$version/<file>
+python3 browser/scripts/autopatch.py save 0056-my-surface <file> [<file>...] --clean
+python3 browser/scripts/autopatch.py check --no-fetch
+```
+
+`autopatch.py` wraps `mkpatch.py` and handles both standalone patches and
+stacked patches (staging `browser/.work/$version` with prior `series` patches
+applied, emitting pure-LF diffs, registering new entries in `series` and
+`patched-files.txt`, and reporting drift/rebase conflicts from
+`ci.run_patch_guards`). For unstacked patches you can also invoke `mkpatch.py`
+directly:
+
+```bash
 cp -r browser/.pristine/$version browser/.work         # work tree
 $EDITOR browser/.work/<file>
 python3 browser/scripts/mkpatch.py 0018-my-surface <file> [<file>...]
@@ -1220,3 +1234,30 @@ inspector path (`SetCaptureStackTraceForUncaughtExceptions(false, 0)`), keeping
 `new Error()` and caught throws $O(1)$ while preserving JS `Error.prototype.stack`,
 `Runtime.evaluate` error stacks, `pageerror` exception descriptions, and explicit
 `Runtime.setMaxCallStackSizeToCapture(n)` calls.
+
+### 0056 — CDP exception serialization stealth (`v8/src/inspector/`)
+
+`v8/src/inspector/value-mirror.cc` (stacked after `0049`).
+
+`0049` guards `V8ConsoleMessage::wrapArguments()` (`console.*`), leaving
+`V8ConsoleMessage::wrapException()` (`Runtime.exceptionThrown` on uncaught
+throws and unhandled promise rejections) on upstream `getErrorProperty()` and
+`ValueMirror::getProperties()`:
+
+1. **Prototype-chain getter & `Proxy` traps:** When `name`, `message`, or
+   `stack` is not an own property, upstream `getErrorProperty()` falls through
+   to `object->Get(context, name)`, invoking user-defined JS getters on the
+   prototype chain (e.g. `Object.create(proto)` thrown from a timer or rejected
+   promise) that never run when DevTools is closed. Walking the prototype chain
+   via `GetOwnPropertyDescriptor` (stopping at `Proxy` objects) reads data
+   properties directly and only allows builtin getters.
+2. **`Error.prepareStackTrace` side-channel on uncaught exceptions:** Even when
+   `stack` resolves to V8's builtin `Error.prototype.stack` getter, calling
+   `object->Get(context, "stack")` invokes a page-installed
+   `Error.prepareStackTrace` hook (or getter) that stock Chrome with DevTools
+   closed never triggers on uncaught throws. `hasCustomPrepareStackTrace()`
+   inspects `global.Error.prepareStackTrace` via `GetOwnPropertyDescriptor`
+   (zero side effects) and skips `stack` evaluation in both `getErrorProperty()`
+   and `ValueMirror::getProperties()` only when a custom callback or accessor is
+   present — preserving full native `page.on("pageerror")` stack traces on all
+   ordinary pages.

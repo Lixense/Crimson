@@ -216,6 +216,6 @@ runs:
       with:
         name: ${{ inputs.fast-link == 'true' && format('out-fast-{0}-{1}', inputs.target, inputs.arch) || format('out-{0}-{1}', inputs.target, inputs.arch) }}
         path: /mnt/crimson/out/out.tar.zst
-        retention-days: ${{ steps.build.outputs.finished == 'true' && 7 || 1 }}
+        retention-days: ${{ steps.build.outputs.finished == 'true' && 30 || 1 }}
         compression-level: 0
         overwrite: true

@@ -241,3 +241,10 @@
 # new Error() and caught throws stay O(Error.stackTraceLimit) instead of walking
 # 200 frames and leaking CDP attachment via stack-depth timing.
 0055-cdp-stack-capture-stealth.patch
+
+# --- CDP exception serialization stealth ---------------------------------------
+# Walks the prototype chain via GetOwnPropertyDescriptor in getErrorProperty()
+# and skips Error.prototype.stack evaluation when a custom Error.prepareStackTrace
+# is defined, closing Runtime.exceptionThrown prototype-getter and
+# Error.prepareStackTrace side-channels while keeping native pageerror stacks.
+0056-cdp-exception-stealth.patch

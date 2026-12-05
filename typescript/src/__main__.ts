@@ -62,6 +62,7 @@ import {
 	installedPackageVersion,
 	installedVerStr,
 	interfaceSupported,
+	LOCK_FILENAME,
 	listAvailableVersions,
 	RepoConfig,
 	resolvedPlaywrightVersionRaw,
@@ -616,14 +617,20 @@ program
 	.description("Install the active version, or a specific version")
 	.argument("[version]", "e.g. official/152.0.7977.42-alpha.1")
 	.action(async (version?: string) => {
-		// Clean up an incompatible old data directory
-		if (
-			fs.existsSync(INSTALL_DIR) &&
-			fs.readdirSync(INSTALL_DIR).length > 0 &&
-			!fs.existsSync(COMPAT_FLAG)
-		) {
-			rprint("Cleaning old data...", "yellow");
-			fs.rmSync(INSTALL_DIR, { recursive: true, force: true });
+		// Clean up an incompatible old data directory (ignoring active download lock)
+		if (fs.existsSync(INSTALL_DIR) && !fs.existsSync(COMPAT_FLAG)) {
+			const entries = fs
+				.readdirSync(INSTALL_DIR)
+				.filter((name) => name !== LOCK_FILENAME);
+			if (entries.length > 0) {
+				rprint("Cleaning old data...", "yellow");
+				for (const entry of entries) {
+					fs.rmSync(path.join(INSTALL_DIR, entry), {
+						recursive: true,
+						force: true,
+					});
+				}
+			}
 		}
 
 		const config = loadConfig();
@@ -1446,6 +1453,30 @@ program
 	.action(() => {
 		echo(INSTALL_DIR);
 	});
+
+program
+	.command("doctor")
+	.description(
+		"Run environment, binary, font, display, commercial CDN, and fpgen diagnostics",
+	)
+	.option("--json", "Output diagnostics as JSON")
+	.option("--executable-path <path>", "Inspect a specific Crimson executable")
+	.action(
+		async ({
+			json,
+			executablePath,
+		}: {
+			json?: boolean;
+			executablePath?: string;
+		}) => {
+			const { printDoctorReport, runDoctor } = await import("./doctor.js");
+			const report = await runDoctor({ executablePath });
+			printDoctorReport(report, Boolean(json));
+			if (!report.ok) {
+				process.exitCode = 1;
+			}
+		},
+	);
 
 program
 	.parseAsync(process.argv)

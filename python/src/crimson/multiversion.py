@@ -18,13 +18,17 @@ import rich_click as click
 
 from .pkgman import (
     INSTALL_DIR,
+    LOCK_FILENAME,
     OS_NAME,
     Version,
     clear_quarantine_and_motw,
+    download_lock,
+    fetch_sha256_sidecar,
     flatten_single_root,
     rprint,
     unzip,
     verify_sha256,
+    write_atomic,
 )
 
 BROWSERS_DIR: Path = INSTALL_DIR / "browsers"
@@ -35,9 +39,16 @@ COMPAT_FLAG: Path = INSTALL_DIR / ".0.5_FLAG"
 
 def remove_incompatible_data() -> None:
     """Delete a cache directory written before the versioned layout (no COMPAT_FLAG)."""
-    if INSTALL_DIR.exists() and any(INSTALL_DIR.iterdir()) and not COMPAT_FLAG.exists():
+    if not INSTALL_DIR.exists() or COMPAT_FLAG.exists():
+        return
+    entries = [p for p in INSTALL_DIR.iterdir() if p.name != LOCK_FILENAME]
+    if entries:
         rprint("Cleaning old data...", fg="yellow")
-        shutil.rmtree(INSTALL_DIR)
+        for entry in entries:
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink(missing_ok=True)
 
 
 def load_config() -> Dict:
@@ -63,10 +74,10 @@ def get_default_channel() -> str:
 
 def save_config(config: Dict) -> None:
     """
-    Save user config to disk
+    Save user config to disk atomically
     """
     INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_bytes(orjson.dumps(config, option=orjson.OPT_INDENT_2))
+    write_atomic(CONFIG_FILE, orjson.dumps(config, option=orjson.OPT_INDENT_2))
 
 
 def load_repo_cache() -> Dict:
@@ -83,10 +94,10 @@ def load_repo_cache() -> Dict:
 
 def save_repo_cache(cache: Dict) -> None:
     """
-    Save repo cache to disk
+    Save repo cache to disk atomically
     """
     INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-    REPO_CACHE_FILE.write_bytes(orjson.dumps(cache, option=orjson.OPT_INDENT_2))
+    write_atomic(REPO_CACHE_FILE, orjson.dumps(cache, option=orjson.OPT_INDENT_2))
 
 
 def latest_per_build(versions: List[Dict]) -> List[Dict]:
@@ -236,7 +247,7 @@ def list_installed() -> List[InstalledVersion]:
             continue
 
         for version_dir in repo_dir.iterdir():
-            if not version_dir.is_dir():
+            if not version_dir.is_dir() or version_dir.name.startswith('.'):
                 continue
 
             version_json = version_dir / 'version.json'
@@ -344,85 +355,122 @@ def find_installed_version(specifier: str) -> Optional[Path]:
 
 def install_versioned(fetcher, replace: bool = False) -> bool:
     """
-    Install to browsers/{repo_name}/{version}-{build}-{sha8}, suffix omitted when no sha
+    Install to browsers/{repo_name}/{version}-{build}-{sha8}, suffix omitted when no sha.
+
+    Uses a cross-process download lock, optional ``.sha256`` sidecar verification,
+    and an atomic same-filesystem staging directory swap so interrupted downloads
+    never leave a half-extracted installation behind.
     """
-    repo_name = get_repo_name(fetcher.github_repo)
-    if fetcher._selected_version and fetcher._selected_version.sha256:
-        sha8 = fetcher._selected_version.sha8
-    else:
-        sha8 = getattr(fetcher, "installed_sha8", "")
-    version_folder = version_folder_name(fetcher.version, fetcher.build, sha8)
-    install_path = BROWSERS_DIR / repo_name / version_folder
+    with download_lock(INSTALL_DIR):
+        repo_name = get_repo_name(fetcher.github_repo)
+        if fetcher._selected_version and fetcher._selected_version.sha256:
+            sha8 = fetcher._selected_version.sha8
+        else:
+            sha8 = getattr(fetcher, "installed_sha8", "")
+        version_folder = version_folder_name(fetcher.version, fetcher.build, sha8)
+        parent_dir = BROWSERS_DIR / repo_name
+        install_path = parent_dir / version_folder
 
-    if install_path.exists() and (install_path / 'version.json').exists():
-        if not replace:
-            installed_v = find_installed_by_build(fetcher.build, repo_name)
-            change_msg = ""
-            if installed_v and fetcher._selected_version:
-                changes = installed_v.get_changes(fetcher._selected_version)
-                if changes:
-                    change_msg = f" ({', '.join(changes)})"
+        if install_path.exists() and (install_path / 'version.json').exists():
+            if not replace:
+                installed_v = find_installed_by_build(fetcher.build, repo_name)
+                change_msg = ""
+                if installed_v and fetcher._selected_version:
+                    changes = installed_v.get_changes(fetcher._selected_version)
+                    if changes:
+                        change_msg = f" ({', '.join(changes)})"
 
-            rprint(f"Version v{fetcher.verstr} already installed{change_msg}.", fg="yellow")
-            if change_msg:
-                rprint("Use --replace to update with the new release.", fg="yellow")
-            else:
-                rprint("Use --replace to reinstall.", fg="yellow")
-            if not load_config().get('active_version'):
-                set_active(f"browsers/{repo_name}/{version_folder}")
-            return False
-        rprint(f"Replacing: {install_path}", fg="yellow")
-        shutil.rmtree(install_path)
+                rprint(f"Version v{fetcher.verstr} already installed{change_msg}.", fg="yellow")
+                if change_msg:
+                    rprint("Use --replace to update with the new release.", fg="yellow")
+                else:
+                    rprint("Use --replace to reinstall.", fg="yellow")
+                if not load_config().get('active_version'):
+                    set_active(f"browsers/{repo_name}/{version_folder}")
+                return False
+            rprint(f"Replacing: {install_path}", fg="yellow")
 
-    try:
-        install_path.mkdir(parents=True, exist_ok=True)
+        parent_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(tempfile.mkdtemp(prefix=f".{version_folder}.staging-", dir=parent_dir))
+        backup_dir: Optional[Path] = None
 
-        with tempfile.NamedTemporaryFile() as temp_file:
-            fetcher.download_file(temp_file, fetcher.url)
+        try:
+            with tempfile.NamedTemporaryFile(dir=parent_dir) as temp_file:
+                fetcher.download_file(temp_file, fetcher.url)
 
-            expected_sha = (
-                fetcher._selected_version.sha256
-                if fetcher._selected_version
-                else getattr(fetcher, "installed_sha256", None)
-            )
-            verify_sha256(temp_file, expected_sha, desc=f"Crimson v{fetcher.verstr}")
+                expected_sha = (
+                    fetcher._selected_version.sha256
+                    if fetcher._selected_version
+                    else getattr(fetcher, "installed_sha256", None)
+                )
+                if not expected_sha:
+                    sha256_url = (
+                        fetcher._selected_version.sha256_url
+                        if fetcher._selected_version
+                        else getattr(fetcher, "installed_sha256_url", None)
+                    )
+                    asset_name = (
+                        fetcher._selected_version.asset_name
+                        if fetcher._selected_version
+                        else getattr(fetcher, "installed_asset_name", None)
+                    )
+                    if sha256_url:
+                        expected_sha = fetch_sha256_sidecar(sha256_url, asset_name=asset_name)
+                verify_sha256(temp_file, expected_sha, desc=f"Crimson v{fetcher.verstr}")
 
-            rprint(f'Extracting Crimson: {install_path}')
-            unzip(temp_file, str(install_path))
-            flatten_single_root(install_path)
+                rprint(f'Extracting Crimson: {install_path}')
+                unzip(temp_file, str(staging_dir))
+                flatten_single_root(staging_dir)
 
-            if fetcher._selected_version:
-                metadata = fetcher._selected_version.to_metadata()
-            else:
-                metadata = {
-                    'version': fetcher.version,
-                    'build': fetcher.build,
-                    'prerelease': fetcher.is_prerelease,
-                    'sha256': getattr(fetcher, "installed_sha256", None),
-                    'created_at': getattr(fetcher, "installed_created_at", None),
-                    'interface': getattr(fetcher, "installed_interface", 1),
-                }
-            with open(install_path / 'version.json', 'wb') as f:
-                f.write(orjson.dumps(metadata))
+                if fetcher._selected_version:
+                    metadata = fetcher._selected_version.to_metadata()
+                    if expected_sha and not metadata.get('sha256'):
+                        metadata['sha256'] = expected_sha
+                else:
+                    metadata = {
+                        'version': fetcher.version,
+                        'build': fetcher.build,
+                        'prerelease': fetcher.is_prerelease,
+                        'sha256': expected_sha or getattr(fetcher, "installed_sha256", None),
+                        'created_at': getattr(fetcher, "installed_created_at", None),
+                        'interface': getattr(fetcher, "installed_interface", 1),
+                    }
+                write_atomic(staging_dir / 'version.json', orjson.dumps(metadata))
 
-        if OS_NAME != 'win':
-            os.system(f'chmod -R 755 {shlex.quote(str(install_path))}')  # nosec
-        clear_quarantine_and_motw(install_path)
+            if OS_NAME != 'win':
+                os.system(f'chmod -R 755 {shlex.quote(str(staging_dir))}')  # nosec
+            clear_quarantine_and_motw(staging_dir)
 
-        set_active(f"browsers/{repo_name}/{version_folder}")
+            # Atomic same-filesystem directory swap.
+            if install_path.exists():
+                backup_dir = parent_dir / f".{version_folder}.old-{os.getpid()}"
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir)
+                os.replace(install_path, backup_dir)
+            try:
+                os.replace(staging_dir, install_path)
+            except Exception:
+                if backup_dir is not None and backup_dir.exists() and not install_path.exists():
+                    os.replace(backup_dir, install_path)
+                raise
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
 
-        # Mark the install dir as compatible with this version
-        COMPAT_FLAG.touch()
+            set_active(f"browsers/{repo_name}/{version_folder}")
 
-        rprint(f'\nCrimson v{fetcher.verstr} installed.', fg="green")
-        rprint(f'Path: {install_path}', fg="green")
-        return True
+            # Mark the install dir as compatible with this version
+            COMPAT_FLAG.touch()
 
-    except Exception as e:
-        rprint(f"Error: {e}", fg="red")
-        if install_path.exists():
-            shutil.rmtree(install_path)
-        raise
+            rprint(f'\nCrimson v{fetcher.verstr} installed.', fg="green")
+            rprint(f'Path: {install_path}', fg="green")
+            return True
+
+        except Exception as e:
+            rprint(f"Error: {e}", fg="red")
+            raise
+        finally:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def remove_version(path: Path) -> bool:

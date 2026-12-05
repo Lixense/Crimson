@@ -162,8 +162,12 @@
    1
   ],
   [
-   "locator.selectText",
-   "#name"
+   "keyboard.press",
+   "Control+a"
+  ],
+  [
+   "keyboard.press",
+   "Backspace"
   ],
   [
    "keyboard.down",
@@ -330,9 +334,12 @@
    1
   ],
   [
-   "locator.fill",
-   "#name",
-   ""
+   "keyboard.press",
+   "Control+a"
+  ],
+  [
+   "keyboard.press",
+   "Backspace"
   ],
   [
    "locator.click",

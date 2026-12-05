@@ -1,12 +1,17 @@
+import contextlib
 import os
 import platform
 import re
+import socket
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from functools import total_ordering
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from urllib.parse import urljoin, urlsplit
 
 import orjson
 import requests
@@ -155,10 +160,464 @@ def _get_library_version() -> str:
     """
     from importlib.metadata import version
 
+    for dist_name in ('crimsonbrowser', 'crimson'):
+        try:
+            return version(dist_name)
+        except Exception:
+            continue
+    return '0.0.0'
+
+
+DOWNLOAD_URL_ENV = 'CRIMSON_DOWNLOAD_URL'
+LICENSE_KEY_ENV = 'CRIMSON_LICENSE_KEY'
+AUTO_DOWNLOAD_ENV = 'CRIMSON_AUTO_DOWNLOAD'
+LOCK_FILENAME = '.crimson-download.lock'
+
+_PUBLIC_STORAGE_HOST_SUFFIXES = (
+    '.s3.amazonaws.com',
+    '.s3.dualstack.amazonaws.com',
+    '.blob.core.windows.net',
+    '.storage.googleapis.com',
+    '.r2.cloudflarestorage.com',
+)
+_PUBLIC_GITHUB_ASSET_HOSTS = frozenset({
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+})
+_SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
+_HEAVY_ASSET_MARKERS = ('-full', '-debug', '-symbols', '-pdb', '-bundle', '-fat')
+
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: Dict[Path, threading.RLock] = {}
+_LOCK_DEPTH = threading.local()
+
+
+def get_download_base_url() -> Optional[str]:
+    """Optional commercial CDN / custom release base or direct archive URL."""
+    raw = os.environ.get(DOWNLOAD_URL_ENV, '').strip()
+    return raw or None
+
+
+def get_license_key() -> Optional[str]:
+    """Optional commercial license key sent as Bearer auth to API/custom CDN hosts."""
+    raw = os.environ.get(LICENSE_KEY_ENV, '').strip()
+    return raw or None
+
+
+def is_auto_download_enabled(auto_download: Optional[bool] = None) -> bool:
+    """Whether automatic first-launch binary downloads are enabled."""
+    if auto_download is not None:
+        return bool(auto_download)
+    raw = os.environ.get(AUTO_DOWNLOAD_ENV, '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _is_direct_archive_url(url: str) -> bool:
+    return urlsplit(url).path.lower().endswith('.zip')
+
+
+def resolve_api_url(path: str, base_url: Optional[str] = None) -> str:
+    """Resolve a GitHub-style API path against ``CRIMSON_DOWNLOAD_URL`` when set."""
+    base = base_url if base_url is not None else get_download_base_url()
+    clean_path = path.lstrip('/')
+    if not base:
+        return f'https://api.github.com/{clean_path}'
+    clean_base = base.rstrip('/')
+    if clean_base.endswith('/releases'):
+        if clean_path.endswith('/releases'):
+            return clean_base
+        if '/releases/tags/' in clean_path:
+            tag = clean_path.split('/releases/tags/', 1)[1]
+            return f'{clean_base}/tags/{tag}'
+    return f'{clean_base}/{clean_path}'
+
+
+def resolve_asset_url(url: str, base_url: Optional[str] = None) -> str:
+    """Resolve relative asset URLs returned by a custom CDN release manifest."""
+    if not url:
+        return url
+    parsed = urlsplit(url)
+    if parsed.scheme:
+        return url
+    base = base_url if base_url is not None else get_download_base_url()
+    if not base:
+        return url
+    return urljoin(base.rstrip('/') + '/', url)
+
+
+def _origin_for_auth(url: str) -> Tuple[str, str, Optional[int]]:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or '').lower()
+    port = parsed.port
+    if port is None:
+        if scheme == 'https':
+            port = 443
+        elif scheme == 'http':
+            port = 80
+    return scheme, host, port
+
+
+def _same_origin_for_auth(url_a: str, url_b: str) -> bool:
+    return _origin_for_auth(url_a) == _origin_for_auth(url_b)
+
+
+def auth_headers(
+    url: str,
+    *,
+    license_key: Optional[str] = None,
+    github_token: Optional[str] = None,
+) -> Dict[str, str]:
+    """Build Authorization headers for API and commercial CDN requests."""
+    key = license_key if license_key is not None else get_license_key()
+    token = (
+        github_token
+        if github_token is not None
+        else (os.environ.get('GITHUB_TOKEN') or GITHUB_TOKEN)
+    )
+    host = (urlsplit(url).hostname or '').lower()
+
+    if host == 'api.github.com':
+        return {'Authorization': f'Bearer {token}'} if token else {}
+
+    base_url = get_download_base_url()
+    custom_host = (urlsplit(base_url).hostname or '').lower() if base_url else ''
+    if key and custom_host and host == custom_host:
+        return {'Authorization': f'Bearer {key}'}
+
+    if host in _PUBLIC_GITHUB_ASSET_HOSTS or any(
+        host.endswith(suffix) for suffix in _PUBLIC_STORAGE_HOST_SUFFIXES
+    ):
+        return {}
+
+    if key:
+        return {'Authorization': f'Bearer {key}'}
+    return {}
+
+
+def _strip_auth_header(headers: Dict[str, str]) -> Dict[str, str]:
+    return {k: v for k, v in headers.items() if k.lower() != 'authorization'}
+
+
+def http_get(
+    url: str,
+    *,
+    stream: bool = False,
+    timeout: int = 20,
+    headers: Optional[Dict[str, str]] = None,
+    max_redirects: int = 10,
+) -> requests.Response:
+    """GET a URL with manual redirect handling that strips Authorization cross-host.
+
+    Prevents leaking ``CRIMSON_LICENSE_KEY`` or ``GITHUB_TOKEN`` when an API or
+    commercial CDN issues a 301/302/307/308 redirect to S3, Azure Blob Storage,
+    or GitHub release object storage.
+    """
+    req_headers = dict(auth_headers(url) if headers is None else headers)
+    current_url = url
+    for _ in range(max_redirects + 1):
+        resp = requests.get(
+            current_url,
+            stream=stream,
+            timeout=timeout,
+            headers=req_headers,
+            allow_redirects=False,
+        )
+        status = getattr(resp, 'status_code', None)
+        if status in (301, 302, 303, 307, 308):
+            resp_headers = getattr(resp, 'headers', None) or {}
+            location = None
+            for hk, hv in resp_headers.items():
+                if hk.lower() == 'location':
+                    location = hv
+                    break
+            if not location:
+                return resp
+            next_url = urljoin(current_url, location)
+            if not _same_origin_for_auth(current_url, next_url):
+                req_headers = _strip_auth_header(req_headers)
+            close_fn = getattr(resp, 'close', None)
+            if callable(close_fn):
+                close_fn()
+            current_url = next_url
+            continue
+        return resp
+    raise requests.TooManyRedirects(f'Exceeded {max_redirects} redirects for {url}')
+
+
+def download_asset(
+    url: str,
+    buffer: DownloadBuffer,
+    *,
+    desc: Optional[str] = None,
+    bar: bool = True,
+) -> DownloadBuffer:
+    """Stream an asset into ``buffer`` using commercial CDN auth + safe redirects."""
+    from rich.progress import (
+        BarColumn,
+        DownloadColumn,
+        Progress,
+        SpinnerColumn,
+        TextColumn,
+        TimeRemainingColumn,
+        TransferSpeedColumn,
+    )
+
+    response = http_get(url, stream=True, timeout=60)
+    response.raise_for_status()
+
+    total_size = int((getattr(response, 'headers', None) or {}).get('content-length', 0) or 0)
+    block_size = 8192
+
+    if bar:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn('[progress.description]{task.description}'),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            console=console,
+        ) as progress:
+            task = progress.add_task(desc or 'Downloading', total=total_size or None)
+            for data in response.iter_content(block_size):
+                if data:
+                    size = buffer.write(data)
+                    progress.update(task, advance=size)
+    else:
+        for data in response.iter_content(block_size):
+            if data:
+                buffer.write(data)
+
+    buffer.seek(0)
+    return buffer
+
+
+def _asset_preference_key(name: str) -> Tuple[int, str]:
+    """Sort key that prefers standalone slim ``crimson-*.zip`` assets."""
+    lower = name.lower()
+    is_crimson_zip = lower.startswith('crimson-') and lower.endswith('.zip')
+    is_heavy = any(marker in lower for marker in _HEAVY_ASSET_MARKERS)
+    if is_crimson_zip and '-slim' in lower:
+        tier = 0
+    elif is_crimson_zip and not is_heavy:
+        tier = 1
+    elif is_crimson_zip:
+        tier = 2
+    else:
+        tier = 3
+    return (tier, lower)
+
+
+def parse_sha256_sidecar(text: str, asset_name: Optional[str] = None) -> Optional[str]:
+    """Extract a 64-hex SHA256 digest from a ``.sha256`` sidecar or ``SHA256SUMS``."""
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+    if not lines:
+        return None
+    if len(lines) == 1:
+        token = lines[0].split()[0]
+        return token.lower() if _SHA256_RE.match(token) else None
+    if asset_name:
+        target = asset_name.lower()
+        for line in lines:
+            parts = line.split(None, 1)
+            if len(parts) == 2 and _SHA256_RE.match(parts[0]):
+                fname = parts[1].lstrip('*').strip()
+                if os.path.basename(fname).lower() == target:
+                    return parts[0].lower()
+    return None
+
+
+def find_sidecar_sha256_url(asset: Dict[str, Any], release: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Locate a ``<asset>.sha256`` (or ``SHA256SUMS``) sidecar URL in a release."""
+    if not release:
+        return None
+    asset_name = str(asset.get('name') or '')
+    if not asset_name:
+        return None
+    exact_name = f'{asset_name}.sha256'.lower()
+    fallback_url: Optional[str] = None
+    for candidate in release.get('assets') or []:
+        cname = str(candidate.get('name') or '').lower()
+        url = candidate.get('browser_download_url')
+        if not url:
+            continue
+        if cname == exact_name:
+            return resolve_asset_url(url)
+        if cname in ('sha256sums', 'sha256sums.txt', 'checksums.sha256') and fallback_url is None:
+            fallback_url = resolve_asset_url(url)
+    return fallback_url
+
+
+def fetch_sha256_sidecar(url: str, asset_name: Optional[str] = None) -> Optional[str]:
+    """Download and parse a ``.sha256`` sidecar file; returns None on 404."""
+    resp = http_get(url, timeout=20)
+    if getattr(resp, 'status_code', None) == 404:
+        return None
+    resp.raise_for_status()
+    return parse_sha256_sidecar(getattr(resp, 'text', '') or '', asset_name=asset_name)
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Return True if a process with ``pid`` currently exists on this host."""
+    if pid <= 0:
+        return False
+    if sys.platform == 'win32':
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED or kernel32.GetLastError() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
-        return version('crimson')
-    except Exception:
-        return '0.0.0'
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_lock_stale(lock_path: Path, stale_after: float) -> bool:
+    """Determine whether an existing download lock belongs to a dead or timed-out owner."""
+    try:
+        stat = lock_path.stat()
+    except FileNotFoundError:
+        return False
+
+    now = time.time()
+    raw = b''
+    try:
+        raw = lock_path.read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return (now - stat.st_mtime) >= stale_after
+
+    if not raw.strip():
+        # Give a brand-new creator a short window to finish writing its metadata.
+        return (now - stat.st_mtime) >= 5.0
+
+    try:
+        payload = orjson.loads(raw)
+    except orjson.JSONDecodeError:
+        return (now - stat.st_mtime) >= 5.0
+
+    created_at = payload.get('created_at')
+    if isinstance(created_at, (int, float)) and (now - float(created_at)) >= stale_after:
+        return True
+
+    pid = payload.get('pid')
+    owner_host = payload.get('hostname')
+    if isinstance(pid, int) and pid > 0:
+        if not owner_host or owner_host == socket.gethostname():
+            if not _pid_is_alive(pid):
+                return True
+
+    return (now - stat.st_mtime) >= stale_after
+
+
+def _get_process_rlock(lock_path: Path) -> threading.RLock:
+    with _PROCESS_LOCKS_GUARD:
+        rlock = _PROCESS_LOCKS.get(lock_path)
+        if rlock is None:
+            rlock = threading.RLock()
+            _PROCESS_LOCKS[lock_path] = rlock
+        return rlock
+
+
+@contextlib.contextmanager
+def download_lock(
+    install_dir: Optional[Path] = None,
+    *,
+    timeout: float = 600.0,
+    stale_after: float = 600.0,
+    poll_interval: float = 0.1,
+) -> Iterator[Path]:
+    """Cross-process and cross-thread re-entrant lock at ``<install_dir>/.crimson-download.lock``.
+
+    Serializes concurrent first-launch downloads across workers on the same host
+    and automatically recovers stale locks left behind by crashed processes.
+    """
+    root = Path(install_dir) if install_dir is not None else INSTALL_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = (root / LOCK_FILENAME).resolve()
+
+    rlock = _get_process_rlock(lock_path)
+    depths: Dict[Path, int] = getattr(_LOCK_DEPTH, 'counts', None)
+    if depths is None:
+        depths = {}
+        _LOCK_DEPTH.counts = depths
+
+    rlock.acquire()
+    try:
+        current_depth = depths.get(lock_path, 0)
+        if current_depth > 0:
+            depths[lock_path] = current_depth + 1
+            try:
+                yield lock_path
+            finally:
+                depths[lock_path] = current_depth
+            return
+
+        deadline = time.monotonic() + timeout
+        acquired = False
+        while not acquired:
+            try:
+                fd = os.open(
+                    str(lock_path),
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                    0o600,
+                )
+            except FileExistsError:
+                if _is_lock_stale(lock_path, stale_after):
+                    try:
+                        lock_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f'Timed out after {timeout:.1f}s waiting for download lock {lock_path}'
+                    )
+                time.sleep(poll_interval)
+            else:
+                try:
+                    payload = orjson.dumps({
+                        'pid': os.getpid(),
+                        'created_at': time.time(),
+                        'hostname': socket.gethostname(),
+                    })
+                    os.write(fd, payload)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                acquired = True
+
+        depths[lock_path] = 1
+        try:
+            yield lock_path
+        finally:
+            depths.pop(lock_path, None)
+            try:
+                lock_path.unlink()
+            except FileNotFoundError:
+                pass
+    finally:
+        rlock.release()
 
 
 def _find_version_constraints(versions: List[Dict], library_version: str) -> Optional[Dict]:
@@ -323,7 +782,7 @@ class RepoConfig:
         }
         pattern = self.pattern.replace('.', r'\.')
         regex = re.sub(r'\{(\w+)\}', lambda m: replacements.get(m[1], m[0]), pattern)
-        return re.compile(regex)
+        return re.compile(f'{regex}$')
 
     def is_version_supported(self, version: 'Version', is_prerelease: bool = False) -> bool:
         """
@@ -453,7 +912,7 @@ def release_interface(release: Dict) -> int:
         return 1
     key = manifest.get('id') or manifest['browser_download_url']
     if key not in _release_interfaces:
-        resp = requests.get(manifest['browser_download_url'], timeout=20)
+        resp = http_get(resolve_asset_url(manifest['browser_download_url']), timeout=20)
         resp.raise_for_status()
         _release_interfaces[key] = int(resp.json().get('interface', 1))
     return _release_interfaces[key]
@@ -524,6 +983,8 @@ class AvailableVersion:
     sha256: Optional[str] = None
     asset_created_at: Optional[str] = None
     interface: int = 1
+    sha256_url: Optional[str] = None
+    asset_name: Optional[str] = None
 
     @property
     def sha8(self) -> str:
@@ -577,6 +1038,8 @@ class CrimsonFetcher:
         self._selected_version: Optional[AvailableVersion] = None
         self.pattern: re.Pattern = self.repo_config.build_pattern()
         self.installed_sha256: Optional[str] = None
+        self.installed_sha256_url: Optional[str] = None
+        self.installed_asset_name: Optional[str] = None
         self.installed_created_at: Optional[str] = None
         self.installed_interface: int = 1
 
@@ -586,6 +1049,8 @@ class CrimsonFetcher:
             self._url = selected_version.url
             self.is_prerelease = selected_version.is_prerelease
             self.installed_sha256 = selected_version.sha256
+            self.installed_sha256_url = selected_version.sha256_url
+            self.installed_asset_name = selected_version.asset_name
             self.installed_created_at = selected_version.asset_created_at
             self.installed_interface = selected_version.interface
         else:
@@ -628,9 +1093,11 @@ class CrimsonFetcher:
         digest = asset.get('digest') or ''
         if digest.startswith('sha256:'):
             self.installed_sha256 = digest.split(':', 1)[1]
+        self.installed_sha256_url = find_sidecar_sha256_url(asset, release)
+        self.installed_asset_name = asset.get('name')
         self.installed_created_at = asset.get('created_at')
 
-        return version, asset['browser_download_url']
+        return version, resolve_asset_url(asset['browser_download_url'])
 
     def missing_asset_error(self) -> None:
         raise MissingRelease(
@@ -646,14 +1113,35 @@ class CrimsonFetcher:
 
     def get_asset(self) -> Tuple[Version, str]:
         """
-        Fetch the first matching release asset, trying fallback repos on failure
+        Fetch the first matching release asset, trying fallback repos on failure.
+        Honors ``CRIMSON_DOWNLOAD_URL`` (direct archive URL or custom CDN release API)
+        and prefers standalone slim ``crimson-*.zip`` assets when available.
         """
+        direct_url = get_download_base_url()
+        if direct_url and _is_direct_archive_url(direct_url):
+            parsed = urlsplit(direct_url)
+            filename = os.path.basename(parsed.path)
+            match = self.pattern.match(filename)
+            if match:
+                version = Version(build=match['build'], version=match['version'])
+            else:
+                version = Version(build='custom', version='custom')
+            self.installed_asset_name = filename
+            sidecar_path = f'{parsed.path}.sha256'
+            self.installed_sha256_url = parsed._replace(path=sidecar_path).geturl()
+            self.is_prerelease = version.is_alpha
+            return version, direct_url
+
         last_error = None
         for repo in self.github_repos:
             try:
                 releases = self._get_releases(repo)
                 for release in releases:
-                    for asset in release['assets']:
+                    assets = sorted(
+                        release.get('assets') or [],
+                        key=lambda a: _asset_preference_key(str(a.get('name') or '')),
+                    )
+                    for asset in assets:
                         if data := self.check_asset(asset, release):
                             self.github_repo = repo
                             self.is_prerelease = release.get('prerelease', False)
@@ -688,7 +1176,7 @@ class CrimsonFetcher:
         Download a file from the given URL
         """
         rprint(f'Downloading package: {url}')
-        return webdl(url, buffer=file)
+        return download_asset(url, buffer=file)
 
     def install(self, replace: bool = False) -> None:
         """
@@ -730,10 +1218,10 @@ class CrimsonFetcher:
 
 def github_api(path: str) -> Any:
     """
-    GET a GitHub REST API path, authenticated with GITHUB_TOKEN when it is set
+    GET a GitHub REST API (or ``CRIMSON_DOWNLOAD_URL``) path with auth and safe redirects.
     """
-    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}"} if GITHUB_TOKEN else {}
-    resp = requests.get(f"https://api.github.com/{path}", timeout=20, headers=headers)
+    url = resolve_api_url(path)
+    resp = http_get(url, timeout=20)
     resp.raise_for_status()
     return resp.json()
 
@@ -810,7 +1298,11 @@ def release_versions(
         return []
 
     versions: List[AvailableVersion] = []
-    for asset in release['assets']:
+    assets = sorted(
+        release.get('assets') or [],
+        key=lambda a: _asset_preference_key(str(a.get('name') or '')),
+    )
+    for asset in assets:
         match = pattern.match(asset['name'])
         if not match:
             continue
@@ -828,11 +1320,12 @@ def release_versions(
 
         digest = asset.get('digest') or ''
         sha256 = digest.split(':', 1)[1] if digest.startswith('sha256:') else None
+        sha256_url = find_sidecar_sha256_url(asset, release)
 
         versions.append(
             AvailableVersion(
                 version=version,
-                url=asset['browser_download_url'],
+                url=resolve_asset_url(asset['browser_download_url']),
                 is_prerelease=asset_prerelease,
                 asset_id=asset.get('id'),
                 asset_size=asset.get('size'),
@@ -840,6 +1333,8 @@ def release_versions(
                 sha256=sha256,
                 asset_created_at=asset.get('created_at'),
                 interface=interface,
+                sha256_url=sha256_url,
+                asset_name=asset.get('name'),
             )
         )
     return versions
@@ -894,10 +1389,8 @@ def _root_install_supported() -> bool:
         return False
 
 
-def crimson_path(download_if_missing: bool = True) -> Path:
-    """
-    Full path to the active crimson folder
-    """
+def _resolve_existing_install(download_if_missing: bool) -> Optional[Path]:
+    """Return an active supported install, or None when a download should run."""
     from .multiversion import get_active_path, remove_incompatible_data
 
     remove_incompatible_data()
@@ -910,40 +1403,84 @@ def crimson_path(download_if_missing: bool = True) -> Path:
         if installed.is_supported():
             return active
 
-    if not os.path.exists(INSTALL_DIR) or not os.listdir(INSTALL_DIR):
+    entries = (
+        [e for e in os.listdir(INSTALL_DIR) if e != LOCK_FILENAME]
+        if os.path.exists(INSTALL_DIR)
+        else []
+    )
+    if not entries:
         if not download_if_missing:
             raise CrimsonNotInstalled(_not_installed_message())
+        return None
 
-    elif os.path.exists(INSTALL_DIR) and _root_install_supported():
-        return INSTALL_DIR
-
-    else:
-        if not download_if_missing:
-            from .browser_pin import effective_pin
-
-            # Other builds are installed, but not the one this release pairs with.
-            if effective_pin():
-                raise CrimsonNotInstalled(_not_installed_message())
-            raise UnsupportedVersion("Crimson executable is outdated.")
-
-    CrimsonFetcher().install()
-
-    # Re-check rather than recurse.
-    #
-    # If the newest published build is still below the floor -- a library
-    # published ahead of its browser release, or a repos.yml source that does
-    # not carry it -- install() is a no-op ("already installed") and recursing
-    # here spun ~1000 fetch attempts into a RecursionError, having hammered the
-    # GitHub API into a rate limit on the way. Say what is actually wrong.
-    active = get_active_path()
-    if active and Version.from_path(active).is_supported():
-        return active
     if os.path.exists(INSTALL_DIR) and _root_install_supported():
         return INSTALL_DIR
-    raise UnsupportedVersion(
-        f"No available Crimson build satisfies this library's minimum "
-        f"({CONSTRAINTS.MIN_VERSION}). The matching browser release may not be "
-        f"published yet; wait for it, or install an older crimson release."
+
+    if not download_if_missing:
+        from .browser_pin import effective_pin
+
+        # Other builds are installed, but not the one this release pairs with.
+        if effective_pin():
+            raise CrimsonNotInstalled(_not_installed_message())
+        raise UnsupportedVersion("Crimson executable is outdated.")
+    return None
+
+
+def crimson_path(
+    download_if_missing: bool = True,
+    *,
+    lock_timeout: float = 600.0,
+) -> Path:
+    """
+    Full path to the active crimson folder.
+
+    When no supported binary is installed and auto-download is enabled, acquires
+    a cross-process lock at ``<INSTALL_DIR>/.crimson-download.lock`` so
+    concurrent workers wait for a single download instead of racing.
+    """
+    from .multiversion import get_active_path
+
+    can_download = download_if_missing and is_auto_download_enabled()
+    found = _resolve_existing_install(can_download)
+    if found is not None:
+        return found
+
+    with download_lock(INSTALL_DIR, timeout=lock_timeout):
+        # Another worker may have finished installing while we waited for the lock.
+        found = _resolve_existing_install(True)
+        if found is not None:
+            return found
+
+        CrimsonFetcher().install()
+
+        # Re-check rather than recurse.
+        #
+        # If the newest published build is still below the floor -- a library
+        # published ahead of its browser release, or a repos.yml source that does
+        # not carry it -- install() is a no-op ("already installed") and recursing
+        # here spun ~1000 fetch attempts into a RecursionError, having hammered the
+        # GitHub API into a rate limit on the way. Say what is actually wrong.
+        active = get_active_path()
+        if active and Version.from_path(active).is_supported():
+            return active
+        if os.path.exists(INSTALL_DIR) and _root_install_supported():
+            return INSTALL_DIR
+        raise UnsupportedVersion(
+            f"No available Crimson build satisfies this library's minimum "
+            f"({CONSTRAINTS.MIN_VERSION}). The matching browser release may not be "
+            f"published yet; wait for it, or install an older crimson release."
+        )
+
+
+def ensure_crimson_installed(
+    auto_download: Optional[bool] = None,
+    *,
+    lock_timeout: float = 600.0,
+) -> Path:
+    """Resolve the active Crimson installation, downloading if missing and allowed."""
+    return crimson_path(
+        download_if_missing=is_auto_download_enabled(auto_download),
+        lock_timeout=lock_timeout,
     )
 
 

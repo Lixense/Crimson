@@ -4,18 +4,15 @@
  *
  * TypeScript twin of python/src/crimson/pkgman.py.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
-import {
-	githubHeaders,
-	raiseForStatus,
-	request,
-	webdl,
-} from "camoucore/download.js";
+import { GITHUB_TOKEN, raiseForStatus, request } from "camoucore/download.js";
 import { CONSTRAINTS, LIBRARY_VERSION } from "./__version__.js";
 import {
 	effectivePin,
@@ -232,7 +229,462 @@ export const pkgmanDeps = {
 	/** The fetcher the auto-install path runs `install()` on. */
 	newFetcher: async (): Promise<{ install(): Promise<unknown> }> =>
 		new CrimsonFetcher().init(),
+	/** HTTP request function; overridable in unit tests. */
+	request: (url: string, init: RequestInit): Promise<Response> =>
+		request(url, init),
+	/** Install root directory; overridable in unit tests. */
+	installDir: (): string => INSTALL_DIR,
 };
+
+export const DOWNLOAD_URL_ENV = "CRIMSON_DOWNLOAD_URL";
+export const LICENSE_KEY_ENV = "CRIMSON_LICENSE_KEY";
+export const AUTO_DOWNLOAD_ENV = "CRIMSON_AUTO_DOWNLOAD";
+export const LOCK_FILENAME = ".crimson-download.lock";
+
+const PUBLIC_STORAGE_HOST_SUFFIXES = [
+	".s3.amazonaws.com",
+	".s3.dualstack.amazonaws.com",
+	".blob.core.windows.net",
+	".storage.googleapis.com",
+	".r2.cloudflarestorage.com",
+];
+const PUBLIC_GITHUB_ASSET_HOSTS = new Set([
+	"github.com",
+	"objects.githubusercontent.com",
+	"release-assets.githubusercontent.com",
+]);
+const SHA256_RE = /^[0-9a-fA-F]{64}$/;
+const HEAVY_ASSET_MARKERS = [
+	"-full",
+	"-debug",
+	"-symbols",
+	"-pdb",
+	"-bundle",
+	"-fat",
+];
+
+/** Optional commercial CDN / custom release base or direct archive URL. */
+export function getDownloadBaseUrl(): string | undefined {
+	const raw = (process.env[DOWNLOAD_URL_ENV] ?? "").trim();
+	return raw || undefined;
+}
+
+/** Optional commercial license key sent as Bearer auth to API/custom CDN hosts. */
+export function getLicenseKey(): string | undefined {
+	const raw = (process.env[LICENSE_KEY_ENV] ?? "").trim();
+	return raw || undefined;
+}
+
+/** Whether automatic first-launch binary downloads are enabled. */
+export function isAutoDownloadEnabled(autoDownload?: boolean): boolean {
+	if (autoDownload !== undefined) return Boolean(autoDownload);
+	const raw = (process.env[AUTO_DOWNLOAD_ENV] ?? "").trim().toLowerCase();
+	return !["0", "false", "no", "off"].includes(raw);
+}
+
+function isDirectArchiveUrl(url: string): boolean {
+	try {
+		return new URL(url).pathname.toLowerCase().endsWith(".zip");
+	} catch {
+		return url.toLowerCase().endsWith(".zip");
+	}
+}
+
+/** Resolve a GitHub-style API path against CRIMSON_DOWNLOAD_URL when set. */
+export function resolveApiUrl(apiPath: string, baseUrl?: string): string {
+	const base = baseUrl ?? getDownloadBaseUrl();
+	const cleanPath = apiPath.replace(/^\/+/, "");
+	if (!base) return `https://api.github.com/${cleanPath}`;
+	const cleanBase = base.replace(/\/+$/, "");
+	if (cleanBase.endsWith("/releases")) {
+		if (cleanPath.endsWith("/releases")) return cleanBase;
+		const tagIdx = cleanPath.indexOf("/releases/tags/");
+		if (tagIdx !== -1) {
+			const tag = cleanPath.slice(tagIdx + "/releases/tags/".length);
+			return `${cleanBase}/tags/${tag}`;
+		}
+	}
+	return `${cleanBase}/${cleanPath}`;
+}
+
+/** Resolve relative asset URLs returned by a custom CDN release manifest. */
+export function resolveAssetUrl(url: string, baseUrl?: string): string {
+	if (!url) return url;
+	if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) return url;
+	const base = baseUrl ?? getDownloadBaseUrl();
+	if (!base) return url;
+	return new URL(url, `${base.replace(/\/+$/, "")}/`).toString();
+}
+
+function originForAuth(url: string): string {
+	const parsed = new URL(url);
+	const protocol = parsed.protocol.toLowerCase();
+	const hostname = parsed.hostname.toLowerCase();
+	const port =
+		parsed.port ||
+		(protocol === "https:" ? "443" : protocol === "http:" ? "80" : "");
+	return `${protocol}//${hostname}:${port}`;
+}
+
+function sameOriginForAuth(urlA: string, urlB: string): boolean {
+	try {
+		return originForAuth(urlA) === originForAuth(urlB);
+	} catch {
+		return false;
+	}
+}
+
+/** Build Authorization headers for API and commercial CDN requests. */
+export function authHeaders(
+	url: string,
+	options?: { licenseKey?: string; githubToken?: string },
+): Record<string, string> {
+	const key = options?.licenseKey ?? getLicenseKey();
+	const token =
+		options?.githubToken ?? (process.env.GITHUB_TOKEN || GITHUB_TOKEN);
+	let host = "";
+	try {
+		host = new URL(url).hostname.toLowerCase();
+	} catch {
+		return {};
+	}
+
+	if (host === "api.github.com") {
+		return token ? { Authorization: `Bearer ${token}` } : {};
+	}
+
+	const baseUrl = getDownloadBaseUrl();
+	let customHost = "";
+	if (baseUrl) {
+		try {
+			customHost = new URL(baseUrl).hostname.toLowerCase();
+		} catch {
+			customHost = "";
+		}
+	}
+	if (key && customHost && host === customHost) {
+		return { Authorization: `Bearer ${key}` };
+	}
+
+	if (
+		PUBLIC_GITHUB_ASSET_HOSTS.has(host) ||
+		PUBLIC_STORAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+	) {
+		return {};
+	}
+
+	if (key) {
+		return { Authorization: `Bearer ${key}` };
+	}
+	return {};
+}
+
+function stripAuthHeader(
+	headers: Record<string, string>,
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(headers)) {
+		if (k.toLowerCase() !== "authorization") out[k] = v;
+	}
+	return out;
+}
+
+/**
+ * GET a URL with manual redirect handling that strips Authorization cross-host.
+ *
+ * Prevents leaking CRIMSON_LICENSE_KEY or GITHUB_TOKEN when an API or commercial
+ * CDN redirects to S3, Azure Blob Storage, or GitHub release object storage.
+ */
+export async function httpGet(
+	url: string,
+	options?: {
+		headers?: Record<string, string>;
+		signal?: AbortSignal;
+		maxRedirects?: number;
+	},
+): Promise<Response> {
+	const maxRedirects = options?.maxRedirects ?? 10;
+	let reqHeaders = { ...(options?.headers ?? authHeaders(url)) };
+	let currentUrl = url;
+
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		const response = await pkgmanDeps.request(currentUrl, {
+			headers: reqHeaders,
+			redirect: "manual",
+			signal: options?.signal,
+		});
+		if ([301, 302, 303, 307, 308].includes(response.status)) {
+			const location = response.headers.get("location");
+			if (!location) return response;
+			const nextUrl = new URL(location, currentUrl).toString();
+			if (!sameOriginForAuth(currentUrl, nextUrl)) {
+				reqHeaders = stripAuthHeader(reqHeaders);
+			}
+			// Drain/cancel redirect body so keep-alive sockets are not leaked.
+			await response.body?.cancel?.().catch(() => {});
+			currentUrl = nextUrl;
+			continue;
+		}
+		return response;
+	}
+	throw new Error(`Exceeded ${maxRedirects} redirects for ${url}`);
+}
+
+/** Stream an asset into `target` with commercial CDN auth + safe redirects. */
+export async function downloadAsset(
+	url: string,
+	target: Writable,
+	options?: { signal?: AbortSignal },
+): Promise<void> {
+	const response = await httpGet(url, { signal: options?.signal });
+	raiseForStatus(response, url);
+	if (!response.body) {
+		throw new Error(`Response from ${url} had no body`);
+	}
+	for await (const chunk of response.body) {
+		if (target.errored) throw target.errored;
+		if (!target.write(chunk)) await once(target, "drain");
+	}
+}
+
+/** Rank standalone slim `crimson-*.zip` assets ahead of heavy/other variants. */
+export function assetPreferenceTier(name: string): number {
+	const lower = name.toLowerCase();
+	const isCrimsonZip = lower.startsWith("crimson-") && lower.endsWith(".zip");
+	const isHeavy = HEAVY_ASSET_MARKERS.some((marker) => lower.includes(marker));
+	if (isCrimsonZip && lower.includes("-slim")) return 0;
+	if (isCrimsonZip && !isHeavy) return 1;
+	if (isCrimsonZip) return 2;
+	return 3;
+}
+
+/** Extract a 64-hex SHA256 digest from a `.sha256` sidecar or `SHA256SUMS`. */
+export function parseSha256Sidecar(
+	text: string,
+	assetName?: string,
+): string | undefined {
+	const lines = text
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0 && !l.startsWith("#"));
+	if (lines.length === 0) return undefined;
+	if (lines.length === 1) {
+		const token = lines[0].split(/\s+/)[0];
+		return SHA256_RE.test(token) ? token.toLowerCase() : undefined;
+	}
+	if (assetName) {
+		const target = assetName.toLowerCase();
+		for (const line of lines) {
+			const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+			if (match) {
+				const fname = path.posix.basename(
+					match[2].trim().replaceAll("\\", "/"),
+				);
+				if (fname.toLowerCase() === target) return match[1].toLowerCase();
+			}
+		}
+	}
+	return undefined;
+}
+
+/** Locate a `<asset>.sha256` (or `SHA256SUMS`) sidecar URL in a release. */
+export function findSidecarSha256Url(
+	asset: GitHubAsset,
+	release?: GitHubRelease,
+): string | undefined {
+	if (!release || !asset.name) return undefined;
+	const exactName = `${asset.name}.sha256`.toLowerCase();
+	let fallbackUrl: string | undefined;
+	for (const candidate of release.assets ?? []) {
+		const cname = (candidate.name ?? "").toLowerCase();
+		if (!candidate.browser_download_url) continue;
+		if (cname === exactName) {
+			return resolveAssetUrl(candidate.browser_download_url);
+		}
+		if (
+			(cname === "sha256sums" ||
+				cname === "sha256sums.txt" ||
+				cname === "checksums.sha256") &&
+			!fallbackUrl
+		) {
+			fallbackUrl = resolveAssetUrl(candidate.browser_download_url);
+		}
+	}
+	return fallbackUrl;
+}
+
+/** Download and parse a `.sha256` sidecar file; returns undefined on 404. */
+export async function fetchSha256Sidecar(
+	url: string,
+	assetName?: string,
+): Promise<string | undefined> {
+	const response = await httpGet(url, {
+		signal: AbortSignal.timeout(20_000),
+	});
+	if (response.status === 404) return undefined;
+	raiseForStatus(response, url);
+	return parseSha256Sidecar(await response.text(), assetName);
+}
+
+/** Return true if a process with `pid` currently exists on this host. */
+export function isPidAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException)?.code;
+		return code === "EPERM";
+	}
+}
+
+/** Determine whether an existing download lock belongs to a dead or timed-out owner. */
+export function isLockStale(lockPath: string, staleAfterMs: number): boolean {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(lockPath);
+	} catch {
+		return false;
+	}
+
+	const nowMs = Date.now();
+	let raw = "";
+	try {
+		raw = fs.readFileSync(lockPath, "utf-8");
+	} catch {
+		return nowMs - stat.mtimeMs >= staleAfterMs;
+	}
+
+	if (!raw.trim()) {
+		return nowMs - stat.mtimeMs >= 5_000;
+	}
+
+	let payload: { pid?: number; created_at?: number; hostname?: string };
+	try {
+		payload = JSON.parse(raw);
+	} catch {
+		return nowMs - stat.mtimeMs >= 5_000;
+	}
+
+	if (
+		typeof payload.created_at === "number" &&
+		nowMs - payload.created_at * 1000 >= staleAfterMs
+	) {
+		return true;
+	}
+
+	if (typeof payload.pid === "number" && payload.pid > 0) {
+		if (!payload.hostname || payload.hostname === os.hostname()) {
+			if (!isPidAlive(payload.pid)) return true;
+		}
+	}
+
+	return nowMs - stat.mtimeMs >= staleAfterMs;
+}
+
+const lockContext = new AsyncLocalStorage<Set<string>>();
+const inProcessMutexes = new Map<string, Promise<void>>();
+
+export interface DownloadLockOptions {
+	timeoutMs?: number;
+	staleAfterMs?: number;
+	pollIntervalMs?: number;
+}
+
+/**
+ * Cross-process and in-process re-entrant lock at `<installDir>/.crimson-download.lock`.
+ *
+ * Serializes concurrent workers on the same host (both multiple Node processes
+ * and concurrent async calls inside one process) and recovers stale locks left
+ * behind by crashed processes.
+ */
+export async function withDownloadLock<T>(
+	installDir: string | undefined,
+	fn: () => Promise<T>,
+	options?: DownloadLockOptions,
+): Promise<T> {
+	const root = installDir ?? pkgmanDeps.installDir();
+	fs.mkdirSync(root, { recursive: true });
+	const lockPath = path.resolve(root, LOCK_FILENAME);
+
+	// Re-enter immediately if the current async call chain already holds this lock.
+	const held = lockContext.getStore();
+	if (held?.has(lockPath)) {
+		return fn();
+	}
+
+	const timeoutMs = options?.timeoutMs ?? 600_000;
+	const staleAfterMs = options?.staleAfterMs ?? 600_000;
+	const pollIntervalMs = options?.pollIntervalMs ?? 100;
+
+	// Serialize concurrent async callers within this process first.
+	const prev = inProcessMutexes.get(lockPath) ?? Promise.resolve();
+	let releaseInProcess!: () => void;
+	const current = new Promise<void>((resolve) => {
+		releaseInProcess = resolve;
+	});
+	const tail = prev.then(() => current);
+	inProcessMutexes.set(lockPath, tail);
+
+	await prev;
+	try {
+		const deadline = Date.now() + timeoutMs;
+		let acquired = false;
+
+		while (!acquired) {
+			try {
+				const fd = fs.openSync(lockPath, "wx", 0o600);
+				try {
+					const payload = JSON.stringify({
+						pid: process.pid,
+						created_at: Date.now() / 1000,
+						hostname: os.hostname(),
+					});
+					fs.writeSync(fd, payload);
+					fs.fsyncSync(fd);
+				} finally {
+					fs.closeSync(fd);
+				}
+				acquired = true;
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException)?.code;
+				if (code !== "EEXIST") throw error;
+
+				if (isLockStale(lockPath, staleAfterMs)) {
+					try {
+						fs.unlinkSync(lockPath);
+					} catch {
+						// Another worker already recovered it.
+					}
+					continue;
+				}
+				if (Date.now() >= deadline) {
+					throw new Error(
+						`Timed out after ${(timeoutMs / 1000).toFixed(1)}s waiting for download lock ${lockPath}`,
+					);
+				}
+				await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+			}
+		}
+
+		const nextHeld = new Set(held);
+		nextHeld.add(lockPath);
+		try {
+			return await lockContext.run(nextHeld, fn);
+		} finally {
+			try {
+				fs.unlinkSync(lockPath);
+			} catch {
+				// Already removed.
+			}
+		}
+	} finally {
+		releaseInProcess();
+		if (inProcessMutexes.get(lockPath) === tail) {
+			inProcessMutexes.delete(lockPath);
+		}
+	}
+}
 
 /**
  * The resolved playwright-core version string, or null when it cannot be read.
@@ -489,7 +941,7 @@ export class RepoConfig {
 			/\{(\w+)\}/g,
 			(match, key) => replacements[key] ?? match,
 		);
-		return new RegExp(`^${regex}`);
+		return new RegExp(`^${regex}$`);
 	}
 
 	/**
@@ -549,8 +1001,8 @@ export async function releaseInterface(
 	const key = manifest.id ?? manifest.browser_download_url;
 	let iface = releaseInterfaces.get(key);
 	if (iface === undefined) {
-		const url = manifest.browser_download_url;
-		const response = await request(url, {
+		const url = resolveAssetUrl(manifest.browser_download_url);
+		const response = await httpGet(url, {
 			signal: AbortSignal.timeout(20_000),
 		});
 		raiseForStatus(response, url);
@@ -617,11 +1069,10 @@ export function resetOutdatedWarning(): void {
 	outdatedWarned = false;
 }
 
-/** A GitHub repo's releases, newest first. */
+/** A GitHub repo's releases (or commercial CDN releases), newest first. */
 async function githubReleases(repo: string): Promise<GitHubRelease[]> {
-	const apiUrl = `https://api.github.com/repos/${repo}/releases`;
-	const response = await request(apiUrl, {
-		headers: githubHeaders(apiUrl),
+	const apiUrl = resolveApiUrl(`repos/${repo}/releases`);
+	const response = await httpGet(apiUrl, {
 		signal: AbortSignal.timeout(20_000),
 	});
 	raiseForStatus(response, apiUrl);
@@ -641,6 +1092,8 @@ export class AvailableVersion {
 	sha256?: string;
 	assetCreatedAt?: string;
 	interface = 1;
+	sha256Url?: string;
+	assetName?: string;
 
 	constructor(init: {
 		version: Version;
@@ -652,6 +1105,8 @@ export class AvailableVersion {
 		sha256?: string;
 		assetCreatedAt?: string;
 		interface?: number;
+		sha256Url?: string;
+		assetName?: string;
 	}) {
 		Object.assign(this, init);
 		this.version = init.version;
@@ -695,6 +1150,8 @@ export class CrimsonFetcher {
 	arch: string;
 	pattern: RegExp;
 	installedSha256?: string;
+	installedSha256Url?: string;
+	installedAssetName?: string;
 	installedCreatedAt?: string;
 	installedInterface = 1;
 	_versionObj?: Version;
@@ -714,6 +1171,8 @@ export class CrimsonFetcher {
 			this._url = selectedVersion.url;
 			this.isPrerelease = selectedVersion.isPrerelease;
 			this.installedSha256 = selectedVersion.sha256;
+			this.installedSha256Url = selectedVersion.sha256Url;
+			this.installedAssetName = selectedVersion.assetName;
 			this.installedCreatedAt = selectedVersion.assetCreatedAt;
 			this.installedInterface = selectedVersion.interface;
 		}
@@ -769,9 +1228,11 @@ export class CrimsonFetcher {
 		if (digest.startsWith("sha256:")) {
 			this.installedSha256 = digest.slice("sha256:".length);
 		}
+		this.installedSha256Url = findSidecarSha256Url(asset, release);
+		this.installedAssetName = asset.name;
 		this.installedCreatedAt = asset.created_at;
 
-		return [version, asset.browser_download_url];
+		return [version, resolveAssetUrl(asset.browser_download_url)];
 	}
 
 	/**
@@ -805,14 +1266,37 @@ export class CrimsonFetcher {
 
 	/**
 	 * Fetch the first matching release asset, trying fallback repos on failure.
+	 * Honors CRIMSON_DOWNLOAD_URL (direct archive URL or custom CDN release API)
+	 * and prefers standalone slim `crimson-*.zip` assets when available.
 	 */
 	async getAsset(): Promise<[Version, string]> {
+		const directUrl = getDownloadBaseUrl();
+		if (directUrl && isDirectArchiveUrl(directUrl)) {
+			const parsed = new URL(directUrl);
+			const filename = path.posix.basename(parsed.pathname);
+			const match = this.pattern.exec(filename);
+			const version = match?.groups
+				? new Version(match.groups.build, match.groups.version)
+				: new Version("custom", "custom");
+			this.installedAssetName = filename;
+			const sidecar = new URL(directUrl);
+			sidecar.pathname = `${parsed.pathname}.sha256`;
+			this.installedSha256Url = sidecar.toString();
+			this.isPrerelease = version.isAlpha;
+			return [version, directUrl];
+		}
+
 		let lastError: unknown;
 		for (const repo of this.githubRepos) {
 			try {
 				const releases = await this.getReleases(repo);
 				for (const release of releases) {
-					for (const asset of release.assets ?? []) {
+					const sortedAssets = [...(release.assets ?? [])].sort((a, b) => {
+						const tierDiff =
+							assetPreferenceTier(a.name) - assetPreferenceTier(b.name);
+						return tierDiff !== 0 ? tierDiff : a.name.localeCompare(b.name);
+					});
+					for (const asset of sortedAssets) {
 						const data = this.checkAsset(asset, release);
 						if (data && (await this.acceptRelease(release, data))) {
 							this.githubRepo = repo;
@@ -851,7 +1335,7 @@ export class CrimsonFetcher {
 
 	static async downloadFile(file: Writable, url: string): Promise<void> {
 		rprint(`Downloading package: ${url}`);
-		await webdl(url, undefined, true, file);
+		await downloadAsset(url, file);
 	}
 
 	/**
@@ -965,9 +1449,8 @@ export async function taggedVersions(
 	tag: string,
 ): Promise<AvailableVersion[]> {
 	for (const repo of repoConfig.repos) {
-		const apiUrl = `https://api.github.com/repos/${repo}/releases/tags/${tag}`;
-		const response = await request(apiUrl, {
-			headers: githubHeaders(apiUrl),
+		const apiUrl = resolveApiUrl(`repos/${repo}/releases/tags/${tag}`);
+		const response = await httpGet(apiUrl, {
 			signal: AbortSignal.timeout(20_000),
 		});
 		if (response.status === 404) continue;
@@ -995,7 +1478,11 @@ async function releaseVersions(
 	if (isPrerelease && !includePrerelease) return [];
 
 	const versions: AvailableVersion[] = [];
-	for (const asset of release.assets ?? []) {
+	const sortedAssets = [...(release.assets ?? [])].sort((a, b) => {
+		const tierDiff = assetPreferenceTier(a.name) - assetPreferenceTier(b.name);
+		return tierDiff !== 0 ? tierDiff : a.name.localeCompare(b.name);
+	});
+	for (const asset of sortedAssets) {
 		const match = pattern.exec(asset.name);
 		if (!match?.groups) continue;
 
@@ -1013,11 +1500,12 @@ async function releaseVersions(
 		const sha256 = digest.startsWith("sha256:")
 			? digest.slice("sha256:".length)
 			: undefined;
+		const sha256Url = findSidecarSha256Url(asset, release);
 
 		versions.push(
 			new AvailableVersion({
 				version,
-				url: asset.browser_download_url,
+				url: resolveAssetUrl(asset.browser_download_url),
 				isPrerelease: assetPrerelease,
 				assetId: asset.id,
 				assetSize: asset.size,
@@ -1025,6 +1513,8 @@ async function releaseVersions(
 				sha256,
 				assetCreatedAt: asset.created_at,
 				interface: iface,
+				sha256Url,
+				assetName: asset.name,
 			}),
 		);
 	}
@@ -1104,14 +1594,26 @@ function notInstalledError(): CrimsonNotInstalled {
  * possible with `downloadIfMissing`; otherwise the Python errors are raised).
  */
 function resolveInstalledPath(downloadIfMissing: boolean): string | null {
-	// Clean up incompatible old data directory
-	if (
-		fs.existsSync(INSTALL_DIR) &&
-		fs.readdirSync(INSTALL_DIR).length > 0 &&
-		!fs.existsSync(COMPAT_FLAG)
-	) {
-		rprint("Cleaning old data...", "yellow");
-		fs.rmSync(INSTALL_DIR, { recursive: true, force: true });
+	const installDir = pkgmanDeps.installDir();
+	const compatFlag =
+		installDir === INSTALL_DIR
+			? COMPAT_FLAG
+			: path.join(installDir, ".0.5_FLAG");
+
+	// Clean up incompatible old data directory (ignoring active download lock).
+	if (fs.existsSync(installDir) && !fs.existsSync(compatFlag)) {
+		const entries = fs
+			.readdirSync(installDir)
+			.filter((name) => name !== LOCK_FILENAME);
+		if (entries.length > 0) {
+			rprint("Cleaning old data...", "yellow");
+			for (const entry of entries) {
+				fs.rmSync(path.join(installDir, entry), {
+					recursive: true,
+					force: true,
+				});
+			}
+		}
 	}
 
 	const active = getActivePath();
@@ -1124,10 +1626,13 @@ function resolveInstalledPath(downloadIfMissing: boolean): string | null {
 		if (installed.isSupported()) return active;
 	}
 
-	if (!fs.existsSync(INSTALL_DIR) || fs.readdirSync(INSTALL_DIR).length === 0) {
+	const entries = fs.existsSync(installDir)
+		? fs.readdirSync(installDir).filter((name) => name !== LOCK_FILENAME)
+		: [];
+	if (entries.length === 0) {
 		if (!downloadIfMissing) throw notInstalledError();
 	} else if (rootInstallSupported()) {
-		return INSTALL_DIR;
+		return installDir;
 	} else if (!downloadIfMissing) {
 		// Other builds are installed, but not the one this release pairs with.
 		if (effectivePin(loadConfig())) throw notInstalledError();
@@ -1149,35 +1654,55 @@ export function crimsonPath(): string {
 	return resolveInstalledPath(false) as string;
 }
 
+export interface EnsureInstalledOptions {
+	autoDownload?: boolean;
+	lockTimeoutMs?: number;
+}
+
 /**
  * Resolve the active browser, downloading it first when nothing usable is
- * installed. The async counterpart to the Python twin's crimson_path().
+ * installed. Acquires a cross-process lock at `<installDir>/.crimson-download.lock`
+ * so concurrent workers wait on a single download instead of racing.
  */
-export async function ensureCrimsonInstalled(): Promise<string> {
-	const found = resolveInstalledPath(true);
+export async function ensureCrimsonInstalled(
+	options?: EnsureInstalledOptions,
+): Promise<string> {
+	const canDownload = isAutoDownloadEnabled(options?.autoDownload);
+	const found = resolveInstalledPath(canDownload);
 	if (found !== null) return found;
 
-	const fetcher = await pkgmanDeps.newFetcher();
-	await fetcher.install();
+	const installDir = pkgmanDeps.installDir();
+	return withDownloadLock(
+		installDir,
+		async () => {
+			// Another worker may have completed the install while we waited.
+			const afterWait = resolveInstalledPath(true);
+			if (afterWait !== null) return afterWait;
 
-	// Re-check rather than recurse.
-	//
-	// If the newest published build is still below the floor -- a library
-	// published ahead of its browser release, or a repos source that does not
-	// carry it -- install() is a no-op ("already installed") and recursing here
-	// spun ~1000 fetch attempts into a stack overflow, having hammered the
-	// GitHub API into a rate limit on the way. Say what is actually wrong.
-	const active = getActivePath();
-	if (active && Version.fromPath(active).isSupported()) {
-		return active;
-	}
-	if (fs.existsSync(INSTALL_DIR) && rootInstallSupported()) {
-		return INSTALL_DIR;
-	}
-	throw new UnsupportedVersion(
-		"No available Crimson build satisfies this library's minimum " +
-			`(${CONSTRAINTS.MIN_VERSION}). The matching browser release may not be ` +
-			"published yet; wait for it, or install an older crimson release.",
+			const fetcher = await pkgmanDeps.newFetcher();
+			await fetcher.install();
+
+			// Re-check rather than recurse.
+			//
+			// If the newest published build is still below the floor -- a library
+			// published ahead of its browser release, or a repos source that does not
+			// carry it -- install() is a no-op ("already installed") and recursing here
+			// spun ~1000 fetch attempts into a stack overflow, having hammered the
+			// GitHub API into a rate limit on the way. Say what is actually wrong.
+			const active = getActivePath();
+			if (active && Version.fromPath(active).isSupported()) {
+				return active;
+			}
+			if (fs.existsSync(installDir) && rootInstallSupported()) {
+				return installDir;
+			}
+			throw new UnsupportedVersion(
+				"No available Crimson build satisfies this library's minimum " +
+					`(${CONSTRAINTS.MIN_VERSION}). The matching browser release may not be ` +
+					"published yet; wait for it, or install an older crimson release.",
+			);
+		},
+		{ timeoutMs: options?.lockTimeoutMs },
 	);
 }
 

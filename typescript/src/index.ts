@@ -1,7 +1,8 @@
 /**
  * Public API. Mirrors python/src/crimson/__init__.py (Crimson, NewBrowser,
- * NewContext, their Async* twins, DefaultAddons, launch_options), plus the
- * package-management and server helpers the TS port has always exported.
+ * NewContext, their Async* twins, ProfileManager, ContextPool, SessionManager,
+ * DefaultAddons, launch_options), plus the package-management and server
+ * helpers the TS port has always exported.
  */
 import "./node-floor.js";
 
@@ -18,6 +19,13 @@ export {
 	AsyncNewBrowser,
 	AsyncNewContext,
 } from "./async_api.js";
+export {
+	type CheckStatus,
+	type DoctorCheck,
+	type DoctorOptions,
+	type DoctorReport,
+	runDoctor,
+} from "./doctor.js";
 export * from "./exceptions.js";
 export { Screen } from "./fingerprints.js";
 export {
@@ -45,12 +53,38 @@ export {
 export { INSTALL_DIR, OS_NAME } from "./paths.js";
 export { CrimsonFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
 export {
+	type AcquireContextOptions,
+	AsyncContextPool,
+	AsyncSessionManager,
 	ContextPool,
 	type ContextPoolOptions,
 	type ContextPoolStats,
+	type OpenProfileOptions,
 	type PooledContextLease,
+	type ProxyStrategy,
+	SessionManager,
+	type SessionManagerOptions,
+	type SessionManagerStats,
 } from "./pool.js";
 export { PRODUCT } from "./product.js";
+export {
+	CrimsonProfile,
+	type FingerprintDrawFn,
+	type ProfileCloneOptions,
+	type ProfileCreateOptions,
+	type ProfileData,
+	type ProfileExportOptions,
+	type ProfileImportOptions,
+	type ProfileLaunchOptions,
+	ProfileLock,
+	ProfileLockedError,
+	type ProfileLockMetadata,
+	ProfileManager,
+	type ProfileManagerOptions,
+	type ProfileUpdateOptions,
+	type SerializedScreenBounds,
+	validateProfileId,
+} from "./profiles.js";
 export {
 	attachPuppeteerProxyAuth,
 	buildPuppeteerLaunchOptions,

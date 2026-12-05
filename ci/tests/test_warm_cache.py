@@ -215,7 +215,7 @@ def test_select_warm_artifact_skips_unfinished_1day_artifacts() -> None:
             "expired": False,
             "size_in_bytes": 2_437_000_000,
             "created_at": "2026-12-04T20:00:00Z",
-            "expires_at": "2026-12-11T20:00:00Z",
+            "expires_at": "2027-01-03T20:00:00Z",
             "workflow_run": {"id": 888, "head_sha": "bbb"},
         },
     ]
@@ -273,6 +273,12 @@ def test_workflows_and_build_stage_yaml_valid() -> None:
     ):
         data = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
         assert isinstance(data, dict)
+
+    action = yaml.safe_load((REPO_ROOT / ".github/actions/build-stage/action.yml").read_text(encoding="utf-8"))
+    upload_out = next(
+        s for s in action["runs"]["steps"] if s.get("name") == "Hand out/ to the next job"
+    )
+    assert upload_out["with"]["retention-days"] == "${{ steps.build.outputs.finished == 'true' && 30 || 1 }}"
 
     custom = yaml.safe_load((REPO_ROOT / ".github/workflows/build-custom.yml").read_text(encoding="utf-8"))
     assert custom[True]["workflow_dispatch"]["inputs"]["fast_link"]["default"] is False

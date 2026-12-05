@@ -3,7 +3,7 @@ requires = ["poetry-core>=1.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
-name = "crimson"
+name = "crimsonbrowser"
 version = "0.2.0"
 description = "Wrapper around Playwright to help launch Crimson"
 # Crimson's launcher is derived from the Camoufox Python launcher (MIT, daijro
@@ -14,6 +14,7 @@ repository = "https://github.com/Lixense/Crimson"
 readme = "README.md"
 packages = [
     { include = "crimson", from = "src" },
+    { include = "crimsonbrowser", from = "src" },
 ]
 keywords = [
     "client",
@@ -62,6 +63,7 @@ geoip = ["maxminddb"]
 
 [tool.poetry.scripts]
 crimson = "crimson.__main__:cli"
+crimsonbrowser = "crimsonbrowser.__main__:cli"
 
 [tool.pytest.ini_options]
 # Test the in-tree package, whatever crimson is installed.

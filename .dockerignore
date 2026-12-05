@@ -1,0 +1,34 @@
+# VCS, CI, and editor metadata
+.git
+.github
+.gemini
+.gitignore
+.env
+.env.*
+
+# Heavy browser source trees, patches, build artifacts, and tests
+browser
+ci
+docs
+dotnet
+scripts
+tests
+
+# Local scratch/notes files
+file.txt
+update.md
+passnopass.md
+
+# Python build/test caches
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+python/dist
+python/tests
+
+# Node / TypeScript build caches (rebuilt inside the container)
+typescript/node_modules
+typescript/dist
+typescript/tests

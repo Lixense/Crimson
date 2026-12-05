@@ -4,7 +4,6 @@
  * TypeScript twin of python/src/crimson/multiversion.py.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { finished } from "node:stream/promises";
 import { flattenSingleRoot, unzip, verifySha256 } from "camoucore/download.js";
@@ -17,10 +16,13 @@ import {
 	type AvailableVersion,
 	type CrimsonFetcher,
 	clearQuarantineAndMotw,
+	fetchSha256Sidecar,
 	formatAssetDate,
 	makeExecutable,
+	pkgmanDeps,
 	RepoConfig,
 	Version,
+	withDownloadLock,
 } from "./pkgman.js";
 import { comparePyStr } from "./pycompat.js";
 
@@ -31,6 +33,49 @@ export const REPO_CACHE_FILE: string = path.join(
 	"repo_cache.json",
 );
 export const COMPAT_FLAG: string = path.join(INSTALL_DIR, ".0.5_FLAG");
+
+function currentInstallDir(): string {
+	return pkgmanDeps.installDir();
+}
+function currentBrowsersDir(): string {
+	const root = currentInstallDir();
+	return root === INSTALL_DIR ? BROWSERS_DIR : path.join(root, "browsers");
+}
+function currentConfigFile(): string {
+	const root = currentInstallDir();
+	return root === INSTALL_DIR ? CONFIG_FILE : path.join(root, "config.json");
+}
+function currentRepoCacheFile(): string {
+	const root = currentInstallDir();
+	return root === INSTALL_DIR
+		? REPO_CACHE_FILE
+		: path.join(root, "repo_cache.json");
+}
+function currentCompatFlag(): string {
+	const root = currentInstallDir();
+	return root === INSTALL_DIR ? COMPAT_FLAG : path.join(root, ".0.5_FLAG");
+}
+
+function writeFileAtomic(dest: string, data: string): void {
+	const dir = path.dirname(dest);
+	fs.mkdirSync(dir, { recursive: true });
+	const tmp = path.join(
+		dir,
+		`.${path.basename(dest)}.${process.pid}.${Date.now()}.tmp`,
+	);
+	try {
+		fs.writeFileSync(tmp, data);
+		fs.renameSync(tmp, dest);
+	} finally {
+		if (fs.existsSync(tmp)) {
+			try {
+				fs.unlinkSync(tmp);
+			} catch {
+				// Ignore cleanup races.
+			}
+		}
+	}
+}
 
 export interface CrimsonConfig {
 	active_version?: string | null;
@@ -45,9 +90,10 @@ export interface CrimsonConfig {
  * Load user config from disk, or return an empty object.
  */
 export function loadConfig(): CrimsonConfig {
-	if (fs.existsSync(CONFIG_FILE)) {
+	const configFile = currentConfigFile();
+	if (fs.existsSync(configFile)) {
 		try {
-			return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf-8"));
+			return JSON.parse(fs.readFileSync(configFile, "utf-8"));
 		} catch {
 			// Corrupt config: treat as absent, exactly as the Python twin does.
 		}
@@ -63,11 +109,10 @@ export function getDefaultChannel(): string {
 }
 
 /**
- * Save user config to disk.
+ * Save user config to disk atomically.
  */
 export function saveConfig(config: CrimsonConfig): void {
-	fs.mkdirSync(INSTALL_DIR, { recursive: true });
-	fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+	writeFileAtomic(currentConfigFile(), JSON.stringify(config, null, 2));
 }
 
 export interface CachedVersion {
@@ -92,9 +137,10 @@ export interface RepoCache {
  * Load cached repo data from disk.
  */
 export function loadRepoCache(): RepoCache {
-	if (fs.existsSync(REPO_CACHE_FILE)) {
+	const cacheFile = currentRepoCacheFile();
+	if (fs.existsSync(cacheFile)) {
 		try {
-			return JSON.parse(fs.readFileSync(REPO_CACHE_FILE, "utf-8"));
+			return JSON.parse(fs.readFileSync(cacheFile, "utf-8"));
 		} catch {
 			// Corrupt cache: treat as absent.
 		}
@@ -103,11 +149,10 @@ export function loadRepoCache(): RepoCache {
 }
 
 /**
- * Save repo cache to disk.
+ * Save repo cache to disk atomically.
  */
 export function saveRepoCache(cache: RepoCache): void {
-	fs.mkdirSync(INSTALL_DIR, { recursive: true });
-	fs.writeFileSync(REPO_CACHE_FILE, JSON.stringify(cache, null, 2));
+	writeFileAtomic(currentRepoCacheFile(), JSON.stringify(cache, null, 2));
 }
 
 /**
@@ -278,19 +323,21 @@ function findInstalledByBuild(
 export function listInstalled(): InstalledVersion[] {
 	const installed: InstalledVersion[] = [];
 	const active = loadConfig().active_version;
+	const browsersDir = currentBrowsersDir();
 
-	if (!fs.existsSync(BROWSERS_DIR)) return installed;
+	if (!fs.existsSync(browsersDir)) return installed;
 
-	for (const repoEntry of fs.readdirSync(BROWSERS_DIR, {
+	for (const repoEntry of fs.readdirSync(browsersDir, {
 		withFileTypes: true,
 	})) {
 		if (!repoEntry.isDirectory() || repoEntry.name.startsWith(".")) continue;
-		const repoDir = path.join(BROWSERS_DIR, repoEntry.name);
+		const repoDir = path.join(browsersDir, repoEntry.name);
 
 		for (const versionEntry of fs.readdirSync(repoDir, {
 			withFileTypes: true,
 		})) {
-			if (!versionEntry.isDirectory()) continue;
+			if (!versionEntry.isDirectory() || versionEntry.name.startsWith("."))
+				continue;
 			const versionDir = path.join(repoDir, versionEntry.name);
 			const versionJson = path.join(versionDir, "version.json");
 			if (!fs.existsSync(versionJson)) continue;
@@ -358,7 +405,7 @@ export function getActivePath(): string | null {
 	}
 
 	if (active) {
-		const activePath = path.join(INSTALL_DIR, active);
+		const activePath = path.join(currentInstallDir(), active);
 		if (
 			fs.existsSync(activePath) &&
 			fs.existsSync(path.join(activePath, "version.json"))
@@ -422,120 +469,182 @@ export function findInstalledVersion(specifier: string): string | null {
 /**
  * Install to browsers/{repoName}/{version}-{build}-{sha8}; the suffix is
  * omitted when the release carries no sha.
+ *
+ * Uses a cross-process download lock, optional `.sha256` sidecar verification,
+ * and an atomic same-filesystem staging directory swap so interrupted downloads
+ * never leave a half-extracted installation behind.
  */
 export async function installVersioned(
 	fetcher: CrimsonFetcher,
 	replace: boolean = false,
 ): Promise<boolean> {
-	const repoName = getRepoName(fetcher.githubRepo);
-	const sha8 = fetcher._selectedVersion?.sha256
-		? fetcher._selectedVersion.sha8
-		: fetcher.installedSha8;
-	const versionFolder = versionFolderName(fetcher.version, fetcher.build, sha8);
-	const installPath = path.join(BROWSERS_DIR, repoName, versionFolder);
+	const rootDir = currentInstallDir();
+	const browsersDir = currentBrowsersDir();
+	const compatFlag = currentCompatFlag();
 
-	if (
-		fs.existsSync(installPath) &&
-		fs.existsSync(path.join(installPath, "version.json"))
-	) {
-		if (!replace) {
-			const installedV = findInstalledByBuild(fetcher.build, repoName);
-			let changeMsg = "";
-			if (installedV && fetcher._selectedVersion) {
-				const changes = installedV.getChanges(fetcher._selectedVersion);
-				if (changes.length) changeMsg = ` (${changes.join(", ")})`;
-			}
-
-			rprint(
-				`Version v${fetcher.verstr} already installed${changeMsg}.`,
-				"yellow",
-			);
-			rprint(
-				changeMsg
-					? "Use --replace to update with the new release."
-					: "Use --replace to reinstall.",
-				"yellow",
-			);
-			if (!loadConfig().active_version) {
-				setActive(`browsers/${repoName}/${versionFolder}`);
-			}
-			return false;
-		}
-		rprint(`Replacing: ${installPath}`, "yellow");
-		fs.rmSync(installPath, { recursive: true, force: true });
-	}
-
-	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-"));
-	const tempFilePath = path.join(tempDir, "crimson.zip");
-
-	try {
-		fs.mkdirSync(installPath, { recursive: true });
-
-		const tempFileStream = fs.createWriteStream(tempFilePath);
-		// finished() listens for the stream's 'error' from the start. Without a
-		// listener, a failed write (disk full) is an uncaught 'error' event that
-		// kills the process before the catch below can remove the partial
-		// install.
-		const written = finished(tempFileStream);
-		written.catch(() => {}); // awaited below; a download error wins
-		try {
-			// Through the instance's class, as Python's fetcher.download_file(),
-			// so a subclass can override it.
-			await (fetcher.constructor as typeof CrimsonFetcher).downloadFile(
-				tempFileStream,
-				fetcher.url,
-			);
-		} finally {
-			tempFileStream.end();
-		}
-		await written;
-
-		const expectedSha = fetcher._selectedVersion
-			? fetcher._selectedVersion.sha256
-			: fetcher.installedSha256;
-		verifySha256(tempFilePath, expectedSha, `Crimson v${fetcher.verstr}`);
-
-		rprint(`Extracting Crimson: ${installPath}`);
-		unzip(tempFilePath, installPath);
-		flattenSingleRoot(installPath);
-
-		const metadata = fetcher._selectedVersion
-			? fetcher._selectedVersion.toMetadata()
-			: {
-					version: fetcher.version,
-					build: fetcher.build,
-					prerelease: fetcher.isPrerelease,
-					sha256: fetcher.installedSha256 ?? null,
-					created_at: fetcher.installedCreatedAt ?? null,
-					interface: fetcher.installedInterface,
-				};
-		fs.writeFileSync(
-			path.join(installPath, "version.json"),
-			JSON.stringify(metadata),
+	return withDownloadLock(rootDir, async () => {
+		const repoName = getRepoName(fetcher.githubRepo);
+		const sha8 = fetcher._selectedVersion?.sha256
+			? fetcher._selectedVersion.sha8
+			: fetcher.installedSha8;
+		const versionFolder = versionFolderName(
+			fetcher.version,
+			fetcher.build,
+			sha8,
 		);
+		const parentDir = path.join(browsersDir, repoName);
+		const installPath = path.join(parentDir, versionFolder);
 
-		if (OS_NAME !== "win") {
-			makeExecutable(installPath);
+		if (
+			fs.existsSync(installPath) &&
+			fs.existsSync(path.join(installPath, "version.json"))
+		) {
+			if (!replace) {
+				const installedV = findInstalledByBuild(fetcher.build, repoName);
+				let changeMsg = "";
+				if (installedV && fetcher._selectedVersion) {
+					const changes = installedV.getChanges(fetcher._selectedVersion);
+					if (changes.length) changeMsg = ` (${changes.join(", ")})`;
+				}
+
+				rprint(
+					`Version v${fetcher.verstr} already installed${changeMsg}.`,
+					"yellow",
+				);
+				rprint(
+					changeMsg
+						? "Use --replace to update with the new release."
+						: "Use --replace to reinstall.",
+					"yellow",
+				);
+				if (!loadConfig().active_version) {
+					setActive(`browsers/${repoName}/${versionFolder}`);
+				}
+				return false;
+			}
+			rprint(`Replacing: ${installPath}`, "yellow");
 		}
-		clearQuarantineAndMotw(installPath);
 
-		setActive(`browsers/${repoName}/${versionFolder}`);
+		fs.mkdirSync(parentDir, { recursive: true });
+		const stagingDir = fs.mkdtempSync(
+			path.join(parentDir, `.${versionFolder}.staging-`),
+		);
+		const tempFilePath = path.join(
+			parentDir,
+			`.${versionFolder}.${process.pid}.${Date.now()}.zip.tmp`,
+		);
+		let backupDir: string | null = null;
 
-		// Mark the install dir as compatible with this version
-		fs.writeFileSync(COMPAT_FLAG, "");
+		try {
+			const tempFileStream = fs.createWriteStream(tempFilePath);
+			// finished() listens for the stream's 'error' from the start. Without a
+			// listener, a failed write (disk full) is an uncaught 'error' event that
+			// kills the process before the catch below can remove the partial
+			// install.
+			const written = finished(tempFileStream);
+			written.catch(() => {}); // awaited below; a download error wins
+			try {
+				// Through the instance's class, as Python's fetcher.download_file(),
+				// so a subclass can override it.
+				await (fetcher.constructor as typeof CrimsonFetcher).downloadFile(
+					tempFileStream,
+					fetcher.url,
+				);
+			} finally {
+				tempFileStream.end();
+			}
+			await written;
 
-		rprint(`\nCrimson v${fetcher.verstr} installed.`, "green");
-		rprint(`Path: ${installPath}`, "green");
-		return true;
-	} catch (error) {
-		rprint(`Error: ${error}`, "red");
-		if (fs.existsSync(installPath)) {
-			fs.rmSync(installPath, { recursive: true, force: true });
+			let expectedSha = fetcher._selectedVersion
+				? fetcher._selectedVersion.sha256
+				: fetcher.installedSha256;
+			if (!expectedSha) {
+				const sha256Url = fetcher._selectedVersion
+					? fetcher._selectedVersion.sha256Url
+					: fetcher.installedSha256Url;
+				const assetName = fetcher._selectedVersion
+					? fetcher._selectedVersion.assetName
+					: fetcher.installedAssetName;
+				if (sha256Url) {
+					expectedSha = await fetchSha256Sidecar(sha256Url, assetName);
+				}
+			}
+			verifySha256(tempFilePath, expectedSha, `Crimson v${fetcher.verstr}`);
+
+			rprint(`Extracting Crimson: ${installPath}`);
+			unzip(tempFilePath, stagingDir);
+			flattenSingleRoot(stagingDir);
+
+			const metadata = fetcher._selectedVersion
+				? {
+						...fetcher._selectedVersion.toMetadata(),
+						sha256: expectedSha ?? fetcher._selectedVersion.toMetadata().sha256,
+					}
+				: {
+						version: fetcher.version,
+						build: fetcher.build,
+						prerelease: fetcher.isPrerelease,
+						sha256: expectedSha ?? fetcher.installedSha256 ?? null,
+						created_at: fetcher.installedCreatedAt ?? null,
+						interface: fetcher.installedInterface,
+					};
+			writeFileAtomic(
+				path.join(stagingDir, "version.json"),
+				JSON.stringify(metadata),
+			);
+
+			if (OS_NAME !== "win") {
+				makeExecutable(stagingDir);
+			}
+			clearQuarantineAndMotw(stagingDir);
+
+			// Atomic same-filesystem directory swap.
+			if (fs.existsSync(installPath)) {
+				backupDir = path.join(
+					parentDir,
+					`.${versionFolder}.old-${process.pid}`,
+				);
+				if (fs.existsSync(backupDir)) {
+					fs.rmSync(backupDir, { recursive: true, force: true });
+				}
+				fs.renameSync(installPath, backupDir);
+			}
+			try {
+				fs.renameSync(stagingDir, installPath);
+			} catch (renameErr) {
+				if (
+					backupDir &&
+					fs.existsSync(backupDir) &&
+					!fs.existsSync(installPath)
+				) {
+					fs.renameSync(backupDir, installPath);
+				}
+				throw renameErr;
+			}
+			if (backupDir && fs.existsSync(backupDir)) {
+				fs.rmSync(backupDir, { recursive: true, force: true });
+			}
+
+			setActive(`browsers/${repoName}/${versionFolder}`);
+
+			// Mark the install dir as compatible with this version
+			fs.writeFileSync(compatFlag, "");
+
+			rprint(`\nCrimson v${fetcher.verstr} installed.`, "green");
+			rprint(`Path: ${installPath}`, "green");
+			return true;
+		} catch (error) {
+			rprint(`Error: ${error}`, "red");
+			throw error;
+		} finally {
+			if (fs.existsSync(tempFilePath)) {
+				fs.rmSync(tempFilePath, { force: true });
+			}
+			if (fs.existsSync(stagingDir)) {
+				fs.rmSync(stagingDir, { recursive: true, force: true });
+			}
 		}
-		throw error;
-	} finally {
-		fs.rmSync(tempDir, { recursive: true, force: true });
-	}
+	});
 }
 
 /**

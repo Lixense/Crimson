@@ -108,21 +108,28 @@ public sealed record ProxyOptions
 }
 
 /// <summary>
-/// Launch configuration mirroring the Python and TypeScript Crimson / Crimson launchers.
+/// Launch configuration mirroring the Python and TypeScript CrimsonBrowser launchers.
 /// </summary>
 public sealed class LaunchOptions
 {
     /// <summary>
     /// Path to the Crimson browser binary. Falls back to <c>CRIMSON_EXECUTABLE_PATH</c>
-    /// or <c>CRIMSON_EXECUTABLE_PATH</c>.
+    /// or an installed binary in the local Crimson cache.
     /// </summary>
     public string? ExecutablePath { get; set; }
 
     /// <summary>
-    /// Commercial license key passed to the browser via <c>CRIMSON_LICENSE_KEY</c>.
+    /// Commercial license key passed to the browser via <c>CRIMSON_LICENSE_KEY</c>
+    /// and sent as a bearer token when fetching binaries from a commercial CDN.
     /// Falls back to the process environment's <c>CRIMSON_LICENSE_KEY</c>.
     /// </summary>
     public string? LicenseKey { get; set; }
+
+    /// <summary>
+    /// Custom commercial CDN release or archive URL override (<c>CRIMSON_DOWNLOAD_URL</c>).
+    /// Falls back to the process environment's <c>CRIMSON_DOWNLOAD_URL</c>.
+    /// </summary>
+    public string? DownloadUrl { get; set; }
 
     /// <summary>Target OS identity: <c>windows</c>, <c>macos</c>, or <c>linux</c>.</summary>
     public string? Os { get; set; }

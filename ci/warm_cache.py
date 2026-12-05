@@ -129,6 +129,10 @@ def compute_gn_args_sha256(
         return ""
     env = dict(os.environ)
     env["CRIMSON_FAST_LINK"] = "1" if _resolve_fast_link(fast_link) else "0"
+    # Licensing args only change //base defines (0058), not global compiler
+    # flags — strip CRIMSON_LICENSE_PUBKEY here so toggling or rotating the
+    # Ed25519 key reuses the warm out/ cache (~15-25 min) instead of cold-rebuilding.
+    env.pop("CRIMSON_LICENSE_PUBKEY", None)
     proc = subprocess.run(
         ["bash", str(gn_script), target, arch],
         cwd=repo_root,
@@ -177,12 +181,16 @@ def compute_manifest(
         if plist.is_file():
             mac_sdk_hash = _sha256_file(plist)
 
+    pubkey_val = os.environ.get("CRIMSON_LICENSE_PUBKEY", "").strip()
+    license_pubkey_hash = hashlib.sha256(pubkey_val.encode("utf-8")).hexdigest() if pubkey_val else ""
+
     return {
         "version": up["version"],
         "target": target,
         "arch": arch,
         "fast_link": is_fast,
         "gn_args_sha256": gn_hash,
+        "license_pubkey_sha256": license_pubkey_hash,
         "win_toolchain_sha256": win_tc_hash,
         "mac_sdk_sha256": mac_sdk_hash,
         "files": files,
@@ -401,6 +409,17 @@ def apply_warm_timestamps(
             shutil.rmtree(src / "out", ignore_errors=True)
             return False
         dirty = dirty_paths_from_manifests(old_files, current["files"])  # type: ignore[arg-type]
+        if str(old.get("license_pubkey_sha256") or "") != str(current.get("license_pubkey_sha256") or ""):
+            dirty.update(
+                {
+                    "base/BUILD.gn",
+                    "base/crimson_license.h",
+                    "base/crimson_license.cc",
+                    "base/crimson_config.cc",
+                    "chrome/app/chrome_main_delegate.cc",
+                    "content/browser/browser_main_loop.cc",
+                }
+            )
         count = touch_paths(src, dirty)
         print(
             f"[warm-cache] manifest matched {current['version']} (gn={cur_gn[:12]}, fast_link={is_fast}); "

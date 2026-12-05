@@ -43,6 +43,9 @@ on:
       toolchain_key:
         description: encrypts the toolchain artifact (windows and macos)
         required: false
+      license_pubkey:
+        description: 64-hex Ed25519 public key for Patch 0058 C++ licensing
+        required: false
 
 permissions: {}
 
@@ -120,6 +123,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-2:
     name: Stage 2 (${{ inputs.target }} ${{ inputs.arch }})
@@ -148,6 +152,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-3:
     name: Stage 3 (${{ inputs.target }} ${{ inputs.arch }})
@@ -176,6 +181,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-4:
     name: Stage 4 (${{ inputs.target }} ${{ inputs.arch }})
@@ -204,6 +210,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-5:
     name: Stage 5 (${{ inputs.target }} ${{ inputs.arch }})
@@ -232,6 +239,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-6:
     name: Stage 6 (${{ inputs.target }} ${{ inputs.arch }})
@@ -260,6 +268,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-7:
     name: Stage 7 (${{ inputs.target }} ${{ inputs.arch }})
@@ -288,6 +297,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-8:
     name: Stage 8 (${{ inputs.target }} ${{ inputs.arch }})
@@ -316,6 +326,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-9:
     name: Stage 9 (${{ inputs.target }} ${{ inputs.arch }})
@@ -344,6 +355,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-10:
     name: Stage 10 (${{ inputs.target }} ${{ inputs.arch }})
@@ -372,6 +384,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-11:
     name: Stage 11 (${{ inputs.target }} ${{ inputs.arch }})
@@ -400,6 +413,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-12:
     name: Stage 12 (${{ inputs.target }} ${{ inputs.arch }})
@@ -428,6 +442,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-13:
     name: Stage 13 (${{ inputs.target }} ${{ inputs.arch }})
@@ -456,6 +471,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-14:
     name: Stage 14 (${{ inputs.target }} ${{ inputs.arch }})
@@ -484,6 +500,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-15:
     name: Stage 15 (${{ inputs.target }} ${{ inputs.arch }})
@@ -512,6 +529,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   stage-16:
     name: Stage 16 (${{ inputs.target }} ${{ inputs.arch }})
@@ -540,6 +558,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           github-token: ${{ github.token }}
           fast-link: ${{ inputs.fast_link && 'true' || 'false' }}
+          license-pubkey: ${{ secrets.license_pubkey }}
 
   package:
     name: Package (${{ inputs.target }} ${{ inputs.arch }})

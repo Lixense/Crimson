@@ -26,6 +26,11 @@ on:
         required: false
         default: false
         type: boolean
+      enable_licensing:
+        description: "Compile Patch 0058 C++ Ed25519 network licensing using CRIMSON_LICENSE_PUBKEY secret"
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -44,3 +49,4 @@ jobs:
       fast_link: ${{ inputs.fast_link }}
     secrets:
       toolchain_key: ${{ secrets.CRIMSON_TOOLCHAIN_KEY || secrets.CAMOUWOLF_TOOLCHAIN_KEY }}
+      license_pubkey: ${{ inputs.enable_licensing && secrets.CRIMSON_LICENSE_PUBKEY || '' }}

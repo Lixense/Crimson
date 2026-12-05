@@ -33,6 +33,10 @@ inputs:
     description: "true to disable ThinLTO (CRIMSON_FAST_LINK=1) and isolate warm cache as out-fast-<target>-<arch>"
     required: false
     default: "false"
+  license-pubkey:
+    description: "64-hex Ed25519 public key to enable Patch 0058 C++ licensing (CRIMSON_LICENSE_PUBKEY)"
+    required: false
+    default: ""
 
 outputs:
   finished:
@@ -45,10 +49,15 @@ runs:
     - name: Start the clock
       if: inputs.finished != 'true'
       shell: bash
+      env:
+        LICENSE_PUBKEY: ${{ inputs.license-pubkey }}
       run: |
         echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
         if [ "${{ inputs.fast-link }}" = "true" ]; then
           echo "CRIMSON_FAST_LINK=1" >> "$GITHUB_ENV"
+        fi
+        if [ -n "$LICENSE_PUBKEY" ]; then
+          echo "CRIMSON_LICENSE_PUBKEY=$LICENSE_PUBKEY" >> "$GITHUB_ENV"
         fi
 
     - uses: ./.github/actions/build-host

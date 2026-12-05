@@ -140,15 +140,20 @@ def test_warm_cache_tracks_crimson_license_and_pubkey(tmp_path: Path, monkeypatc
 
     monkeypatch.delenv("CRIMSON_LICENSE_PUBKEY", raising=False)
     h_off = warm_cache.compute_gn_args_sha256("linux", "x86_64", REPO, fast_link=False)
-    assert len(h_off) == 64
+    m_off = warm_cache.compute_manifest(tmp_path, "linux", "x86_64", REPO, fast_link=False)
+    assert len(h_off) == 64 and m_off["license_pubkey_sha256"] == ""
 
+    # Toggling or rotating CRIMSON_LICENSE_PUBKEY must NOT change base gn_args_sha256
+    # (so warm out/Crimson is preserved), while license_pubkey_sha256 tracks the key.
     monkeypatch.setenv("CRIMSON_LICENSE_PUBKEY", _VALID_PUBKEY_A)
     h_a = warm_cache.compute_gn_args_sha256("linux", "x86_64", REPO, fast_link=False)
-    assert len(h_a) == 64 and h_a != h_off
+    m_a = warm_cache.compute_manifest(tmp_path, "linux", "x86_64", REPO, fast_link=False)
+    assert h_a == h_off and len(str(m_a["license_pubkey_sha256"])) == 64
 
     monkeypatch.setenv("CRIMSON_LICENSE_PUBKEY", _VALID_PUBKEY_B)
     h_b = warm_cache.compute_gn_args_sha256("linux", "x86_64", REPO, fast_link=False)
-    assert len(h_b) == 64 and h_b != h_a and h_b != h_off
+    m_b = warm_cache.compute_manifest(tmp_path, "linux", "x86_64", REPO, fast_link=False)
+    assert h_b == h_off and m_b["license_pubkey_sha256"] != m_a["license_pubkey_sha256"]
 
 
 def test_cpp_license_wire_contract_and_anti_tamper() -> None:

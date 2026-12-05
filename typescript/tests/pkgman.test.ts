@@ -11,6 +11,7 @@ import {
 } from "../src/paths.js";
 import {
 	AvailableVersion,
+	clearQuarantineAndMotw,
 	formatAssetDate,
 	pkgmanDeps,
 	RepoConfig,
@@ -227,5 +228,84 @@ describe("parseSemver", () => {
 	])("%s parses as its release", async (raw, expected) => {
 		const { parseSemver } = await import("../src/pkgman.js");
 		expect(parseSemver(raw)).toEqual(expected);
+	});
+});
+
+describe("clearQuarantineAndMotw", () => {
+	it("runs xattr -dr com.apple.quarantine on darwin and ignores errors", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-q-mac-"));
+		try {
+			const calls: Array<[string, readonly string[] | undefined]> = [];
+			clearQuarantineAndMotw(dir, {
+				platform: "darwin",
+				exec: ((file: string, args?: readonly string[]) => {
+					calls.push([file, args]);
+					throw new Error("xattr exit 1 (attribute absent)");
+				}) as never,
+			});
+			expect(calls).toEqual([["xattr", ["-dr", "com.apple.quarantine", dir]]]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("removes :Zone.Identifier ADS on .exe and .dll files on win32", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-q-win-"));
+		try {
+			const sub = path.join(dir, "nested");
+			fs.mkdirSync(sub, { recursive: true });
+			const exe = path.join(dir, "crimson.exe");
+			const dll = path.join(sub, "CHROME.DLL");
+			const pak = path.join(dir, "resources.pak");
+			fs.writeFileSync(exe, "MZ");
+			fs.writeFileSync(dll, "MZ");
+			fs.writeFileSync(pak, "pak");
+
+			const unlinked: string[] = [];
+			clearQuarantineAndMotw(dir, {
+				platform: "win32",
+				unlink: (target) => {
+					unlinked.push(target);
+					throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+				},
+			});
+			expect(unlinked.sort()).toEqual(
+				[`${exe}:Zone.Identifier`, `${dll}:Zone.Identifier`].sort(),
+			);
+
+			if (process.platform === "win32") {
+				const ads = `${exe}:Zone.Identifier`;
+				fs.writeFileSync(ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+				expect(fs.existsSync(ads)).toBe(true);
+				clearQuarantineAndMotw(dir);
+				expect(fs.existsSync(ads)).toBe(false);
+				expect(fs.existsSync(exe)).toBe(true);
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("is a no-op on linux and missing directories", () => {
+		const exec = vi.fn();
+		const unlink = vi.fn();
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-q-lin-"));
+		try {
+			fs.writeFileSync(path.join(dir, "crimson.exe"), "MZ");
+			clearQuarantineAndMotw(dir, {
+				platform: "linux",
+				exec: exec as never,
+				unlink,
+			});
+			clearQuarantineAndMotw(path.join(dir, "does-not-exist"), {
+				platform: "darwin",
+				exec: exec as never,
+				unlink,
+			});
+			expect(exec).not.toHaveBeenCalled();
+			expect(unlink).not.toHaveBeenCalled();
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

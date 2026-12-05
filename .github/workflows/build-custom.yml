@@ -27,15 +27,15 @@ on:
         default: false
         type: boolean
 
-permissions:
-  contents: read
-  actions: read
+permissions: {}
 
 jobs:
   build:
     permissions:
       contents: read
       actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/build-browser.yml
     with:
       target: ${{ inputs.target }}

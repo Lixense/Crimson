@@ -7,10 +7,11 @@
 #                                 [--skip-build] [--no-release]
 #
 # Env:
-#   CRIMSON_BUILD_DIR   checkout location (default .crimson-build)
-#   CRIMSON_OUT         the out/ directory name (default Crimson)
-#   CRIMSON_RELEASE_TAG pin the tag (default v<version>-<YYYYMMDD>)
-#   GITHUB_TOKEN      needed unless --no-release
+#   CRIMSON_BUILD_DIR       checkout location (default .crimson-build)
+#   CRIMSON_OUT             the out/ directory name (default Crimson)
+#   CRIMSON_RELEASE_TAG     pin the tag (default v<version>-<YYYYMMDD>)
+#   CRIMSON_REQUIRE_MAC_SIGN=1  fail if macOS ad-hoc signing tool is missing
+#   GITHUB_TOKEN            needed unless --no-release
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -154,6 +155,26 @@ if [ "$TARGET" = linux ]; then
   chmod +x "$PKG/linux-desktop/install-desktop.sh"
 fi
 
+# Ad-hoc sign a finalized macOS .app bundle deeply so Apple Silicon does not
+# SIGKILL the binary with "Code Signature Invalid". Must run AFTER all edits to
+# Info.plist, Contents/MacOS/, and Contents/Resources/ (so CodeResources seals
+# the exact bundle contents) and BEFORE zipping.
+sign_macos_bundle() {
+  local app="$1"
+  if [ "$(uname -s)" = Darwin ] && command -v codesign >/dev/null 2>&1; then
+    echo "--> ad-hoc signing $app (codesign)"
+    codesign --force --deep --sign - "$app"
+  elif command -v rcodesign >/dev/null 2>&1; then
+    echo "--> ad-hoc signing $app (rcodesign)"
+    rcodesign sign "$app"
+  elif [ "${CRIMSON_REQUIRE_MAC_SIGN:-0}" = 1 ]; then
+    echo "!! CRIMSON_REQUIRE_MAC_SIGN=1 but neither codesign nor rcodesign is on PATH" >&2
+    exit 1
+  else
+    echo "--> warning: rcodesign/codesign not found; leaving $app unsigned" >&2
+  fi
+}
+
 # -------------------------------------------------------- 2b. slim Crimson zip
 # Clean native binary (~200 MB compressed) with Crimson branding only and NO
 # 2.1 GB cross-OS font packs. Placed under browser/dist/crimson/ so CI gates
@@ -163,19 +184,17 @@ CRIMSON_DIST="$DIST/crimson"
 mkdir -p "$CRIMSON_DIST"
 CRIMSON_PREFIX="crimson-${version}-${release}"
 CRIMSON_ARCHIVE="${CRIMSON_PREFIX}-${OS_SHORT}.${ARCH}.zip"
-CRIMSON_PKG="$STAGE/$CRIMSON_PREFIX"
+SLIM_STAGE="$STAGE/.slim"
+mkdir -p "$SLIM_STAGE"
+CRIMSON_PKG="$SLIM_STAGE/$CRIMSON_PREFIX"
 cp -a "$PKG" "$CRIMSON_PKG"
 case "$TARGET" in
   linux)
-    mv "$CRIMSON_PKG/crimson" "$CRIMSON_PKG/crimson"
     rm -rf "$CRIMSON_PKG/linux-desktop"
     ;;
   windows)
-    mv "$CRIMSON_PKG/crimson.exe" "$CRIMSON_PKG/crimson.exe"
     ;;
   macos)
-    mv "$CRIMSON_PKG/Crimson.app" "$CRIMSON_PKG/Crimson.app"
-    mv "$CRIMSON_PKG/Crimson.app/Contents/MacOS/crimson" "$CRIMSON_PKG/Crimson.app/Contents/MacOS/crimson"
     python3 - "$CRIMSON_PKG/Crimson.app/Contents/Info.plist" <<'PY'
 import plistlib, sys
 path = sys.argv[1]
@@ -187,9 +206,10 @@ info["CFBundleDisplayName"] = "Crimson"
 with open(path, "wb") as fh:
     plistlib.dump(info, fh)
 PY
+    sign_macos_bundle "$CRIMSON_PKG/Crimson.app"
     ;;
 esac
-( cd "$STAGE" && zip -qry "$CRIMSON_DIST/$CRIMSON_ARCHIVE" "$CRIMSON_PREFIX" )
+( cd "$SLIM_STAGE" && zip -qry "$CRIMSON_DIST/$CRIMSON_ARCHIVE" "$CRIMSON_PREFIX" )
 ( cd "$CRIMSON_DIST" && sha256sum "$CRIMSON_ARCHIVE" > "$CRIMSON_ARCHIVE.sha256" )
 echo "--> $CRIMSON_DIST/$CRIMSON_ARCHIVE ($(du -h "$CRIMSON_DIST/$CRIMSON_ARCHIVE" | cut -f1))"
 
@@ -203,6 +223,12 @@ if ! python3 "$ROOT/browser/scripts/fetch-fonts.py" --check; then
 fi
 cp -a "$ROOT/browser/bundle/fonts" "$RES/fonts"
 cp -a "$ROOT/browser/bundle/fontconfig" "$RES/fontconfig"
+
+# Sign the full macOS bundle AFTER fonts/fontconfig land in Contents/Resources/
+# so _CodeSignature/CodeResources covers the complete bundle.
+if [ "$TARGET" = macos ]; then
+  sign_macos_bundle "$PKG/Crimson.app"
+fi
 
 # -y keeps symlinks as symlinks: a macOS framework is built from them, and
 # following them would store the framework twice and break its layout.

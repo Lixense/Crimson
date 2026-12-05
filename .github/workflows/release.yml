@@ -80,6 +80,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/tests.yml
     with:
       ref: ${{ github.sha }}
@@ -132,6 +134,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
+      attestations: write
     strategy:
       # Every target builds to the end, so one release run reports every broken
       # target; publish-browser still needs all of them to succeed.

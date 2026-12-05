@@ -20,6 +20,7 @@ from .pkgman import (
     INSTALL_DIR,
     OS_NAME,
     Version,
+    clear_quarantine_and_motw,
     flatten_single_root,
     rprint,
     unzip,
@@ -406,6 +407,7 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
 
         if OS_NAME != 'win':
             os.system(f'chmod -R 755 {shlex.quote(str(install_path))}')  # nosec
+        clear_quarantine_and_motw(install_path)
 
         set_active(f"browsers/{repo_name}/{version_folder}")
 

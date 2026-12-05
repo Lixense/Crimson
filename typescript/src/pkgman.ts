@@ -1274,6 +1274,69 @@ export function makeExecutable(dir: string): void {
 }
 
 /**
+ * Best-effort removal of macOS quarantine xattrs and Windows Mark-of-the-Web ADS
+ * after extracting a downloaded browser archive.
+ *
+ * - macOS (`darwin`): runs `xattr -dr com.apple.quarantine <installDir>`,
+ *   ignoring non-zero exits when the attribute is absent.
+ * - Windows (`win32`): removes `:Zone.Identifier` NTFS alternate data streams
+ *   on extracted `.exe`/`.dll` files without spawning a shell.
+ */
+export function clearQuarantineAndMotw(
+	installDir: string,
+	options?: {
+		platform?: NodeJS.Platform;
+		exec?: typeof execFileSync;
+		unlink?: (filePath: string) => void;
+	},
+): void {
+	if (!fs.existsSync(installDir)) return;
+	const plat = options?.platform ?? process.platform;
+
+	if (plat === "darwin") {
+		const run = options?.exec ?? execFileSync;
+		try {
+			run("xattr", ["-dr", "com.apple.quarantine", installDir], {
+				stdio: "ignore",
+			});
+		} catch {
+			// Best-effort: attribute may be absent or xattr unavailable.
+		}
+		return;
+	}
+
+	if (plat === "win32") {
+		const removeAds = options?.unlink ?? ((p: string) => fs.unlinkSync(p));
+		const stack = [installDir];
+		while (stack.length > 0) {
+			const dir = stack.pop();
+			if (!dir) continue;
+			let entries: fs.Dirent[];
+			try {
+				entries = fs.readdirSync(dir, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				const full = path.join(dir, entry.name);
+				if (entry.isDirectory()) {
+					stack.push(full);
+				} else if (entry.isFile()) {
+					const lower = entry.name.toLowerCase();
+					if (lower.endsWith(".exe") || lower.endsWith(".dll")) {
+						try {
+							removeAds(`${full}:Zone.Identifier`);
+						} catch {
+							// Best-effort: ENOENT when no MOTW stream is present.
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+/**
  * Format an asset timestamp as "Mon D", or "Mon D, YYYY" when the year differs.
  */
 export function formatAssetDate(iso?: string, now?: Date): string {

@@ -548,6 +548,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: The build finished
         if: needs.stage-16.outputs.finished != 'true'
@@ -561,6 +563,21 @@ jobs:
       - uses: ./.github/actions/build-host
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install rcodesign (macOS ad-hoc signing)
+        if: inputs.target == 'macos'
+        run: |
+          version="0.29.0"
+          tarball="apple-codesign-${version}-x86_64-unknown-linux-musl.tar.gz"
+          expected_sha="dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
+          url="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${version}/${tarball}"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/$tarball" "$url"
+          echo "${expected_sha}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$tarball"
+          install -Dm755 "$RUNNER_TEMP/apple-codesign-${version}-x86_64-unknown-linux-musl/rcodesign" \
+            "$RUNNER_TEMP/rcodesign-bin/rcodesign"
+          rm -f "$RUNNER_TEMP/$tarball"
+          echo "$RUNNER_TEMP/rcodesign-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/rcodesign-bin/rcodesign" --version
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ inputs.fast_link && format('out-fast-{0}-{1}', inputs.target, inputs.arch) || format('out-{0}-{1}', inputs.target, inputs.arch) }}
@@ -572,7 +589,22 @@ jobs:
       - name: Package
         # The fonts, fontconfig and version.json go in beside the binary, as
         # for every build (scripts/release-crimson.sh).
+        env:
+          CRIMSON_REQUIRE_MAC_SIGN: ${{ inputs.target == 'macos' && '1' || '0' }}
         run: python3 -m ci.run_build --target "${{ inputs.target }}" --arch "${{ inputs.arch }}" --package-only
+      - name: Attest build provenance (full archive)
+        # Fork pull requests cannot mint OIDC provenance tokens; attest on push,
+        # workflow_dispatch, and release runs. Full and slim zips share the same
+        # basename with different digests, so each gets its own attestation step.
+        if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: browser/dist/*.zip
+      - name: Attest build provenance (slim archive)
+        if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: browser/dist/crimson/*.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Crimson-${{ inputs.target }}-${{ inputs.arch }}

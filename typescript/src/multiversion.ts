@@ -16,6 +16,7 @@ import { INSTALL_DIR, OS_NAME, rprint } from "./paths.js";
 import {
 	type AvailableVersion,
 	type CrimsonFetcher,
+	clearQuarantineAndMotw,
 	formatAssetDate,
 	makeExecutable,
 	RepoConfig,
@@ -516,6 +517,7 @@ export async function installVersioned(
 		if (OS_NAME !== "win") {
 			makeExecutable(installPath);
 		}
+		clearQuarantineAndMotw(installPath);
 
 		setActive(`browsers/${repoName}/${versionFolder}`);
 

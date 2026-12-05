@@ -1,6 +1,7 @@
 import os
 import platform
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from functools import total_ordering
@@ -86,6 +87,46 @@ def ensure_browser_profile_dir(
             f"Crimson requires '{profile_dir}' to be a directory before launch."
         )
     return profile_dir
+
+
+def clear_quarantine_and_motw(
+    install_dir: Union[str, Path],
+    *,
+    platform_name: Optional[str] = None,
+) -> None:
+    """Best-effort removal of macOS quarantine xattrs and Windows Mark-of-the-Web ADS.
+
+    - macOS (``darwin``): runs ``xattr -dr com.apple.quarantine <install_dir>``,
+      ignoring non-zero exits when the attribute is absent or ``xattr`` is missing.
+    - Windows (``win32``): removes ``:Zone.Identifier`` NTFS alternate data streams
+      on extracted ``.exe``/``.dll`` files without spawning a shell.
+    """
+    plat = platform_name or sys.platform
+    root = Path(install_dir)
+    if not root.exists():
+        return
+
+    if plat == 'darwin':
+        try:
+            subprocess.run(
+                ['xattr', '-dr', 'com.apple.quarantine', str(root)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            pass
+        return
+
+    if plat == 'win32':
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                if name.lower().endswith(('.exe', '.dll')):
+                    ads_path = f"{os.path.join(dirpath, name)}:Zone.Identifier"
+                    try:
+                        os.unlink(ads_path)
+                    except OSError:
+                        pass
 
 
 def _parse_semver(version: str) -> Tuple[int, ...]:

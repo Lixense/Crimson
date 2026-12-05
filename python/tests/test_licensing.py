@@ -483,3 +483,27 @@ def test_launch_options_licensing_and_sealed_config_wiring(
         )
 
     assert len(machine_fingerprint()) == 16
+
+    # 5. Regression: host_gpu probe during native-OS draw_identity receives CRIMSON_LEASE
+    # and active leases auto-seal CRIMSON_CONFIG_SEALED_* by default.
+    seen_probe_leases: list[str | None] = []
+
+    def fake_host_gpu(_exe: Any, _headless: bool, probe_env: Dict[str, Any], _args: Any) -> Any:
+        seen_probe_leases.append(probe_env.get('CRIMSON_LEASE'))
+        return ('Google Inc. (Intel)', 'ANGLE (Intel, Mesa Intel(R) UHD Graphics, OpenGL 4.6)')
+
+    monkeypatch.setattr(crimson_utils, 'host_gpu', fake_host_gpu)
+    native_opts = launch_options(
+        executable_path=exe,
+        headless=True,
+        env={},
+        license_key='cr_live_probe',
+        license_url='https://license.example',
+        i_know_what_im_doing=True,
+    )
+    assert seen_probe_leases == [lease_str]
+    assert 'CRIMSON_CONFIG_SEALED_1' in native_opts['env']
+    assert not any(
+        k.startswith('CRIMSON_CONFIG_') and not k.startswith('CRIMSON_CONFIG_SEALED_')
+        for k in native_opts['env']
+    )

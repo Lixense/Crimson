@@ -3023,6 +3023,35 @@ export async function launchOptions(
 		}
 	}
 
+	// ---- early lease acquisition (must precede hostGpu probe in drawIdentity) ----
+	let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
+	const effectiveLicenseKey = String(
+		license_key ?? env.CRIMSON_LICENSE_KEY ?? "",
+	).trim();
+	const effectiveLicenseUrl = String(
+		license_url ?? env.CRIMSON_LICENSE_URL ?? "",
+	).trim();
+	if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
+		const leaseResult = await utilsDeps.acquireLease({
+			licenseKey: effectiveLicenseKey,
+			licenseUrl: effectiveLicenseUrl,
+		});
+		activeLease = leaseResult.lease;
+	}
+	if (activeLease) {
+		env.CRIMSON_LEASE = activeLease;
+	}
+
+	const targetLeaseFile =
+		lease_file !== undefined ? lease_file : env.CRIMSON_LEASE_FILE;
+	if (targetLeaseFile) {
+		const targetLeasePath = String(targetLeaseFile);
+		if (activeLease) {
+			writeLeaseFileAtomic(targetLeasePath, activeLease);
+		}
+		env.CRIMSON_LEASE_FILE = targetLeasePath;
+	}
+
 	const { languages, targetOs } = await drawIdentity(config, {
 		os: osOption,
 		webgl_config,
@@ -3188,41 +3217,16 @@ export async function launchOptions(
 	}
 	Object.assign(env, getEnvVars(config, targetOs, browserBinary));
 
-	// ---- licensing & config sealing ---------------------------------------
-	let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
-	const effectiveLicenseKey = String(
-		license_key ?? env.CRIMSON_LICENSE_KEY ?? "",
-	).trim();
-	const effectiveLicenseUrl = String(
-		license_url ?? env.CRIMSON_LICENSE_URL ?? "",
-	).trim();
-	if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
-		const leaseResult = await utilsDeps.acquireLease({
-			licenseKey: effectiveLicenseKey,
-			licenseUrl: effectiveLicenseUrl,
-		});
-		activeLease = leaseResult.lease;
-	}
-	if (activeLease) {
-		env.CRIMSON_LEASE = activeLease;
-	}
-
-	const targetLeaseFile =
-		lease_file !== undefined ? lease_file : env.CRIMSON_LEASE_FILE;
-	if (targetLeaseFile) {
-		const targetLeasePath = String(targetLeaseFile);
-		if (activeLease) {
-			writeLeaseFileAtomic(targetLeasePath, activeLease);
-		}
-		env.CRIMSON_LEASE_FILE = targetLeasePath;
-	}
-
+	// ---- config sealing ----------------------------------------------------
 	const envSealFlag = ["1", "true", "yes"].includes(
 		String(env.CRIMSON_SEAL_CONFIG ?? "")
 			.trim()
 			.toLowerCase(),
 	);
-	const shouldSeal = seal_config !== undefined ? seal_config : envSealFlag;
+	const shouldSeal =
+		seal_config !== undefined
+			? seal_config
+			: envSealFlag || Boolean(activeLease);
 	if (shouldSeal) {
 		if (!activeLease) {
 			throw new LicenseError(

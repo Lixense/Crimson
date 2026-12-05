@@ -2117,6 +2117,26 @@ def launch_options(
         LeakWarning.warn(WARNINGS_DATA['chrome_version'], i_know_what_im_doing)
         full_version = f'{int(chrome_version)}.0.0.0'
 
+    # ---- early lease acquisition (must precede host_gpu probe in draw_identity) ----
+    active_lease = (lease or str(env.get('CRIMSON_LEASE') or '')).strip()
+    effective_license_key = (license_key or str(env.get('CRIMSON_LICENSE_KEY') or '')).strip()
+    effective_license_url = (license_url or str(env.get('CRIMSON_LICENSE_URL') or '')).strip()
+    if not active_lease and effective_license_key and effective_license_url:
+        lease_result = acquire_lease(
+            license_key=effective_license_key,
+            license_url=effective_license_url,
+        )
+        active_lease = lease_result.lease
+    if active_lease:
+        env['CRIMSON_LEASE'] = active_lease
+
+    target_lease_file = lease_file if lease_file is not None else env.get('CRIMSON_LEASE_FILE')
+    if target_lease_file:
+        target_lease_path = str(target_lease_file)
+        if active_lease:
+            write_lease_file_atomic(target_lease_path, active_lease)
+        env['CRIMSON_LEASE_FILE'] = target_lease_path
+
     # A real display bounds the screen the identity may claim; so does a
     # virtual one of fixed size, which the real window has to fit on. One the
     # launcher sizes is fitted to the identity instead.
@@ -2259,28 +2279,9 @@ def launch_options(
         pprint(masked_config(config))
     env.update(get_env_vars(config, target_os, path=browser_binary))
 
-    # ---- licensing & config sealing ---------------------------------------
-    active_lease = (lease or str(env.get('CRIMSON_LEASE') or '')).strip()
-    effective_license_key = (license_key or str(env.get('CRIMSON_LICENSE_KEY') or '')).strip()
-    effective_license_url = (license_url or str(env.get('CRIMSON_LICENSE_URL') or '')).strip()
-    if not active_lease and effective_license_key and effective_license_url:
-        lease_result = acquire_lease(
-            license_key=effective_license_key,
-            license_url=effective_license_url,
-        )
-        active_lease = lease_result.lease
-    if active_lease:
-        env['CRIMSON_LEASE'] = active_lease
-
-    target_lease_file = lease_file if lease_file is not None else env.get('CRIMSON_LEASE_FILE')
-    if target_lease_file:
-        target_lease_path = str(target_lease_file)
-        if active_lease:
-            write_lease_file_atomic(target_lease_path, active_lease)
-        env['CRIMSON_LEASE_FILE'] = target_lease_path
-
+    # ---- config sealing ----------------------------------------------------
     env_seal_flag = str(env.get('CRIMSON_SEAL_CONFIG', '')).strip().lower() in ('1', 'true', 'yes')
-    should_seal = seal_config if seal_config is not None else env_seal_flag
+    should_seal = seal_config if seal_config is not None else (env_seal_flag or bool(active_lease))
     if should_seal:
         if not active_lease:
             raise LicenseError(

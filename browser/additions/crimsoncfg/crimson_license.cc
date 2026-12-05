@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,6 +27,7 @@
 #include "base/base64url.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/json/json_reader.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
@@ -222,29 +224,10 @@ bool ReadLeaseFileBounded(const std::string& path_utf8,
   if (path.empty()) {
     return false;
   }
-#if BUILDFLAG(IS_WIN)
-  FILE* fp = _wfopen(path.value().c_str(), L"rb");
-#else
-  FILE* fp = std::fopen(path.value().c_str(), "rb");
-#endif
-  if (!fp) {
-    *access_denied = (errno == EACCES || errno == EPERM);
-    return false;
-  }
+  errno = 0;
   std::string buf;
-  std::array<char, 4096> chunk{};
-  while (buf.size() < kMaxLeaseBytes) {
-    const size_t want =
-        std::min(chunk.size(), kMaxLeaseBytes - buf.size());
-    const size_t got = std::fread(chunk.data(), 1u, want, fp);
-    if (got == 0u) {
-      break;
-    }
-    buf.append(chunk.data(), got);
-  }
-  const bool hit_eof = std::feof(fp) != 0;
-  std::fclose(fp);
-  if (!hit_eof && buf.size() >= kMaxLeaseBytes) {
+  if (!ReadFileToStringWithMaxSize(path, &buf, kMaxLeaseBytes)) {
+    *access_denied = (errno == EACCES || errno == EPERM);
     return false;
   }
   *out = std::move(buf);
@@ -610,14 +593,14 @@ void CrimsonLicense::EnforceOrExit(uint64_t salt, const char* site) {
   const std::optional<std::string> lease_env = env->GetVar("CRIMSON_LEASE");
   const std::optional<std::string> lease_file =
       env->GetVar("CRIMSON_LEASE_FILE");
-  std::fprintf(
-      stderr,
-      "[crimson-license] fatal at %s: %s (CRIMSON_LEASE len=%zu, "
-      "CRIMSON_LEASE_FILE=%s)\n",
-      site ? site : "unknown", reason.c_str(),
-      lease_env.has_value() ? lease_env->size() : 0u,
-      (lease_file.has_value() && !lease_file->empty()) ? "set" : "unset");
-  std::fflush(stderr);
+  std::cerr << "[crimson-license] fatal at " << (site ? site : "unknown")
+            << ": " << reason
+            << " (CRIMSON_LEASE len="
+            << (lease_env.has_value() ? lease_env->size() : 0u)
+            << ", CRIMSON_LEASE_FILE="
+            << ((lease_file.has_value() && !lease_file->empty()) ? "set"
+                                                                 : "unset")
+            << ")" << std::endl;
   _exit(kExitCodeLicenseError);
 }
 

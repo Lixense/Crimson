@@ -42,6 +42,7 @@ import {
 	Missed,
 	makeRng,
 	type Parts,
+	SCROLL_PLAN_JS,
 } from "@jwriter20/myuri";
 import { errors } from "playwright-core";
 import {
@@ -115,6 +116,81 @@ export const VIEWPORT = "() => [innerWidth, innerHeight]";
 // viewport is the page's.
 export const FRAME_ORIGIN =
 	"e => { if (window === window.top) return null; const r = e.getBoundingClientRect(); return [r.x, r.y]; }";
+// CSS containing-block clip check used only when SCROLL_PLAN_JS clips a visible
+// position:fixed or position:absolute element against a non-containing-block
+// scroll container (CloakBrowser #593). Byte-identical to Python.
+export const CONTAINING_BLOCK_CLIP_JS = `(el, arg) => {
+  const none = (v) => !v || v === 'none';
+  const fixedCB = (s) =>
+    !none(s.transform) || !none(s.translate) || !none(s.rotate) || !none(s.scale) ||
+    !none(s.perspective) || !none(s.filter) || !none(s.backdropFilter) ||
+    /layout|paint|strict|content/.test(s.contain || '') ||
+    /transform|perspective|filter/.test(s.willChange || '') ||
+    /size/.test(s.containerType || '');
+  const styleOf = (n) => ((n.ownerDocument && n.ownerDocument.defaultView) || window).getComputedStyle(n);
+  const stepUp = (n) => {
+    if (n.parentElement) return n.parentElement;
+    const r = n.getRootNode();
+    return r && r.host ? r.host : null;
+  };
+  const elStyle = styleOf(el);
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0) || elStyle.visibility === 'hidden') return null;
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const edge = (arg && arg.edge) || 0;
+  let clipLeft = edge, clipRight = vw - edge, clipTop = edge, clipBottom = vh - edge;
+  let pos = elStyle.position;
+  let bypassedScroller = false;
+  let cur = stepUp(el);
+  let depth = 0;
+  while (cur && depth < 60 && cur !== document.documentElement && cur !== document.body) {
+    const st = styleOf(cur);
+    const scrollable =
+      (cur.scrollHeight > cur.clientHeight + 1 && (st.overflowY === 'scroll' || st.overflowY === 'auto')) ||
+      (cur.scrollWidth > cur.clientWidth + 1 && (st.overflowX === 'scroll' || st.overflowX === 'auto'));
+    if (pos === 'fixed' && !fixedCB(st)) {
+      if (scrollable) bypassedScroller = true;
+      cur = stepUp(cur);
+      depth++;
+      continue;
+    }
+    if (pos === 'absolute' && st.position === 'static' && !fixedCB(st)) {
+      if (scrollable) bypassedScroller = true;
+      cur = stepUp(cur);
+      depth++;
+      continue;
+    }
+    pos = st.position;
+    if (
+      scrollable ||
+      st.overflow === 'hidden' || st.overflow === 'clip' ||
+      st.overflowY === 'hidden' || st.overflowY === 'clip' ||
+      st.overflowX === 'hidden' || st.overflowX === 'clip'
+    ) {
+      const cr = cur.getBoundingClientRect();
+      clipLeft = Math.max(clipLeft, cr.left);
+      clipRight = Math.min(clipRight, cr.right);
+      clipTop = Math.max(clipTop, cr.top);
+      clipBottom = Math.min(clipBottom, cr.bottom);
+    }
+    cur = stepUp(cur);
+    depth++;
+  }
+  if (!bypassedScroller) return { escaped: false };
+  const left = Math.max(r.left, clipLeft);
+  const top = Math.max(r.top, clipTop);
+  const right = Math.min(r.right, clipRight);
+  const bottom = Math.min(r.bottom, clipBottom);
+  const region = right - left >= 6 && bottom - top >= 6
+    ? { x: left, y: top, width: right - left, height: bottom - top }
+    : null;
+  return {
+    escaped: true,
+    region,
+    inView: region !== null && r.top >= clipTop && r.bottom <= clipBottom && r.left >= clipLeft && r.right <= clipRight,
+  };
+}`;
 
 type Original = (...args: any[]) => Promise<any>;
 type Options = Record<string, any>;
@@ -139,6 +215,33 @@ function direct<F extends Original>(fn: F): F {
 		within({ inPlaywright: true }, () => fn(...args))) as F;
 }
 
+async function raceTimeout<T>(
+	promise: Promise<T>,
+	timeoutMs: number | undefined,
+	label: string,
+): Promise<T> {
+	if (!timeoutMs || timeoutMs <= 0) return promise;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() =>
+						reject(
+							new errors.TimeoutError(
+								`Timeout ${timeoutMs}ms exceeded: ${label}`,
+							),
+						),
+					timeoutMs,
+				);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
 /** myuri's host on one page: every event is a Playwright input call. */
 function host(page: any): Host<any> {
 	const { mouse, keyboard } = page;
@@ -146,6 +249,12 @@ function host(page: any): Host<any> {
 	const up = direct(mouse.up.bind(mouse));
 	const timeout = () => scope.getStore()?.timeout;
 	let activeClickCount: number | undefined;
+	const readViewport = (): Promise<[number, number]> =>
+		raceTimeout<[number, number]>(
+			page.evaluate(pageFunction(VIEWPORT)),
+			timeout(),
+			"viewport evaluation timed out",
+		);
 	return {
 		move: direct(mouse.move.bind(mouse)),
 		click: async (button, clickCount, holdMs) => {
@@ -171,8 +280,45 @@ function host(page: any): Host<any> {
 		keyDown: direct(keyboard.down.bind(keyboard)),
 		keyUp: direct(keyboard.up.bind(keyboard)),
 		insertText: direct(keyboard.insertText.bind(keyboard)),
-		evaluate: (target, fn, arg) =>
-			target.evaluate(fn, arg, { timeout: timeout() }),
+		evaluate: async (target, fn, arg) => {
+			const t = timeout();
+			const result = await target.evaluate(fn, arg, { timeout: t });
+			if (
+				(fn as unknown) === (SCROLL_PLAN_JS as unknown) &&
+				result &&
+				typeof result === "object" &&
+				result.box &&
+				(result.region == null || (!result.inView && result.isPage === false))
+			) {
+				const vp = await readViewport();
+				if (Array.isArray(vp) && vp.length >= 2) {
+					const [vw, vh] = vp;
+					const b = result.box;
+					const overlapsVp =
+						b.x + b.width > 0 && b.x < vw && b.y + b.height > 0 && b.y < vh;
+					if (overlapsVp) {
+						const edge =
+							arg && typeof arg === "object"
+								? ((arg as Record<string, unknown>).edge ?? 0)
+								: 0;
+						const repaired = await target.evaluate(
+							pageFunction(CONTAINING_BLOCK_CLIP_JS),
+							{ edge },
+							{ timeout: t },
+						);
+						if (repaired?.escaped && repaired.region) {
+							return {
+								...result,
+								region: repaired.region,
+								inView: Boolean(repaired.inView ?? true),
+								deltaY: 0,
+							};
+						}
+					}
+				}
+			}
+			return result;
+		},
 		offset: async (target) => {
 			const origin = await target.evaluate(
 				pageFunction(FRAME_ORIGIN),
@@ -183,7 +329,7 @@ function host(page: any): Host<any> {
 			const box = await target.boundingBox({ timeout: timeout() });
 			return box ? [box.x - origin[0], box.y - origin[1]] : null;
 		},
-		viewport: () => page.evaluate(pageFunction(VIEWPORT)),
+		viewport: readViewport,
 		now: () => clock.now(),
 		sleep: (ms) => clock.sleep(ms),
 	};
@@ -231,6 +377,31 @@ async function withCursorSync<R>(
 		return await run();
 	} finally {
 		syncCursor(activeActions, baseActions);
+	}
+}
+
+/** After myuri's vertical scroll-into-view, scroll horizontally if the element
+ * still sits outside `[0, vw]` (CloakBrowser #521). */
+async function scrollHorizontalIfNeeded(
+	actions: Actions<any>,
+	target: any,
+): Promise<void> {
+	const vp = await actions.host.viewport();
+	if (!vp || vp.length < 2 || vp[0] <= 0 || vp[1] <= 0) return;
+	const vw = vp[0];
+	for (let pass = 0; pass < 3; pass++) {
+		const plan = await actions.measure(target);
+		if (!plan?.box) return;
+		const box = plan.box;
+		if (box.x >= 0 && box.x + box.width <= vw) return;
+		const deltaX = box.x + box.width / 2 - vw * 0.5;
+		if (Math.abs(deltaX) < 1) return;
+		const prevX = box.x;
+		await actions.move(plan.hoverX, plan.hoverY);
+		await actions.wheel(deltaX, 0);
+		await (actions as any).landed(target);
+		const after = await actions.measure(target);
+		if (!after?.box || Math.abs(after.box.x - prevX) < 0.5) return;
 	}
 }
 
@@ -315,13 +486,28 @@ class Setup {
 								(fn as (...a: unknown[]) => unknown)(page, ...args),
 							);
 		}
-		return new Actions(host(page), this.rng, {
+		let act!: Actions<any>;
+		if (
+			this.engines.scroll.engine === "myuri" &&
+			parts.intoView === undefined
+		) {
+			parts.intoView = async (
+				_host: unknown,
+				target: unknown,
+				ctx: { default: () => Promise<void> },
+			) => {
+				await ctx.default();
+				await scrollHorizontalIfNeeded(act, target);
+			};
+		}
+		act = new Actions(host(page), this.rng, {
 			os: this.os,
 			// Crimson identities point with a mouse, whose wheel turns in notches.
 			device: "mouse",
 			wpm: this.engines.keyboard.options.wpm,
 			parts,
 		});
+		return act;
 	}
 }
 
@@ -948,6 +1134,64 @@ const dragToFlow: Flow = (
 	);
 };
 
+/** selectOption(): humanized scroll + hover approach with strict timeout
+ * deadline enforcement, delegating option selection to Playwright natively
+ * (immune to X11 popup highlight bugs, arrow-walk timeouts, and post-nav stale reads). */
+const selectOptionFlow: Flow = (
+	setup,
+	actions,
+	locator,
+	original,
+	[values, options = {}],
+	humanCfg,
+) => {
+	if (!(setup.drives("mouse") || setup.drives("scroll"))) return null;
+	const timeout = timeoutOf(locator, options);
+	const mouse = setup.drives("mouse");
+	return timed(
+		timeout,
+		async () => {
+			const deadline =
+				timeout && timeout > 0 ? actions.host.now() + timeout : null;
+			const remaining = () =>
+				deadline === null ? 0 : Math.max(1, deadline - actions.host.now());
+			const checkDeadline = () => {
+				if (deadline !== null && actions.host.now() >= deadline) {
+					throw new errors.TimeoutError(
+						`Timeout ${timeout}ms exceeded: selectOption`,
+					);
+				}
+			};
+			await waitForActionable(
+				locator,
+				"selectOption",
+				options,
+				remaining(),
+				true,
+				humanCfg,
+			);
+			checkDeadline();
+			if (mouse) {
+				await reach(
+					setup,
+					actions,
+					locator,
+					"hover",
+					{ force: options.force },
+					remaining(),
+				);
+			} else {
+				await scrollIntoView(setup, actions, locator, remaining());
+			}
+			checkDeadline();
+			const callOptions =
+				deadline !== null ? { ...options, timeout: remaining() } : options;
+			return original(locator, values, callOptions);
+		},
+		humanCfg,
+	);
+};
+
 const scrollLocator: Flow = (
 	setup,
 	actions,
@@ -987,6 +1231,7 @@ const LOCATOR_FLOWS: Record<string, Flow> = {
 	pressSequentially: keys("type"),
 	press: keys("press"),
 	dragTo: dragToFlow,
+	selectOption: selectOptionFlow,
 	scrollIntoViewIfNeeded: scrollLocator,
 };
 
@@ -1003,6 +1248,7 @@ const LOCATOR_OPTION_INDEX: Record<string, number> = {
 	pressSequentially: 1,
 	press: 1,
 	dragTo: 1,
+	selectOption: 1,
 	scrollIntoViewIfNeeded: 0,
 };
 
@@ -1065,8 +1311,9 @@ const PAGE_ROUTES: Record<string, Channel[]> = {
 	type: ["mouse", "keyboard", "scroll"],
 	press: ["keyboard"],
 	dragAndDrop: ["mouse", "scroll"],
+	selectOption: ["mouse", "scroll"],
 };
-const ROUTES_WITH_ARG = ["fill", "type", "press", "setChecked"];
+const ROUTES_WITH_ARG = ["fill", "type", "press", "setChecked", "selectOption"];
 
 function routed(owner: any, name: string): Original {
 	if (name === "dragAndDrop") {

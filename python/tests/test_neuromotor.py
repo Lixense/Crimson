@@ -12,8 +12,10 @@ from crimson.neuromotor import (
     generate_scroll_steps,
     generate_trajectory,
     generate_typing_plan,
+    resolve_keyboard_layout,
     sample_click_drift,
     sample_click_timings,
+    sample_edge_entry_position,
     sample_frame_cadence_ms,
     sample_rest_position,
     sample_target_point,
@@ -303,5 +305,45 @@ def test_micro_drift_fires_during_long_settle_when_tremor_positive():
             _ACTIVE_HUMAN_CONFIG.reset(token)
         down_i = next(i for i, s in enumerate(steps_off) if s[0] == 'down')
         assert [s for s in steps_off[:down_i] if s[0] == 'move'] == []
+
+
+def test_edge_entry_starts_from_viewport_edge_without_origin_jump():
+    # CloakBrowser #660: fresh page enters from a viewport edge, never (0, 0).
+    rng = random.Random(660)
+    for _ in range(60):
+        x, y = sample_edge_entry_position((1280.0, 720.0), rng=rng)
+        assert x >= 1.0 and y >= 1.0
+        on_edge = y <= 3.0 or x <= 3.0 or x >= 1276.0
+        assert on_edge
+
+    class ViewportPage:
+        viewport_size = {'width': 1280, 'height': 720}
+
+    eng = neuromotor(edge_entry=True)
+    recorded = []
+    eng['options']['move'](
+        ViewportPage(), 640.0, 360.0, default=None, rng=random.Random(10).random, play=recorded.extend
+    )
+    assert len(recorded) >= 10
+    fx, fy = recorded[0][1], recorded[0][2]
+    assert fx > 0 and fy > 0
+    # First trajectory step originates near a viewport edge, not teleporting to center.
+    assert fy < 60.0 or fx < 60.0 or fx > 1220.0
+
+
+def test_keyboard_layout_parameterizes_qwertz_and_azerty_neighbors():
+    # CloakBrowser #661: layout/locale maps QWERTZ (de-DE) and AZERTY (fr-FR) neighbors.
+    assert resolve_keyboard_layout('de-DE') == 'qwertz'
+    assert resolve_keyboard_layout('fr-FR') == 'azerty'
+    assert resolve_keyboard_layout('en-US') == 'qwerty'
+
+    qwertz_plan = generate_typing_plan('yyyyyy', wpm=70.0, typo_prob=1.0, rng=random.Random(1), layout='de-DE')
+    typos = [s.char for i, s in enumerate(qwertz_plan) if i + 1 < len(qwertz_plan) and qwertz_plan[i + 1].is_backspace]
+    assert typos and all(ch in 'asx' for ch in typos)
+
+    azerty_plan = generate_typing_plan('aaaaaa', wpm=70.0, typo_prob=1.0, rng=random.Random(2), layout='fr-FR')
+    az_typos = [s.char for i, s in enumerate(azerty_plan) if i + 1 < len(azerty_plan) and azerty_plan[i + 1].is_backspace]
+    assert az_typos and all(ch in 'zq' for ch in az_typos)
+
 
 

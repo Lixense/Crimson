@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import inspect
 import ipaddress
 import json
 import math
@@ -8,6 +9,7 @@ import platform
 import re
 import secrets
 import subprocess  # nosec
+import warnings
 from functools import partial, wraps
 from os import environ
 from os.path import abspath
@@ -25,11 +27,14 @@ from .addons import DefaultAddons, add_default_addons, confirm_paths
 from camoucore.display import has_display, largest_display
 from .exceptions import (
     IncoherentIdentity,
-    UnknownIPLocation,
+    InvalidIP,
+    InvalidLocale,
     InvalidOS,
     InvalidPropertyType,
     NonChromeFingerprint,
+    UnknownIPLocation,
     UnknownProperty,
+    UnknownTerritory,
     UnsupportedOSSpoof,
 )
 from .fingerprints import (
@@ -738,12 +743,157 @@ def keeps_ipv6(geo_config: Dict[str, Any], geoip_db: Optional[str], i_know_what_
         return False
     try:
         ipv6_config = get_geolocation(ipv6, geoip_db=geoip_db).as_config()
-    except UnknownIPLocation:
+    except (UnknownIPLocation, UnknownTerritory, InvalidLocale):
         ipv6_config = {}
     if all(ipv6_config.get(key) == geo_config.get(key) for key in ('timezone', 'locale:region')):
         return True
     LeakWarning.warn(WARNINGS_DATA['ipv6_elsewhere'], i_know_what_im_doing)
     return False
+
+
+_RFC1918_NETS = (
+    ipaddress.IPv4Network('10.0.0.0/8'),
+    ipaddress.IPv4Network('172.16.0.0/12'),
+    ipaddress.IPv4Network('192.168.0.0/16'),
+)
+_CGNAT_NET = ipaddress.IPv4Network('100.64.0.0/10')
+_ULA_NET = ipaddress.IPv6Network('fc00::/7')
+
+
+def is_non_public_ip(ip: str) -> bool:
+    """Return True for loopback, RFC 1918 / ULA private, link-local,
+    unspecified, or CGNAT (100.64.0.0/10) addresses. RFC 5737 TEST-NET
+    documentation ranges are permitted so offline tests remain valid."""
+    try:
+        addr = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
+        return True
+    if isinstance(addr, ipaddress.IPv4Address):
+        return any(addr in net for net in _RFC1918_NETS) or addr in _CGNAT_NET
+    return addr in _ULA_NET
+
+
+def reject_non_public_geoip(ip: str, *, via_proxy: bool = False) -> None:
+    """Fail loudly if GeoIP resolved or received a loopback/private/CGNAT address."""
+    if not is_non_public_ip(ip):
+        return
+    if via_proxy:
+        raise InvalidIP(
+            f"GeoIP resolution failed: egress IP discovery through the proxy returned a non-public "
+            f"address '{ip}' (loopback/private/CGNAT). Verify the proxy forwards outbound traffic."
+        )
+    raise InvalidIP(
+        f"GeoIP resolution failed: '{ip}' is a non-public address (loopback/private/CGNAT) "
+        'and cannot be geolocated.'
+    )
+
+
+_SOCKS5_REQUEST_WARNING = (
+    "Playwright's context.request / page.request runs outside the browser and does not carry "
+    'SOCKS5 credentials from proxy:socks5Credentials. Make proxied requests from inside the '
+    'page with page.evaluate("() => fetch(...)") instead.'
+)
+_REQUEST_METHODS = ('fetch', 'get', 'post', 'put', 'patch', 'delete', 'head')
+
+
+def attach_socks5_request_warning(target: Any, config: Dict[str, Any]) -> None:
+    """Emit a one-time LeakWarning if context.request / page.request is called
+    while authenticated SOCKS5 credentials live only inside the browser."""
+    if not config or not config.get('proxy:socks5Credentials'):
+        return
+    warned = [False]
+
+    def wrap_request(api_req: Any) -> None:
+        if api_req is None or getattr(api_req, '_crimson_socks5_req_wrapped', False):
+            return
+        try:
+            setattr(api_req, '_crimson_socks5_req_wrapped', True)
+        except Exception:
+            return
+        for method_name in _REQUEST_METHODS:
+            orig = getattr(api_req, method_name, None)
+            if not callable(orig):
+                continue
+
+            @wraps(orig)
+            def _wrapped(*args: Any, __orig: Any = orig, **kwargs: Any) -> Any:
+                if not warned[0]:
+                    warned[0] = True
+                    _warn_from_caller(_SOCKS5_REQUEST_WARNING, LeakWarning)
+                return __orig(*args, **kwargs)
+
+            try:
+                setattr(api_req, method_name, _wrapped)
+            except Exception:
+                pass
+
+    def wrap_context(ctx: Any) -> None:
+        if ctx is None:
+            return
+        wrap_request(getattr(ctx, 'request', None))
+        pages = getattr(ctx, 'pages', None)
+        if pages:
+            for page in list(pages() if callable(pages) else pages):
+                wrap_request(getattr(page, 'request', None))
+        on = getattr(ctx, 'on', None)
+        if callable(on):
+            try:
+                on('page', lambda page: wrap_request(getattr(page, 'request', None)))
+            except Exception:
+                pass
+
+    if hasattr(target, 'request'):
+        wrap_context(target)
+    for factory_name in ('new_context', 'new_page'):
+        orig_factory = getattr(target, factory_name, None)
+        if not callable(orig_factory):
+            continue
+        if inspect.iscoroutinefunction(orig_factory):
+
+            @wraps(orig_factory)
+            async def _async_factory(
+                *args: Any,
+                __orig: Any = orig_factory,
+                __name: str = factory_name,
+                **kwargs: Any,
+            ) -> Any:
+                res = await __orig(*args, **kwargs)
+                if __name == 'new_page':
+                    wrap_request(getattr(res, 'request', None))
+                    wrap_context(getattr(res, 'context', None))
+                else:
+                    wrap_context(res)
+                return res
+
+            try:
+                setattr(target, factory_name, _async_factory)
+            except Exception:
+                pass
+        else:
+
+            @wraps(orig_factory)
+            def _sync_factory(
+                *args: Any,
+                __orig: Any = orig_factory,
+                __name: str = factory_name,
+                **kwargs: Any,
+            ) -> Any:
+                res = __orig(*args, **kwargs)
+                if __name == 'new_page':
+                    wrap_request(getattr(res, 'request', None))
+                    wrap_context(getattr(res, 'context', None))
+                else:
+                    wrap_context(res)
+                return res
+
+            try:
+                setattr(target, factory_name, _sync_factory)
+            except Exception:
+                pass
 
 
 def refuse_context_options(context_kwargs: Dict[str, Any]) -> None:
@@ -937,6 +1087,7 @@ def attach_context_defaults(browser: Any, from_options: Dict[str, Any]) -> None:
     """Give every new_page()/new_context() of `browser` Crimson's defaults,
     and keep the launch options NewContext draws a context's identity to fit."""
     _wrap_context_factories(browser, context_defaults(launch_geolocation(from_options)))
+    attach_socks5_request_warning(browser, launch_config(from_options))
     driver_defaults.mark(browser)
     setattr(getattr(browser, '_impl_obj', browser), _LAUNCH_OPTIONS, from_options)
 
@@ -1389,8 +1540,24 @@ def draw_identity(
         geoip_allowed()  # Assert that geoip is allowed
         if geoip is True:
             geoip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
+        reject_non_public_geoip(geoip, via_proxy=bool(proxy))
         resolved_ip = geoip
-        geo_config = get_geolocation(geoip, geoip_db=geoip_db).as_config()
+        try:
+            geo_config = get_geolocation(geoip, geoip_db=geoip_db).as_config()
+        except (UnknownTerritory, InvalidLocale) as err:
+            warnings.warn(
+                f"GeoIP lookup for {geoip} resolved an unmapped territory ({err}); "
+                + (
+                    'using caller-supplied locale instead.'
+                    if locale
+                    else 'falling back to en-US locale.'
+                ),
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            geo_config = {}
+            if not locale:
+                handle_locales('en-US', locale_config)
         for key, value in geo_config.items():
             if key.startswith('locale:'):
                 locale_config[key] = value
@@ -1405,6 +1572,7 @@ def draw_identity(
             launch is None
             and not proxy
             and valid_ipv4(geoip)
+            and geo_config
             and not keeps_ipv6(geo_config, geoip_db, i_know_what_im_doing)
         ):
             config['network:ipv4Only'] = True

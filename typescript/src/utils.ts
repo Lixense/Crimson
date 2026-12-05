@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { inspect } from "node:util";
@@ -29,6 +30,8 @@ import * as coherence from "./coherence.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import {
 	IncoherentIdentity,
+	InvalidIP,
+	InvalidLocale,
 	InvalidOS,
 	InvalidPropertyType,
 	NonChromeFingerprint,
@@ -36,6 +39,7 @@ import {
 	RuntimeError,
 	UnknownIPLocation,
 	UnknownProperty,
+	UnknownTerritory,
 	UnsupportedOSSpoof,
 	ValueError,
 } from "./exceptions.js";
@@ -1088,7 +1092,13 @@ export async function keepsIpv6(
 	try {
 		ipv6Config = (await utilsDeps.getGeolocation(ipv6, geoipDb)).asConfig();
 	} catch (error) {
-		if (!(error instanceof UnknownIPLocation)) throw error;
+		if (
+			!(error instanceof UnknownIPLocation) &&
+			!(error instanceof UnknownTerritory) &&
+			!(error instanceof InvalidLocale)
+		) {
+			throw error;
+		}
 	}
 	if (
 		["timezone", "locale:region"].every(
@@ -1098,6 +1108,158 @@ export async function keepsIpv6(
 		return true;
 	LeakWarning.warn(loadWarnings().ipv6_elsewhere, iKnowWhatImDoing);
 	return false;
+}
+
+function isNonPublicIpv4(ip: string): boolean {
+	const parts = ip.split(".").map((p) => Number.parseInt(p, 10));
+	if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n))) {
+		return false;
+	}
+	const [a, b] = parts;
+	if (a === 127 || a === 0 || a === 10) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 192 && b === 168) return true;
+	if (a === 169 && b === 254) return true;
+	// RFC 6598 Carrier-Grade NAT (100.64.0.0/10)
+	if (a === 100 && b >= 64 && b <= 127) return true;
+	return false;
+}
+
+/**
+ * Return true for loopback, RFC 1918 / ULA private, link-local, unspecified,
+ * or CGNAT (100.64.0.0/10) addresses. RFC 5737 TEST-NET documentation ranges
+ * are permitted so offline tests remain valid.
+ */
+export function isNonPublicIp(ip: string): boolean {
+	const trimmed = String(ip).trim();
+	const family = net.isIP(trimmed);
+	if (family === 4) return isNonPublicIpv4(trimmed);
+	if (family !== 6) return false;
+
+	let canonical: string;
+	try {
+		canonical = new URL(`http://[${trimmed}]`).hostname.slice(1, -1);
+	} catch {
+		return false;
+	}
+	if (canonical === "::1" || canonical === "::") return true;
+	// IPv4-mapped IPv6 (WHATWG URL normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1)
+	const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(canonical);
+	if (mappedHex) {
+		const hi = Number.parseInt(mappedHex[1], 16);
+		const lo = Number.parseInt(mappedHex[2], 16);
+		return isNonPublicIpv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+	}
+	const mappedDot = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(canonical);
+	if (mappedDot) return isNonPublicIpv4(mappedDot[1]);
+
+	const firstGroup = canonical.split(":")[0];
+	const firstWord = firstGroup ? Number.parseInt(firstGroup, 16) : 0;
+	// fe80::/10 link-local
+	if ((firstWord & 0xffc0) === 0xfe80) return true;
+	// fc00::/7 Unique Local Address (ULA)
+	if ((firstWord & 0xfe00) === 0xfc00) return true;
+	return false;
+}
+
+/** Fail loudly if GeoIP resolved or received a loopback/private/CGNAT address. */
+export function rejectNonPublicGeoip(ip: string, viaProxy = false): void {
+	if (!isNonPublicIp(ip)) return;
+	if (viaProxy) {
+		throw new InvalidIP(
+			`GeoIP resolution failed: egress IP discovery through the proxy returned a non-public ` +
+				`address '${ip}' (loopback/private/CGNAT). Verify the proxy forwards outbound traffic.`,
+		);
+	}
+	throw new InvalidIP(
+		`GeoIP resolution failed: '${ip}' is a non-public address (loopback/private/CGNAT) ` +
+			"and cannot be geolocated.",
+	);
+}
+
+const SOCKS5_REQUEST_WARNING =
+	"Playwright's context.request / page.request runs outside the browser and does not carry " +
+	"SOCKS5 credentials from proxy:socks5Credentials. Make proxied requests from inside the " +
+	"page with page.evaluate(() => fetch(...)) instead.";
+const REQUEST_METHODS = [
+	"fetch",
+	"get",
+	"post",
+	"put",
+	"patch",
+	"delete",
+	"head",
+] as const;
+
+/**
+ * Emit a one-time LeakWarning if `context.request` / `page.request` is called
+ * while authenticated SOCKS5 credentials live only inside the browser.
+ */
+export function attachSocks5RequestWarning(
+	target: any,
+	config: Config | null | undefined,
+): void {
+	if (!target || !config || !pyTruthy(config["proxy:socks5Credentials"])) {
+		return;
+	}
+	let warned = false;
+	const emitOnce = () => {
+		if (warned) return;
+		warned = true;
+		LeakWarning.warn(SOCKS5_REQUEST_WARNING);
+	};
+
+	const wrapRequest = (apiReq: any) => {
+		if (!apiReq || apiReq._crimsonSocks5ReqWrapped) return;
+		try {
+			apiReq._crimsonSocks5ReqWrapped = true;
+		} catch {
+			return;
+		}
+		for (const method of REQUEST_METHODS) {
+			const orig = apiReq[method];
+			if (typeof orig !== "function") continue;
+			apiReq[method] = function (this: any, ...args: any[]) {
+				emitOnce();
+				return orig.apply(this, args);
+			};
+		}
+	};
+
+	const wrapContext = (ctx: any) => {
+		if (!ctx) return;
+		if ("request" in ctx) wrapRequest(ctx.request);
+		if (typeof ctx.pages === "function") {
+			for (const page of ctx.pages() ?? []) {
+				if (page && "request" in page) wrapRequest(page.request);
+			}
+		}
+		if (typeof ctx.on === "function") {
+			try {
+				ctx.on("page", (page: any) => {
+					if (page && "request" in page) wrapRequest(page.request);
+				});
+			} catch {
+				// Ignore non-EventEmitter test stubs.
+			}
+		}
+	};
+
+	if ("request" in target) wrapContext(target);
+	for (const factoryName of ["newContext", "newPage"] as const) {
+		const orig = target[factoryName];
+		if (typeof orig !== "function") continue;
+		target[factoryName] = async function (this: any, ...args: any[]) {
+			const res = await orig.apply(this, args);
+			if (factoryName === "newPage") {
+				if (res && "request" in res) wrapRequest(res.request);
+				if (typeof res?.context === "function") wrapContext(res.context());
+			} else {
+				wrapContext(res);
+			}
+			return res;
+		};
+	}
 }
 
 /**
@@ -1391,6 +1553,7 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 		(browser as any)[name] = (options?: Config, ...rest: any[]) =>
 			original.call(browser, adjust(options), ...rest);
 	}
+	attachSocks5RequestWarning(browser, launchConfig(fromOptions));
 	attachDriverDefaults(browser);
 	return browser;
 }
@@ -2195,8 +2358,30 @@ export async function drawIdentity(
 				proxy ? ProxyHelper.asString(proxy) : undefined,
 			);
 		}
+		rejectNonPublicGeoip(ip, Boolean(proxy));
 		resolvedIp = ip;
-		const geoConfig = (await utilsDeps.getGeolocation(ip, geoip_db)).asConfig();
+		let geoConfig: Config;
+		try {
+			geoConfig = (await utilsDeps.getGeolocation(ip, geoip_db)).asConfig();
+		} catch (error) {
+			if (
+				!(error instanceof UnknownTerritory) &&
+				!(error instanceof InvalidLocale)
+			) {
+				throw error;
+			}
+			warn(
+				`GeoIP lookup for ${ip} resolved an unmapped territory (${error.message}); ` +
+					(pyTruthy(locale)
+						? "using caller-supplied locale instead."
+						: "falling back to en-US locale."),
+				"RuntimeWarning",
+			);
+			geoConfig = {};
+			if (!pyTruthy(locale)) {
+				await handleLocales("en-US", localeConfig);
+			}
+		}
 		for (const [key, value] of Object.entries(geoConfig)) {
 			if (key.startsWith("locale:")) localeConfig[key] = value;
 			else if (key === "timezone") setDefault(config, key, value);
@@ -2209,6 +2394,7 @@ export async function drawIdentity(
 			!launch &&
 			!proxy &&
 			validIPv4(ip) &&
+			Object.keys(geoConfig).length > 0 &&
 			!(await keepsIpv6(geoConfig, geoip_db, i_know_what_im_doing))
 		)
 			config["network:ipv4Only"] = true;

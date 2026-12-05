@@ -110,9 +110,12 @@ export interface HumanConfigObject {
 	settle_ms?: number;
 	microDrift?: boolean;
 	micro_drift?: boolean;
+	edgeEntry?: boolean;
+	edge_entry?: boolean;
 	wpm?: number;
 	typoProb?: number;
 	typo_prob?: number;
+	layout?: string;
 	actionability?: boolean;
 	stabilityMs?: number;
 	stability_ms?: number;
@@ -131,8 +134,10 @@ export interface NormalizedHumanConfig {
 	durationScale?: number;
 	settleMs?: number;
 	microDrift?: boolean;
+	edgeEntry?: boolean;
 	wpm?: number;
 	typoProb?: number;
+	layout?: string;
 	actionability?: boolean;
 	stabilityMs?: number;
 	mouse?: Engine;
@@ -156,9 +161,12 @@ const HUMAN_CONFIG_ALIAS: Readonly<
 	settle_ms: "settleMs",
 	microDrift: "microDrift",
 	micro_drift: "microDrift",
+	edgeEntry: "edgeEntry",
+	edge_entry: "edgeEntry",
 	wpm: "wpm",
 	typoProb: "typoProb",
 	typo_prob: "typoProb",
+	layout: "layout",
 	actionability: "actionability",
 	stabilityMs: "stabilityMs",
 	stability_ms: "stabilityMs",
@@ -306,6 +314,7 @@ export interface NeuromotorOptions {
 	tremorAmp?: number;
 	targetWidth?: number;
 	microDrift?: boolean;
+	edgeEntry?: boolean;
 }
 
 /**
@@ -319,6 +328,7 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 		tremorAmp = 0.65,
 		targetWidth = 40,
 		microDrift = true,
+		edgeEntry = true,
 	} = options;
 
 	const viewportHint = (page: unknown): [number, number] | null => {
@@ -354,16 +364,26 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 		const existing =
 			page && typeof page === "object" ? lastPos.get(page) : undefined;
 		if (existing) return existing;
-		const { sampleRestPosition } = await import("./neuromotor.js");
+		const { sampleEdgeEntryPosition, sampleRestPosition } = await import(
+			"./neuromotor.js"
+		);
 		const vp = viewportHint(page);
-		let init: readonly [number, number] = sampleRestPosition(vp, rng);
+		const override = currentHumanConfig();
+		const useEdge = override?.edgeEntry ?? edgeEntry;
+		let init: readonly [number, number] = useEdge
+			? sampleEdgeEntryPosition(vp, rng)
+			: sampleRestPosition(vp, rng);
 		if (target && Math.hypot(init[0] - target[0], init[1] - target[1]) < 75) {
 			const [vw, vh] = vp ?? [1280, 720];
 			const altX =
 				target[0] < vw * 0.5 ? Math.round(vw * 0.76) : Math.round(vw * 0.22);
-			const altY =
-				target[1] < vh * 0.5 ? Math.round(vh * 0.64) : Math.round(vh * 0.2);
-			init = [Math.max(16, altX), Math.max(16, altY)];
+			if (useEdge) {
+				init = [Math.max(16, altX), 1 + Math.floor(rng() * 3)];
+			} else {
+				const altY =
+					target[1] < vh * 0.5 ? Math.round(vh * 0.64) : Math.round(vh * 0.2);
+				init = [Math.max(16, altX), Math.max(16, altY)];
+			}
 		}
 		if (page && typeof page === "object") lastPos.set(page, init);
 		return init;
@@ -494,7 +514,11 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 
 const SHIFTED_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?';
 
-export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
+export function neuromotorKeyboard(
+	wpm = 68,
+	typoProb = 0.015,
+	layout?: string,
+): Engine {
 	return myuri({
 		type: async (_page, text, { rng, play }) => {
 			const override = currentHumanConfig();
@@ -504,6 +528,7 @@ export function neuromotorKeyboard(wpm = 68, typoProb = 0.015): Engine {
 				override?.wpm ?? wpm,
 				override?.typoProb ?? typoProb,
 				rng,
+				override?.layout ?? layout,
 			);
 			let t = 0;
 			const steps: any[] = [];

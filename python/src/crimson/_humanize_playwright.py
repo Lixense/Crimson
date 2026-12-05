@@ -45,7 +45,7 @@ from functools import wraps
 from typing import Any, Callable, Dict, Generator, Mapping, Optional, Tuple
 
 from myuri import Actions, BoundingBox, Missed, make_rng, run_async, run_sync
-from myuri.page_functions import HIT_TEST_JS
+from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
 from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 
 from ._warnings import WARNINGS_DATA, LeakWarning
@@ -101,6 +101,81 @@ _VIEWPORT = '() => [innerWidth, innerHeight]'
 # The element's client origin in its frame, or null in the top window, whose
 # viewport is the page's.
 _FRAME_ORIGIN = 'e => { if (window === window.top) return null; const r = e.getBoundingClientRect(); return [r.x, r.y]; }'
+# CSS containing-block clip check used only when SCROLL_PLAN_JS clips a visible
+# position:fixed or position:absolute element against a non-containing-block
+# scroll container (CloakBrowser #593).
+_CONTAINING_BLOCK_CLIP_JS = """(el, arg) => {
+  const none = (v) => !v || v === 'none';
+  const fixedCB = (s) =>
+    !none(s.transform) || !none(s.translate) || !none(s.rotate) || !none(s.scale) ||
+    !none(s.perspective) || !none(s.filter) || !none(s.backdropFilter) ||
+    /layout|paint|strict|content/.test(s.contain || '') ||
+    /transform|perspective|filter/.test(s.willChange || '') ||
+    /size/.test(s.containerType || '');
+  const styleOf = (n) => ((n.ownerDocument && n.ownerDocument.defaultView) || window).getComputedStyle(n);
+  const stepUp = (n) => {
+    if (n.parentElement) return n.parentElement;
+    const r = n.getRootNode();
+    return r && r.host ? r.host : null;
+  };
+  const elStyle = styleOf(el);
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0) || elStyle.visibility === 'hidden') return null;
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const edge = (arg && arg.edge) || 0;
+  let clipLeft = edge, clipRight = vw - edge, clipTop = edge, clipBottom = vh - edge;
+  let pos = elStyle.position;
+  let bypassedScroller = false;
+  let cur = stepUp(el);
+  let depth = 0;
+  while (cur && depth < 60 && cur !== document.documentElement && cur !== document.body) {
+    const st = styleOf(cur);
+    const scrollable =
+      (cur.scrollHeight > cur.clientHeight + 1 && (st.overflowY === 'scroll' || st.overflowY === 'auto')) ||
+      (cur.scrollWidth > cur.clientWidth + 1 && (st.overflowX === 'scroll' || st.overflowX === 'auto'));
+    if (pos === 'fixed' && !fixedCB(st)) {
+      if (scrollable) bypassedScroller = true;
+      cur = stepUp(cur);
+      depth++;
+      continue;
+    }
+    if (pos === 'absolute' && st.position === 'static' && !fixedCB(st)) {
+      if (scrollable) bypassedScroller = true;
+      cur = stepUp(cur);
+      depth++;
+      continue;
+    }
+    pos = st.position;
+    if (
+      scrollable ||
+      st.overflow === 'hidden' || st.overflow === 'clip' ||
+      st.overflowY === 'hidden' || st.overflowY === 'clip' ||
+      st.overflowX === 'hidden' || st.overflowX === 'clip'
+    ) {
+      const cr = cur.getBoundingClientRect();
+      clipLeft = Math.max(clipLeft, cr.left);
+      clipRight = Math.min(clipRight, cr.right);
+      clipTop = Math.max(clipTop, cr.top);
+      clipBottom = Math.min(clipBottom, cr.bottom);
+    }
+    cur = stepUp(cur);
+    depth++;
+  }
+  if (!bypassedScroller) return { escaped: false };
+  const left = Math.max(r.left, clipLeft);
+  const top = Math.max(r.top, clipTop);
+  const right = Math.min(r.right, clipRight);
+  const bottom = Math.min(r.bottom, clipBottom);
+  const region = right - left >= 6 && bottom - top >= 6
+    ? { x: left, y: top, width: right - left, height: bottom - top }
+    : null;
+  return {
+    escaped: true,
+    region,
+    inView: region !== null && r.top >= clipTop && r.bottom <= clipBottom && r.left >= clipLeft && r.right <= clipRight,
+  };
+}"""
 
 
 class _Host:
@@ -155,7 +230,37 @@ class _Host:
         return self._insert_text(text)
 
     def evaluate(self, target: Any, fn: str, arg: Any) -> Any:
+        if fn == SCROLL_PLAN_JS:
+            return self.run(self._evaluate_scroll_plan(target, fn, arg))
         return target.evaluate(fn, arg, timeout=_TIMEOUT.get())
+
+    def _evaluate_scroll_plan(self, target: Any, fn: str, arg: Any) -> Flow:
+        timeout = _TIMEOUT.get()
+        plan = yield target.evaluate(fn, arg, timeout=timeout)
+        if not isinstance(plan, Mapping) or not isinstance(plan.get('box'), Mapping):
+            return plan
+        # Repair CSS containing-block escape when a position:fixed or
+        # position:absolute element sits inside a non-containing-block scroller.
+        if plan.get('region') is None or (not plan.get('inView') and plan.get('isPage') is False):
+            box = plan['box']
+            vp = yield self.viewport()
+            if vp and len(vp) >= 2:
+                vw, vh = float(vp[0]), float(vp[1])
+                overlaps_vp = (
+                    box['x'] + box['width'] > 0
+                    and box['x'] < vw
+                    and box['y'] + box['height'] > 0
+                    and box['y'] < vh
+                )
+                if overlaps_vp:
+                    edge = arg.get('edge', 0) if isinstance(arg, Mapping) else 0
+                    repaired = yield target.evaluate(_CONTAINING_BLOCK_CLIP_JS, {'edge': edge}, timeout=timeout)
+                    if isinstance(repaired, Mapping) and repaired.get('escaped') and repaired.get('region') is not None:
+                        plan = dict(plan)
+                        plan['region'] = repaired['region']
+                        plan['inView'] = bool(repaired.get('inView', True))
+                        plan['deltaY'] = 0
+        return plan
 
     def offset(self, target: Any) -> Any:
         return self.run(self._offset(target))
@@ -168,7 +273,30 @@ class _Host:
         box = yield target.bounding_box(timeout=timeout)
         return None if box is None else (box['x'] - origin[0], box['y'] - origin[1])
 
+    async def _viewport_async(self, timeout: Optional[float]) -> Any:
+        coro = self.page.evaluate(_VIEWPORT)
+        if timeout and timeout > 0:
+            try:
+                return await asyncio.wait_for(coro, timeout=timeout / 1000.0)
+            except asyncio.TimeoutError:
+                raise PlaywrightTimeoutError(
+                    f'Timeout {timeout:g}ms exceeded: viewport evaluation timed out'
+                ) from None
+        return await coro
+
     def viewport(self) -> Any:
+        timeout = _TIMEOUT.get()
+        if self.is_async:
+            return self._viewport_async(timeout)
+        if timeout and timeout > 0:
+            vp = getattr(self.page, 'viewport_size', None)
+            if callable(vp):
+                try:
+                    vp = vp()
+                except Exception:
+                    vp = None
+            if isinstance(vp, Mapping) and vp.get('width', 0) > 0 and vp.get('height', 0) > 0:
+                return [vp['width'], vp['height']]
         return self.page.evaluate(_VIEWPORT)
 
     def now(self) -> float:
@@ -233,6 +361,36 @@ def _with_cursor_sync(src: Actions, dst: Actions, flow: Flow) -> Flow:
         return (yield from flow)
     finally:
         _sync_cursor(src, dst)
+
+
+def _scroll_horizontal_if_needed(actions: Actions, target: Any) -> Flow:
+    """After myuri's vertical scroll-into-view, scroll horizontally if the
+    element still sits outside ``[0, vw]`` (CloakBrowser #521)."""
+    vp = yield actions.host.viewport()
+    if not vp or len(vp) < 2 or vp[0] <= 0 or vp[1] <= 0:
+        return
+    vw = float(vp[0])
+    for _ in range(3):
+        plan = yield from actions.measure(target)
+        if not isinstance(plan, Mapping) or not isinstance(plan.get('box'), Mapping):
+            return
+        box = plan['box']
+        if box['x'] >= 0 and box['x'] + box['width'] <= vw:
+            return
+        delta_x = (box['x'] + box['width'] / 2.0) - vw * 0.5
+        if abs(delta_x) < 1.0:
+            return
+        prev_x = box['x']
+        yield from actions.move(plan['hoverX'], plan['hoverY'])
+        yield from actions.wheel(delta_x, 0.0)
+        yield from actions._landed(target)
+        after = yield from actions.measure(target)
+        if (
+            not isinstance(after, Mapping)
+            or not isinstance(after.get('box'), Mapping)
+            or abs(after['box']['x'] - prev_x) < 0.5
+        ):
+            return
 
 
 class _Setup:
@@ -307,12 +465,25 @@ class _Setup:
             else:
                 parts.update({name: _callers_part(fn, page, self.is_async)
                               for name, fn in engine['options'].items() if name != 'wpm'})
-        return Actions(
+        actions_ref: list[Actions] = []
+        if self.engines['scroll']['engine'] == 'myuri' and 'into_view' not in parts:
+            if self.is_async:
+                async def _into_view_xy(host: _Host, target: Any, *, default: Any, rng: Any, play: Any) -> Any:
+                    await default()
+                    await actions_ref[0].run(_scroll_horizontal_if_needed(actions_ref[0], target))
+            else:
+                def _into_view_xy(host: _Host, target: Any, *, default: Any, rng: Any, play: Any) -> Any:
+                    default()
+                    actions_ref[0].run(_scroll_horizontal_if_needed(actions_ref[0], target))
+            parts['into_view'] = _into_view_xy
+        act = Actions(
             _Host(page, self.is_async), self.rng, os=self.os,
             # Crimson identities point with a mouse, whose wheel turns in notches.
             device='mouse', wpm=self.engines['keyboard']['options'].get('wpm'),
             asynchronous=self.is_async, parts=parts,
         )
+        actions_ref.append(act)
+        return act
 
 
 # ---- flows -------------------------------------------------------------------
@@ -803,6 +974,45 @@ def _drag_to(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
     return _timed(timeout, flow(), human_cfg)
 
 
+def _select_option(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
+                   params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
+    """select_option(): humanized scroll + hover approach with strict timeout
+    deadline enforcement, delegating option selection to Playwright natively
+    (immune to X11 popup highlight bugs, arrow-walk timeouts, and post-nav stale reads)."""
+    if not (setup.drives('mouse') or setup.drives('scroll')):
+        return None
+    timeout = _timeout_of(locator, params)
+
+    def flow() -> Flow:
+        deadline = (actions.host.now() + timeout) if timeout and timeout > 0 else None
+
+        def remaining() -> float:
+            if deadline is None:
+                return 0
+            return max(1.0, deadline - actions.host.now())
+
+        def check_deadline() -> None:
+            if deadline is not None and actions.host.now() >= deadline:
+                raise PlaywrightTimeoutError(f'Timeout {timeout:g}ms exceeded: select_option')
+
+        yield from _wait_for_actionable(
+            actions.host, locator, 'select_option', params, remaining(),
+            require_enabled=True, human_cfg=human_cfg,
+        )
+        check_deadline()
+        if setup.drives('mouse'):
+            yield from _reach(setup, actions, locator, 'hover', {'force': params.get('force')}, remaining())
+        else:
+            yield from _scroll_into_view(setup, actions, locator, remaining())
+        check_deadline()
+        call_params = dict(params)
+        if deadline is not None:
+            call_params['timeout'] = remaining()
+        return (yield original(locator, **call_params))
+
+    return _timed(timeout, flow(), human_cfg)
+
+
 def _scroll_locator(setup: _Setup, actions: Actions, locator: Any, original: Callable[..., Any],
                     params: Dict[str, Any], human_cfg: Optional[Mapping[str, Any]] = None) -> Optional[Flow]:
     if not setup.drives('scroll'):
@@ -837,6 +1047,7 @@ _LOCATOR_FLOWS: Dict[str, Callable[..., Optional[Flow]]] = {
     'press_sequentially': _keys('type', 'text'),
     'press': _keys('press', 'key'),
     'drag_to': _drag_to,
+    'select_option': _select_option,
     'scroll_into_view_if_needed': _scroll_locator,
 }
 _LOCATOR_ORIGINALS: Dict[type, Dict[str, Callable[..., Any]]] = {}
@@ -890,6 +1101,7 @@ _PAGE_ROUTES = {
     'type': ('mouse', 'keyboard', 'scroll'),
     'press': ('keyboard',),
     'drag_and_drop': ('mouse', 'scroll'),
+    'select_option': ('mouse', 'scroll'),
 }
 
 

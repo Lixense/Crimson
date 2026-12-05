@@ -36,6 +36,7 @@ import {
 	drawFingerprint,
 	type ProxyInput,
 	type ScreenConstraint,
+	utilsDeps,
 } from "./utils.js";
 
 const SCHEMA_VERSION = 1;
@@ -984,6 +985,25 @@ export class CrimsonProfile {
 				delete opts.geoip;
 				result.geoip = true;
 			}
+		}
+
+		// On Linux, disable the native Save-As GTK file chooser on persistent
+		// profiles so minimal hosts/containers without GSettings schemas never
+		// abort Chromium (SIGABRT) during downloads.
+		if (utilsDeps.osName() === "lin") {
+			const rawPrefs = opts.chromium_prefs ?? opts.chromiumPrefs;
+			delete opts.chromium_prefs;
+			delete opts.chromiumPrefs;
+			const prefs: Record<string, any> = rawPrefs ? deepClone(rawPrefs) : {};
+			const hasPromptPref =
+				"download.prompt_for_download" in prefs ||
+				(prefs.download &&
+					typeof prefs.download === "object" &&
+					"prompt_for_download" in prefs.download);
+			if (!hasPromptPref) {
+				prefs["download.prompt_for_download"] = false;
+			}
+			result.chromium_prefs = prefs;
 		}
 
 		delete opts.persistent_context;

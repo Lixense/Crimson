@@ -31,6 +31,10 @@ LAYOUT = {
     '#dst': {'x': 680, 'y': 420, 'width': 120, 'height': 70},
     '#name': {'x': 40, 'y': 120, 'width': 220, 'height': 28},
     '#cb': {'x': 200, 'y': 260, 'width': 24, 'height': 24},
+    '#fixed-in-scroller': {'x': 310, 'y': 146, 'width': 44, 'height': 44},
+    '#truly-clipped': {'x': 310, 'y': 146, 'width': 44, 'height': 44},
+    '#wide-right': {'x': 1400, 'y': 300, 'width': 120, 'height': 36},
+    '#country': {'x': 180, 'y': 220, 'width': 180, 'height': 30},
 }
 
 
@@ -222,6 +226,12 @@ def make_locator_class():
                     source_position=None, target_position=None, steps=None):
             return self._log('dragTo', target.selector)
 
+        def select_option(self, value=None, *, index=None, label=None, element=None,
+                          timeout=None, no_wait_after=None, force=None):
+            self._page.rec.events.append(['locator.selectOption', self.selector, value, timeout, self._page.clock[0]])
+            chosen = [value] if isinstance(value, str) else list(value or [])
+            return self._page.rec.ret(chosen)
+
         def scroll_into_view_if_needed(self, *, timeout=None):
             return self._log('scrollIntoViewIfNeeded')
 
@@ -249,6 +259,18 @@ def make_locator_class():
                 box = self._box_in_frame()
                 if box is None:
                     return page.rec.ret(None)
+                # CloakBrowser #593: simulate SCROLL_PLAN_JS clipping a fixed/absolute child against a scroller.
+                if self.selector in ('#fixed-in-scroller', '#truly-clipped'):
+                    return page.rec.ret({
+                        'inView': False,
+                        'deltaY': 0,
+                        'hoverX': VIEWPORT[0] / 2,
+                        'hoverY': VIEWPORT[1] / 2,
+                        'isPage': False,
+                        'region': None,
+                        'box': dict(box),
+                        'borders': [0, 0],
+                    })
                 # Inside a cross-origin iframe, the iframe's own viewport sees the element as inView=True!
                 if self._frame is not page.main_frame:
                     return page.rec.ret({
@@ -262,17 +284,27 @@ def make_locator_class():
                         'borders': [0, 0],
                     })
                 top, bottom = max(box['y'], 0), min(box['y'] + box['height'], VIEWPORT[1])
-                region = None if bottom <= top else {**box, 'y': top, 'height': bottom - top}
+                left, right = max(box['x'], 0), min(box['x'] + box['width'], VIEWPORT[0])
+                region = (
+                    None
+                    if (bottom <= top or right <= left)
+                    else {'x': left, 'y': top, 'width': right - left, 'height': bottom - top}
+                )
                 return page.rec.ret({
-                    'inView': box['y'] >= 0 and box['y'] + box['height'] <= VIEWPORT[1],
-                    'deltaY': box['y'] + box['height'] / 2 - VIEWPORT[1] * arg['finishPosition'],
+                    'inView': region is not None and box['y'] >= 0 and box['y'] + box['height'] <= VIEWPORT[1],
+                    'deltaY': box['y'] + box['height'] / 2 - VIEWPORT[1] * arg['finishPosition'] if (box['y'] < 0 or box['y'] + box['height'] > VIEWPORT[1]) else 0,
                     'hoverX': VIEWPORT[0] / 2,
                     'hoverY': VIEWPORT[1] / 2,
                     'isPage': True,
                     'region': region,
-                    'box': box,
+                    'box': dict(box),
                     'borders': [2, 3],
                 })
+            if expression == hp._CONTAINING_BLOCK_CLIP_JS:
+                box = self._box_in_frame()
+                if self.selector == '#fixed-in-scroller':
+                    return page.rec.ret({'escaped': True, 'region': dict(box), 'inView': True})
+                return page.rec.ret({'escaped': False})
             if expression == HIT_TEST_JS:
                 page.aimed = self.selector
                 return page.rec.ret(None)
@@ -317,6 +349,10 @@ class SelectorMethods:
     def drag_and_drop(self, source, target, *, source_position=None, target_position=None,
                       force=None, no_wait_after=None, timeout=None, strict=None, trial=None, steps=None):
         return self._selector_call('dragAndDrop', source, target)
+
+    def select_option(self, selector, value=None, *, index=None, label=None, element=None,
+                      timeout=None, no_wait_after=None, force=None, strict=None):
+        return self._selector_call('selectOption', selector, value)
 
 
 def make_frame_class():
@@ -611,3 +647,70 @@ def test_selenium_allows_false_none_or_all_raw_humanize(bundle, monkeypatch):
             humanize=ok,
         )
         assert spec.binary_location == str(bundle)
+
+
+# ---- 7. CloakBrowser competitive hardening (#593, #521, #619, #580-#601) ----
+
+
+def test_fixed_element_inside_scroll_container_clicks_without_timeout(monkeypatch):
+    # CloakBrowser #593: position:fixed modal/button inside overflow:auto scroller
+    # must bypass non-containing-block clipping and land the click.
+    page, rec, _ = make_page(monkeypatch, neuromotor_all(seed=59))
+    page.locator('#fixed-in-scroller').click(timeout=1500)
+    down_idx = next(i for i, e in enumerate(rec.events) if e[0] == 'mouse.down')
+    last_move = [e for e in rec.events[:down_idx] if e[0] == 'mouse.move'][-1]
+    assert 310 <= last_move[1] <= 354
+    assert 146 <= last_move[2] <= 190
+
+    # A genuinely clipped element (escaped=False) must still time out cleanly.
+    with pytest.raises(PlaywrightTimeoutError, match='outside of the viewport'):
+        page.locator('#truly-clipped').click(timeout=200)
+
+
+@pytest.mark.parametrize('is_async', [False, True], ids=['sync', 'async'])
+def test_horizontal_overflow_scrolls_x_axis_before_clicking(monkeypatch, is_async):
+    # CloakBrowser #521: element off the right edge must be scrolled horizontally
+    # via humanized wheel(dx, 0) ticks before clicking.
+    page, rec, _ = make_page(monkeypatch, neuromotor_all(seed=52), is_async=is_async)
+    run(rec, page.locator('#wide-right').click())
+
+    x_wheels = [e for e in rec.events if e[0] == 'mouse.wheel' and e[1] > 0 and e[2] == 0]
+    down_idx = next(i for i, e in enumerate(rec.events) if e[0] == 'mouse.down')
+    first_x_wheel = next(i for i, e in enumerate(rec.events) if e[0] == 'mouse.wheel' and e[1] > 0)
+    assert len(x_wheels) >= 2
+    assert first_x_wheel < down_idx
+    assert page.scroll_x > 400
+    last_move = [e for e in rec.events[:down_idx] if e[0] == 'mouse.move'][-1]
+    assert 1400 - page.scroll_x <= last_move[1] <= 1520 - page.scroll_x
+    assert 300 <= last_move[2] <= 336
+
+
+def test_select_option_hovers_respects_timeout_and_avoids_popup_traps(monkeypatch):
+    # CloakBrowser #619 / #580 / #581 / #597 / #601:
+    # select_option moves humanized onto the <select>, forwards remaining timeout
+    # to Playwright's native select_option (zero X11 popup clicks or arrow walks),
+    # and returns chosen values directly without post-selection DOM readback.
+    page, rec, _ = make_page(monkeypatch, neuromotor_all(seed=61))
+    chosen = page.select_option('#country', 'US', timeout=2500)
+    assert chosen == ['US']
+    assert any(e[0] == 'mouse.move' for e in rec.events)
+    assert not any(e[0] == 'mouse.down' for e in rec.events)
+    assert not any(e[0] == 'keyboard.down' for e in rec.events)
+    sel_event = next(e for e in rec.events if e[0] == 'locator.selectOption')
+    assert sel_event[1] == '#country' and sel_event[2] == 'US'
+    assert 0 < sel_event[3] <= 2500
+
+
+def test_async_host_viewport_enforces_timeout_on_frozen_page(monkeypatch):
+    # CloakBrowser #619: a frozen renderer hanging page.evaluate(_VIEWPORT) must
+    # raise TimeoutError instead of blocking forever.
+    page, rec, _ = make_page(monkeypatch, neuromotor_all(seed=62), is_async=True)
+
+    async def hung_evaluate(expr, arg=None):
+        await asyncio.sleep(5.0)
+        return [1000, 700]
+
+    page.evaluate = hung_evaluate
+    with pytest.raises(PlaywrightTimeoutError, match='viewport evaluation timed out'):
+        run(rec, page.locator('#near').click(timeout=50))
+

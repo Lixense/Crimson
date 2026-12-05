@@ -15,6 +15,8 @@ from . import _humanize_playwright, driver_defaults
 from .utils import (
     ProxyInput,
     attach_context_defaults,
+    attach_socks5_request_warning,
+    launch_config,
     launch_options,
     launch_os,
     context_identity,
@@ -161,6 +163,7 @@ def _launch(
     try:
         if persistent_context:
             context = playwright.chromium.launch_persistent_context(**persistent_context_options(from_options))
+            attach_socks5_request_warning(context, launch_config(from_options))
             driver_defaults.mark(context)
             return sync_attach_vd(context, virtual_display), launch_os(from_options)
 
@@ -237,6 +240,7 @@ def NewContext(
             session.send('Target.setBrowserContextIdentity', set_context_identity_params(context_id, identity, languages))
         finally:
             session.detach()
+    attach_socks5_request_warning(context, identity)
     return context
 
 

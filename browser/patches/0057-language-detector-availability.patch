@@ -1,0 +1,18 @@
+diff --git a/components/language_detection/content/browser/content_language_detection_driver.cc b/components/language_detection/content/browser/content_language_detection_driver.cc
+--- a/components/language_detection/content/browser/content_language_detection_driver.cc
++++ b/components/language_detection/content/browser/content_language_detection_driver.cc
+@@ -36,7 +36,13 @@
+ void ContentLanguageDetectionDriver::GetLanguageDetectionModelStatus(
+     GetLanguageDetectionModelStatusCallback callback) {
+   if (!language_detection_model_provider_) {
+-    std::move(callback).Run(mojom::LanguageDetectionModelStatus::kNotAvailable);
++    // CRIMSON: Playwright disables OptimizationHints and ephemeral contexts
++    // lack a LanguageDetectionModelService, leaving the provider null so
++    // LanguageDetector.availability() returns "unavailable" instead of stock
++    // Chrome's pre-download "downloadable". Unsupported languages and
++    // Permissions-Policy blocks still resolve to "unavailable" in Blink.
++    std::move(callback).Run(
++        mojom::LanguageDetectionModelStatus::kAfterDownload);
+     return;
+   }
+   if (language_detection_model_provider_->HasValidModelFile()) {

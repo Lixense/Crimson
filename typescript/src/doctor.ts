@@ -6,11 +6,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ensureModel } from "fpgen-js";
 import { LIBRARY_VERSION } from "./__version__.js";
 import * as clienthints from "./clienthints.js";
 import * as coherence from "./coherence.js";
-import { fromFpgen, generateFingerprint } from "./fingerprints.js";
+import { fromFpgen } from "./fingerprints.js";
 import { getActivePath } from "./multiversion.js";
 import {
 	ARCH_MAP,
@@ -29,7 +28,7 @@ import {
 	pkgmanDeps,
 	Version,
 } from "./pkgman.js";
-import { usableGpu } from "./webgl.js";
+import { drawFingerprint } from "./utils.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -535,11 +534,7 @@ async function checkFpgen(): Promise<DoctorCheck> {
 	const started = performance.now();
 	const targetOs = OS_TARGET_NAME[OS_NAME] ?? "linux";
 	try {
-		await ensureModel();
-		const fp = generateFingerprint({
-			os: targetOs,
-			gpu: (g: unknown) => usableGpu(g, OS_NAME),
-		});
+		const fp = await drawFingerprint(targetOs, null, null, null);
 		const cfg = fromFpgen(fp, 158);
 		clienthints.fillClientHints(cfg, OS_NAME, "158.0.0.0");
 		const violations = coherence.apply(cfg, OS_NAME);

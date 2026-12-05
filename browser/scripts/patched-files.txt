@@ -247,3 +247,6 @@ ui/display/mac/screen_mac_headless.mm
 
 # --- CDP stack-capture stealth (no 200-frame walk on Runtime.enable) ----------
 v8/src/inspector/v8-runtime-agent-impl.cc
+
+# --- LanguageDetector.availability() parity under Playwright / ephemeral ctx --
+components/language_detection/content/browser/content_language_detection_driver.cc

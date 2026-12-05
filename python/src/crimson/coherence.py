@@ -253,11 +253,23 @@ def _check_architecture(config: Dict[str, Any], target_os: str) -> Optional[str]
             f'Sec-CH-UA-Arch is "{arch}" beside the WebGL renderer "{renderer}"; '
             f'that GPU is only in {expected} machines'
         )
+    supported = tuple(CPU_MANUFACTURERS.get(target_os, ()))
+    if arch and supported and arch not in supported:
+        return (
+            f'Sec-CH-UA-Arch is "{arch}" on a {clienthints.CH_PLATFORM[target_os]} identity; '
+            f'supported architectures: {", ".join(supported)}'
+        )
     return None
 
 
 def _repair_architecture(config: Dict[str, Any], target_os: str) -> None:
-    config['userAgentData.architecture'] = gpu_cpu(_renderer(config), target_os)[0]
+    expected = gpu_cpu(_renderer(config), target_os)[0]
+    if expected:
+        config['userAgentData.architecture'] = expected
+        return
+    supported = tuple(CPU_MANUFACTURERS.get(target_os, ()))
+    if supported:
+        config['userAgentData.architecture'] = supported[0]
 
 
 def _check_color_depth(config: Dict[str, Any], target_os: str) -> Optional[str]:

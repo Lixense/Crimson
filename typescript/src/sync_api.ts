@@ -22,6 +22,7 @@ import { attachDriverDefaults } from "./driver_defaults.js";
 import { normalize } from "./humanize.js";
 import {
 	attachContextDefaults,
+	attachSocks5RequestWarning,
 	attachVirtualDisplay,
 	type ContextIdentityOptions,
 	contextIdentity,
@@ -31,6 +32,7 @@ import {
 	type GpuDisplayOptions,
 	type Headless,
 	type LaunchOptions,
+	launchConfig,
 	launchOptions,
 	launchOptionsOf,
 	launchOs,
@@ -211,6 +213,7 @@ async function launchWith(
 			userDataDir ?? "",
 			options,
 		);
+		attachSocks5RequestWarning(context, launchConfig(fromOptions));
 		attachDriverDefaults(context);
 		return attachVirtualDisplay(context, virtualDisplay);
 	}
@@ -332,6 +335,7 @@ export async function NewContext(
 				"Target.setBrowserContextIdentity",
 				setContextIdentityParams(contextId, identity, languages),
 			);
+			attachSocks5RequestWarning(context, identity);
 			return context;
 		} finally {
 			await session.detach();

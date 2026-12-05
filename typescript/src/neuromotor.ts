@@ -145,6 +145,39 @@ export function sampleRestPosition(
 }
 
 /**
+ * Sample a viewport-edge entry coordinate for a fresh session's first move
+ * (65% top address-bar edge, 35% side edges), strictly avoiding `(0, 0)`.
+ */
+export function sampleEdgeEntryPosition(
+	viewport?: readonly [number, number] | null,
+	rng: () => number = Math.random,
+): [number, number] {
+	const [vw, vh] = viewport ?? [1280, 720];
+	const w = Math.max(160, vw);
+	const h = Math.max(120, vh);
+	const edge = rng();
+	if (edge < 0.65) {
+		const rx = Math.max(0.16, Math.min(0.84, gauss(rng, 0.48, 0.18)));
+		return [
+			Math.max(16, Math.min(w - 16, Math.round(w * rx))),
+			1 + Math.floor(rng() * 3),
+		];
+	}
+	if (edge < 0.825) {
+		const ry = Math.max(0.14, Math.min(0.8, gauss(rng, 0.42, 0.18)));
+		return [
+			1 + Math.floor(rng() * 3),
+			Math.max(16, Math.min(h - 16, Math.round(h * ry))),
+		];
+	}
+	const ry = Math.max(0.14, Math.min(0.8, gauss(rng, 0.42, 0.18)));
+	return [
+		Math.max(16, Math.round(w - 2 - Math.floor(rng() * 3))),
+		Math.max(16, Math.min(h - 16, Math.round(h * ry))),
+	];
+}
+
+/**
  * Sample one VSync-coalesced / HID-polled inter-frame interval (~6-17 ms)
  * with lognormal/Gaussian jitter and occasional 1-2 ms USB/compositor variance.
  */
@@ -375,6 +408,48 @@ const ADJACENT_KEYS: Readonly<Record<string, string>> = {
 	z: "asx",
 };
 
+const LAYOUT_PATCHES: Readonly<
+	Record<
+		string,
+		{
+			left: Set<string>;
+			right: Set<string>;
+			adjacent: Readonly<Record<string, string>>;
+		}
+	>
+> = {
+	qwertz: {
+		left: new Set("qwertasdfgyxcvb12345".split("")),
+		right: new Set("zuiophjklnm67890".split("")),
+		adjacent: {
+			y: "asx",
+			z: "tugh",
+			a: "sqwy",
+			s: "awedxy",
+			x: "ysdc",
+			t: "rzfg",
+			u: "zhji",
+		},
+	},
+	azerty: {
+		left: new Set("azertqsdfgwxcvb12345".split("")),
+		right: new Set("yuiophjklnm67890".split("")),
+		adjacent: { a: "zq", z: "aeqs", q: "asw", w: "qsx", m: "lkp" },
+	},
+};
+
+export function resolveKeyboardLayout(
+	layout?: string | null,
+): "qwerty" | "qwertz" | "azerty" {
+	const norm = (layout ?? "qwerty").trim().toLowerCase();
+	if (norm === "qwertz" || norm === "azerty" || norm === "qwerty") return norm;
+	const lang = norm.split(/[-_]/)[0];
+	if (["de", "cs", "sk", "hu", "hr", "sl", "sr"].includes(lang))
+		return "qwertz";
+	if (lang === "fr") return "azerty";
+	return "qwerty";
+}
+
 export function sampleClickDrift(rng: () => number = Math.random): {
 	dx: number;
 	dy: number;
@@ -439,7 +514,15 @@ export function generateTypingPlan(
 	wpm = 68,
 	typoProb = 0.015,
 	rng: () => number = Math.random,
+	layout?: string | null,
 ): TypingStep[] {
+	const resolvedLayout = resolveKeyboardLayout(layout);
+	const patch = LAYOUT_PATCHES[resolvedLayout];
+	const leftHand = patch ? patch.left : LEFT_HAND;
+	const rightHand = patch ? patch.right : RIGHT_HAND;
+	const adjacent = patch
+		? { ...ADJACENT_KEYS, ...patch.adjacent }
+		: ADJACENT_KEYS;
 	const baseFlight = 60000 / Math.max(20, wpm * 5);
 	const plan: TypingStep[] = [];
 	let prev = "";
@@ -449,11 +532,11 @@ export function generateTypingPlan(
 		let mult = 1;
 		if (prev) {
 			const pLow = prev.toLowerCase();
-			const sameLeft = LEFT_HAND.has(pLow) && LEFT_HAND.has(low);
-			const sameRight = RIGHT_HAND.has(pLow) && RIGHT_HAND.has(low);
+			const sameLeft = leftHand.has(pLow) && leftHand.has(low);
+			const sameRight = rightHand.has(pLow) && rightHand.has(low);
 			const altHand =
-				(LEFT_HAND.has(pLow) && RIGHT_HAND.has(low)) ||
-				(RIGHT_HAND.has(pLow) && LEFT_HAND.has(low));
+				(leftHand.has(pLow) && rightHand.has(low)) ||
+				(rightHand.has(pLow) && leftHand.has(low));
 			if (altHand) mult *= 0.82;
 			else if (sameLeft || sameRight) mult *= 1.16;
 			if (prev === " ") mult *= 1.22;
@@ -471,7 +554,7 @@ export function generateTypingPlan(
 			Math.min(165, Math.exp(gauss(rng, Math.log(78), 0.22))),
 		);
 
-		const neighbors = ADJACENT_KEYS[low];
+		const neighbors = adjacent[low];
 		if (neighbors && rng() < typoProb) {
 			let wrong = neighbors[Math.floor(rng() * neighbors.length)];
 			if (ch !== low) wrong = wrong.toUpperCase();

@@ -1261,3 +1261,20 @@ throws and unhandled promise rejections) on upstream `getErrorProperty()` and
    and `ValueMirror::getProperties()` only when a custom callback or accessor is
    present — preserving full native `page.on("pageerror")` stack traces on all
    ordinary pages.
+
+### 0057 — `LanguageDetector.availability()` parity
+
+`components/language_detection/content/browser/content_language_detection_driver.cc`.
+
+On stock desktop Chrome, `await LanguageDetector.availability()` in a secure
+context resolves to `"downloadable"` (before the TFLite model downloads) or
+`"available"`. Under Playwright (`--disable-features=OptimizationHints`) or in
+ephemeral Playwright contexts (`LanguageDetectionModelServiceFactory` omits
+off-the-record contexts), `language_detection_model_provider_` is `nullptr`,
+causing `ContentLanguageDetectionDriver::GetLanguageDetectionModelStatus()` to
+return `kNotAvailable` (`"unavailable"` plus a console warning). Returning
+`kAfterDownload` when the provider is null restores stock Chrome's
+`"downloadable"` answer while preserving Blink's `kSupportedLanguages` checks
+(unsupported BCP-47 tags still resolve `"unavailable"`), `Permissions-Policy`
+enforcement (`kLanguageDetector`), and `"available"` whenever a real model file
+is loaded.

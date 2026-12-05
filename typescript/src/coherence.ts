@@ -377,11 +377,26 @@ function checkArchitecture(config: Config, targetOs: string): string | null {
 			`that GPU is only in ${expected} machines`
 		);
 	}
+	const supported = Object.keys(CPU_MANUFACTURERS[targetOs as OsKey] ?? {});
+	if (pyTruthy(arch) && supported.length && !supported.includes(pyStr(arch))) {
+		return (
+			`Sec-CH-UA-Arch is "${pyStr(arch)}" on a ${clienthints.CH_PLATFORM[targetOs as OsKey]} identity; ` +
+			`supported architectures: ${supported.join(", ")}`
+		);
+	}
 	return null;
 }
 
 function repairArchitecture(config: Config, targetOs: string): void {
-	config["userAgentData.architecture"] = gpuCpu(renderer(config), targetOs)[0];
+	const [expected] = gpuCpu(renderer(config), targetOs);
+	if (expected) {
+		config["userAgentData.architecture"] = expected;
+		return;
+	}
+	const supported = Object.keys(CPU_MANUFACTURERS[targetOs as OsKey] ?? {});
+	if (supported.length) {
+		config["userAgentData.architecture"] = supported[0];
+	}
 }
 
 /** Python's `value in container` for numbers: 24.0 == 24, True == 1. */

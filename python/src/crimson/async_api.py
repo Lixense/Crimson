@@ -17,6 +17,8 @@ from .utils import (
     ProxyInput,
     async_attach_vd,
     attach_context_defaults,
+    attach_socks5_request_warning,
+    launch_config,
     launch_options,
     launch_os,
     context_identity,
@@ -192,6 +194,7 @@ async def _launch(
 ) -> Union[Browser, BrowserContext]:
     if persistent_context:
         context = await playwright.chromium.launch_persistent_context(**persistent_context_options(from_options))
+        attach_socks5_request_warning(context, launch_config(from_options))
         driver_defaults.mark(context)
         return await async_attach_vd(context, virtual_display)
 
@@ -246,6 +249,7 @@ async def AsyncNewContext(
             )
         finally:
             await session.detach()
+    attach_socks5_request_warning(context, identity)
     return context
 
 

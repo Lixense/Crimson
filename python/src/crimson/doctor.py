@@ -442,15 +442,12 @@ def _check_fpgen() -> DoctorCheck:
     target_os = _OS_TARGET_NAME.get(OS_NAME, "linux")
     try:
         from . import clienthints, coherence
-        from .fingerprints import from_fpgen, generate_fingerprint
-        from .webgl import usable_gpu
+        from .fingerprints import from_fpgen
+        from .utils import draw_fingerprint
 
         # Keep stdout clean for `--json` even if fpgen prints a model download banner.
         with contextlib.redirect_stdout(sys.stderr):
-            fp = generate_fingerprint(
-                os=target_os,
-                gpu=lambda g: usable_gpu(g, OS_NAME),
-            )
+            fp = draw_fingerprint(target_os, None, None, None)
             cfg = from_fpgen(fp, chrome_version=158)
             clienthints.fill_client_hints(cfg, OS_NAME, "158.0.0.0")
             violations = coherence.apply(cfg, OS_NAME)

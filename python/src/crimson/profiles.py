@@ -573,6 +573,19 @@ class CrimsonProfile:
                 opts.pop('geoip', None)
                 kwargs['geoip'] = True
 
+        # On Linux, disable the native Save-As GTK file chooser on persistent
+        # profiles so minimal hosts/containers without GSettings schemas never
+        # abort Chromium (SIGABRT) during downloads.
+        if OS_NAME == 'lin':
+            prefs = copy.deepcopy(opts.pop('chromium_prefs', None) or {})
+            dl = prefs.get('download')
+            has_prompt_pref = 'download.prompt_for_download' in prefs or (
+                isinstance(dl, dict) and 'prompt_for_download' in dl
+            )
+            if not has_prompt_pref:
+                prefs['download.prompt_for_download'] = False
+            kwargs['chromium_prefs'] = prefs
+
         # Caller overrides (headless, humanize, executable_path, explicit geoip=False, etc.)
         opts.pop('persistent_context', None)
         opts.pop('user_data_dir', None)

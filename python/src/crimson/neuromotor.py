@@ -157,6 +157,39 @@ def sample_rest_position(
     return (x, y)
 
 
+def sample_edge_entry_position(
+    viewport: Optional[Tuple[float, float]] = None,
+    rng: Optional[Any] = None,
+) -> Point:
+    """Sample a viewport-edge entry coordinate for a fresh session's first move.
+
+    Simulates the pointer entering from the top address bar / tab strip (65%)
+    or side edges (35%) rather than teleporting into the interior of a fresh
+    page, while strictly avoiding ``(0, 0)`` and staying inside ``[1, w-2] x [1, h-2]``.
+    """
+    u = _as_rng(rng)
+    vw, vh = viewport if viewport is not None else (1280.0, 720.0)
+    w = max(160.0, float(vw))
+    h = max(120.0, float(vh))
+    edge = u()
+    if edge < 0.65:
+        # Top edge (entering from browser chrome / address bar)
+        rx = max(0.16, min(0.84, _gauss(u, 0.48, 0.18)))
+        x = max(16.0, min(w - 16.0, float(round(w * rx))))
+        y = float(1 + int(u() * 3))
+    elif edge < 0.825:
+        # Left edge
+        ry = max(0.14, min(0.80, _gauss(u, 0.42, 0.18)))
+        x = float(1 + int(u() * 3))
+        y = max(16.0, min(h - 16.0, float(round(h * ry))))
+    else:
+        # Right edge
+        ry = max(0.14, min(0.80, _gauss(u, 0.42, 0.18)))
+        x = max(16.0, float(round(w - 2 - int(u() * 3))))
+        y = max(16.0, min(h - 16.0, float(round(h * ry))))
+    return (x, y)
+
+
 def sample_frame_cadence_ms(
     rng: Optional[Any] = None,
     *,
@@ -347,6 +380,32 @@ _ADJACENT_KEYS: Mapping[str, str] = {
     'u': 'yhji', 'v': 'cfgb', 'w': 'qeas', 'x': 'zsdc', 'y': 'tugh', 'z': 'asx',
 }
 
+_LAYOUT_PATCHES: Mapping[str, Tuple[frozenset[str], frozenset[str], Mapping[str, str]]] = {
+    'qwertz': (
+        frozenset('qwertasdfgyxcvb12345'),
+        frozenset('zuiophjklnm67890'),
+        {'y': 'asx', 'z': 'tugh', 'a': 'sqwy', 's': 'awedxy', 'x': 'ysdc', 't': 'rzfg', 'u': 'zhji'},
+    ),
+    'azerty': (
+        frozenset('azertqsdfgwxcvb12345'),
+        frozenset('yuiophjklnm67890'),
+        {'a': 'zq', 'z': 'aeqs', 'q': 'asw', 'w': 'qsx', 'm': 'lkp'},
+    ),
+}
+
+
+def resolve_keyboard_layout(layout: Optional[str] = None) -> str:
+    """Resolve a layout name or BCP-47 locale to ``qwerty``, ``qwertz``, or ``azerty``."""
+    norm = (layout or 'qwerty').strip().lower()
+    if norm in ('qwertz', 'azerty', 'qwerty'):
+        return norm
+    lang = norm.split('-', 1)[0].split('_', 1)[0]
+    if lang in ('de', 'cs', 'sk', 'hu', 'hr', 'sl', 'sr'):
+        return 'qwertz'
+    if lang == 'fr':
+        return 'azerty'
+    return 'qwerty'
+
 
 def sample_click_drift(rng: Optional[Any] = None) -> Tuple[float, float]:
     """Subtle 0-1 px press/release micro-stabilization between mousedown and mouseup.
@@ -402,9 +461,16 @@ def generate_typing_plan(
     wpm: float = 68.0,
     typo_prob: float = 0.015,
     rng: Optional[Any] = None,
+    layout: Optional[str] = None,
 ) -> List[TypingStep]:
     """Digraph-aware human keystroke timing with optional typo + backspace."""
     u = _as_rng(rng)
+    resolved_layout = resolve_keyboard_layout(layout)
+    if resolved_layout in _LAYOUT_PATCHES:
+        left_hand, right_hand, adj_overrides = _LAYOUT_PATCHES[resolved_layout]
+        adjacent = {**_ADJACENT_KEYS, **adj_overrides}
+    else:
+        left_hand, right_hand, adjacent = _LEFT_HAND, _RIGHT_HAND, _ADJACENT_KEYS
     base_flight = 60000.0 / max(20.0, wpm * 5.0)
     plan: List[TypingStep] = []
     prev_ch = ''
@@ -414,10 +480,10 @@ def generate_typing_plan(
         mult = 1.0
         if prev_ch:
             p_low = prev_ch.lower()
-            same_left = p_low in _LEFT_HAND and low in _LEFT_HAND
-            same_right = p_low in _RIGHT_HAND and low in _RIGHT_HAND
-            alt_hand = (p_low in _LEFT_HAND and low in _RIGHT_HAND) or (
-                p_low in _RIGHT_HAND and low in _LEFT_HAND
+            same_left = p_low in left_hand and low in left_hand
+            same_right = p_low in right_hand and low in right_hand
+            alt_hand = (p_low in left_hand and low in right_hand) or (
+                p_low in right_hand and low in left_hand
             )
             if alt_hand:
                 mult *= 0.82
@@ -432,8 +498,8 @@ def generate_typing_plan(
         hold = max(35.0, min(165.0, math.exp(_gauss(u, math.log(78.0), 0.22))))
 
         # Rare adjacent-key typo followed by human recognition pause + Backspace.
-        if low in _ADJACENT_KEYS and u() < typo_prob:
-            neighbors = _ADJACENT_KEYS[low]
+        if low in adjacent and u() < typo_prob:
+            neighbors = adjacent[low]
             wrong = neighbors[int(u() * len(neighbors)) % len(neighbors)]
             if ch.isupper():
                 wrong = wrong.upper()

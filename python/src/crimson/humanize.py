@@ -57,8 +57,10 @@ HUMAN_CONFIG_KEYS = frozenset({
     'duration_scale',
     'settle_ms',
     'micro_drift',
+    'edge_entry',
     'wpm',
     'typo_prob',
+    'layout',
     'actionability',
     'stability_ms',
     'mouse',
@@ -179,6 +181,7 @@ def neuromotor(
     tremor_amp: float = 0.65,
     target_width: float = 40.0,
     micro_drift: bool = True,
+    edge_entry: bool = True,
 ) -> Engine:
     """ML-resistant neuromotor mouse engine (Sigma-Lognormal + Fitts's Law +
     8-12 Hz physiological tremor + Gaussian target landing + click settle/hold/drift).
@@ -190,6 +193,7 @@ def neuromotor(
         generate_trajectory,
         sample_click_drift,
         sample_click_timings,
+        sample_edge_entry_position,
         sample_rest_position,
         sample_target_point,
     )
@@ -219,15 +223,21 @@ def neuromotor(
             pos = fallback_pos.get(id(page))
         if pos is None:
             vp = _viewport_hint(page)
-            pos = sample_rest_position(vp, rng=rng)
+            override = current_human_config() or {}
+            use_edge = bool(override.get('edge_entry', edge_entry))
+            pos = sample_edge_entry_position(vp, rng=rng) if use_edge else sample_rest_position(vp, rng=rng)
             if target is not None:
                 import math
 
                 vw, vh = vp if vp is not None else (1280.0, 720.0)
                 if math.hypot(pos[0] - target[0], pos[1] - target[1]) < 75.0:
-                    alt_x = round(vw * 0.76) if target[0] < vw * 0.5 else round(vw * 0.22)
-                    alt_y = round(vh * 0.64) if target[1] < vh * 0.5 else round(vh * 0.20)
-                    pos = (max(16.0, float(alt_x)), max(16.0, float(alt_y)))
+                    if use_edge:
+                        alt_x = round(vw * 0.76) if target[0] < vw * 0.5 else round(vw * 0.22)
+                        pos = (max(16.0, float(alt_x)), float(1 + int(rng() * 3)))
+                    else:
+                        alt_x = round(vw * 0.76) if target[0] < vw * 0.5 else round(vw * 0.22)
+                        alt_y = round(vh * 0.64) if target[1] < vh * 0.5 else round(vh * 0.20)
+                        pos = (max(16.0, float(alt_x)), max(16.0, float(alt_y)))
             _set_pos(page, pos)
         return pos
 
@@ -334,7 +344,7 @@ def neuromotor(
 _SHIFTED_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?'
 
 
-def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015) -> Engine:
+def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015, layout: Optional[str] = None) -> Engine:
     """Digraph-aware human typing engine with hand-alternation timing and rare typos."""
     from .neuromotor import generate_typing_plan
 
@@ -345,6 +355,7 @@ def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015) -> Engin
             wpm=float(override.get('wpm', wpm)),
             typo_prob=float(override.get('typo_prob', typo_prob)),
             rng=rng,
+            layout=override.get('layout', layout),
         )
         t = 0.0
         steps: list[Any] = []

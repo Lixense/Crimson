@@ -248,3 +248,10 @@
 # is defined, closing Runtime.exceptionThrown prototype-getter and
 # Error.prepareStackTrace side-channels while keeping native pageerror stacks.
 0056-cdp-exception-stealth.patch
+
+# --- LanguageDetector.availability() parity ------------------------------------
+# Reports kAfterDownload ("downloadable") instead of kNotAvailable ("unavailable")
+# when language_detection_model_provider_ is null (Playwright disables
+# OptimizationHints and ephemeral contexts lack LanguageDetectionModelService),
+# matching stock Chrome before model download while keeping language/policy checks.
+0057-language-detector-availability.patch

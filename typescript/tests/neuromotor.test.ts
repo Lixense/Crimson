@@ -16,8 +16,10 @@ import {
 	generateScrollSteps,
 	generateTrajectory,
 	generateTypingPlan,
+	resolveKeyboardLayout,
 	sampleClickDrift,
 	sampleClickTimings,
+	sampleEdgeEntryPosition,
 	sampleFrameCadenceMs,
 	sampleRestPosition,
 	sampleTargetPoint,
@@ -385,5 +387,49 @@ describe("neuromotor", () => {
 		} finally {
 			setHumanConfigReader(() => undefined);
 		}
+	});
+
+	it("starts fresh sessions from a viewport edge when edgeEntry is enabled (#660)", async () => {
+		const rng = seededRng(660);
+		for (let i = 0; i < 60; i++) {
+			const [x, y] = sampleEdgeEntryPosition([1280, 720], rng);
+			expect(x).toBeGreaterThanOrEqual(1);
+			expect(y).toBeGreaterThanOrEqual(1);
+			const onEdge = y <= 3 || x <= 3 || x >= 1276;
+			expect(onEdge).toBe(true);
+		}
+		const eng = neuromotor({ edgeEntry: true });
+		const page = { viewportSize: () => ({ width: 1280, height: 720 }) };
+		const recorded: any[] = [];
+		await eng.options.move?.(page, 640, 360, {
+			default: async () => {},
+			rng: seededRng(10),
+			play: async (s: any[]) => recorded.push(...s),
+		} as any);
+		expect(recorded.length).toBeGreaterThanOrEqual(10);
+		const [, fx, fy] = recorded[0];
+		expect(fx).toBeGreaterThan(0);
+		expect(fy).toBeGreaterThan(0);
+		expect(fy < 60 || fx < 60 || fx > 1220).toBe(true);
+	});
+
+	it("supports QWERTZ and AZERTY keyboard layout neighbors (#661)", () => {
+		expect(resolveKeyboardLayout("de-DE")).toBe("qwertz");
+		expect(resolveKeyboardLayout("fr-FR")).toBe("azerty");
+		expect(resolveKeyboardLayout("en-US")).toBe("qwerty");
+
+		const qwertz = generateTypingPlan("yyyyyy", 70, 1, seededRng(1), "de-DE");
+		const qTypos = qwertz
+			.filter((_, i) => i + 1 < qwertz.length && qwertz[i + 1].isBackspace)
+			.map((s) => s.char);
+		expect(qTypos.length).toBeGreaterThan(0);
+		expect(qTypos.every((c) => "asx".includes(c))).toBe(true);
+
+		const azerty = generateTypingPlan("aaaaaa", 70, 1, seededRng(2), "fr-FR");
+		const aTypos = azerty
+			.filter((_, i) => i + 1 < azerty.length && azerty[i + 1].isBackspace)
+			.map((s) => s.char);
+		expect(aTypos.length).toBeGreaterThan(0);
+		expect(aTypos.every((c) => "zq".includes(c))).toBe(true);
 	});
 });

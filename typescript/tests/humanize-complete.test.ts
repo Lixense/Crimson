@@ -16,6 +16,7 @@ import { errors } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	attach,
+	CONTAINING_BLOCK_CLIP_JS,
 	clock,
 	FRAME_ORIGIN,
 	VIEWPORT,
@@ -46,6 +47,10 @@ const LAYOUT: Record<string, Box> = {
 	"#dst": { x: 680, y: 420, width: 120, height: 70 },
 	"#name": { x: 40, y: 120, width: 220, height: 28 },
 	"#cb": { x: 200, y: 260, width: 24, height: 24 },
+	"#fixed-in-scroller": { x: 310, y: 146, width: 44, height: 44 },
+	"#truly-clipped": { x: 310, y: 146, width: 44, height: 44 },
+	"#wide-right": { x: 1400, y: 300, width: 120, height: 36 },
+	"#country": { x: 180, y: 220, width: 180, height: 30 },
 };
 
 function makeFakeBrowser(nowRef: { now: number }) {
@@ -151,6 +156,10 @@ function makeFakeBrowser(nowRef: { now: number }) {
 		async dragTo(target: FakeLocator) {
 			log("locator.dragTo", this.selector, target.selector);
 		}
+		async selectOption(values: any, o: any = {}) {
+			log("locator.selectOption", this.selector, values, o?.timeout ?? null);
+			return Array.isArray(values) ? values : [String(values)];
+		}
 		async scrollIntoViewIfNeeded() {
 			log("locator.scrollIntoViewIfNeeded", this.selector);
 		}
@@ -177,6 +186,21 @@ function makeFakeBrowser(nowRef: { now: number }) {
 			if (fn === SCROLL_PLAN_JS) {
 				const box = this.boxInFrame();
 				if (!box) return null;
+				if (
+					this.selector === "#fixed-in-scroller" ||
+					this.selector === "#truly-clipped"
+				) {
+					return {
+						inView: false,
+						deltaY: 0,
+						hoverX: SIZE[0] / 2,
+						hoverY: SIZE[1] / 2,
+						isPage: false,
+						region: null,
+						box: { ...box },
+						borders: [0, 0],
+					};
+				}
 				if (this._frame !== page.mainFrame()) {
 					// Cross-origin iframe sees its own element as inView=true locally.
 					return {
@@ -185,24 +209,40 @@ function makeFakeBrowser(nowRef: { now: number }) {
 						hoverX: box.x + box.width / 2,
 						hoverY: box.y + box.height / 2,
 						isPage: true,
-						region: box,
-						box,
+						region: { ...box },
+						box: { ...box },
 						borders: [0, 0],
 					};
 				}
 				const top = Math.max(box.y, 0);
 				const bottom = Math.min(box.y + box.height, SIZE[1]);
+				const left = Math.max(box.x, 0);
+				const right = Math.min(box.x + box.width, SIZE[0]);
+				const region =
+					bottom <= top || right <= left
+						? null
+						: { x: left, y: top, width: right - left, height: bottom - top };
 				return {
-					inView: box.y >= 0 && box.y + box.height <= SIZE[1],
-					deltaY: box.y + box.height / 2 - SIZE[1] * arg.finishPosition,
+					inView:
+						region !== null && box.y >= 0 && box.y + box.height <= SIZE[1],
+					deltaY:
+						box.y < 0 || box.y + box.height > SIZE[1]
+							? box.y + box.height / 2 - SIZE[1] * arg.finishPosition
+							: 0,
 					hoverX: SIZE[0] / 2,
 					hoverY: SIZE[1] / 2,
 					isPage: true,
-					region:
-						bottom <= top ? null : { ...box, y: top, height: bottom - top },
-					box,
+					region,
+					box: { ...box },
 					borders: [2, 3],
 				};
+			}
+			if (String(fn) === CONTAINING_BLOCK_CLIP_JS) {
+				const box = this.boxInFrame();
+				if (this.selector === "#fixed-in-scroller" && box) {
+					return { escaped: true, region: { ...box }, inView: true };
+				}
+				return { escaped: false };
 			}
 			if (fn === HIT_TEST_JS) {
 				page.aimed = this.selector;
@@ -246,6 +286,9 @@ function makeFakeBrowser(nowRef: { now: number }) {
 		}
 		async dragAndDrop(source: string, target: string, _o?: any) {
 			this.call("dragAndDrop", source, target);
+		}
+		async selectOption(selector: string, values: any, _o?: any) {
+			this.call("selectOption", selector, values);
 		}
 	}
 
@@ -604,6 +647,76 @@ describe("complete humanization & behavioral anti-detection upgrades", () => {
 		await iframe.locator("#btn").click();
 		expect(events.some((e) => e[0] === "mouse.wheel")).toBe(false);
 		expect(page.scrollY).toBe(0);
+	});
+
+	it("clicks position:fixed element inside scroll container without timing out (#593)", async () => {
+		const { browser, page, events } = makeFakeBrowser(nowRef);
+		attach(browser, neuromotorAll({ seed: 59 }), "linux");
+
+		await page.locator("#fixed-in-scroller").click({ timeout: 1500 });
+		const downIdx = events.findIndex((e) => e[0] === "mouse.down");
+		const lastMove = events
+			.slice(0, downIdx)
+			.filter((e) => e[0] === "mouse.move")
+			.at(-1);
+		expect(lastMove?.[1]).toBeGreaterThanOrEqual(310);
+		expect(lastMove?.[1]).toBeLessThanOrEqual(354);
+		expect(lastMove?.[2]).toBeGreaterThanOrEqual(146);
+		expect(lastMove?.[2]).toBeLessThanOrEqual(190);
+
+		await expect(
+			page.locator("#truly-clipped").click({ timeout: 200 }),
+		).rejects.toThrow(errors.TimeoutError);
+	});
+
+	it("scrolls horizontally on the X axis before clicking off-right elements (#521)", async () => {
+		const { browser, page, events } = makeFakeBrowser(nowRef);
+		attach(browser, neuromotorAll({ seed: 52 }), "linux");
+
+		await page.locator("#wide-right").click();
+		const xWheels = events.filter(
+			(e) => e[0] === "mouse.wheel" && e[1] > 0 && e[2] === 0,
+		);
+		const downIdx = events.findIndex((e) => e[0] === "mouse.down");
+		const firstXWheel = events.findIndex(
+			(e) => e[0] === "mouse.wheel" && e[1] > 0,
+		);
+		expect(xWheels.length).toBeGreaterThanOrEqual(2);
+		expect(firstXWheel).toBeLessThan(downIdx);
+		expect(page.scrollX).toBeGreaterThan(400);
+		const lastMove = events
+			.slice(0, downIdx)
+			.filter((e) => e[0] === "mouse.move")
+			.at(-1);
+		expect(lastMove?.[1]).toBeGreaterThanOrEqual(1400 - page.scrollX);
+		expect(lastMove?.[1]).toBeLessThanOrEqual(1520 - page.scrollX);
+		expect(lastMove?.[2]).toBeGreaterThanOrEqual(300);
+		expect(lastMove?.[2]).toBeLessThanOrEqual(336);
+	});
+
+	it("selectOption hovers humanized, enforces timeout, and avoids X11 popup traps (#619, #580-#601)", async () => {
+		const { browser, page, events } = makeFakeBrowser(nowRef);
+		attach(browser, neuromotorAll({ seed: 61 }), "linux");
+
+		const chosen = await page.selectOption("#country", "US", { timeout: 2500 });
+		expect(chosen).toEqual(["US"]);
+		expect(events.some((e) => e[0] === "mouse.move")).toBe(true);
+		expect(events.some((e) => e[0] === "mouse.down")).toBe(false);
+		expect(events.some((e) => e[0] === "keyboard.down")).toBe(false);
+		const selEvent = events.find((e) => e[0] === "locator.selectOption");
+		expect(selEvent?.[1]).toBe("#country");
+		expect(selEvent?.[2]).toBe("US");
+		expect(selEvent?.[3]).toBeGreaterThan(0);
+		expect(selEvent?.[3]).toBeLessThanOrEqual(2500);
+	});
+
+	it("times out cleanly when page.evaluate(VIEWPORT) hangs on a frozen page (#619)", async () => {
+		const { browser, page } = makeFakeBrowser(nowRef);
+		attach(browser, neuromotorAll({ seed: 62 }), "linux");
+		page.evaluate = () => new Promise(() => {});
+		await expect(page.locator("#near").click({ timeout: 50 })).rejects.toThrow(
+			errors.TimeoutError,
+		);
 	});
 });
 

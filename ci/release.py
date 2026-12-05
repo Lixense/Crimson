@@ -6,8 +6,8 @@ each so the workflow holds no version arithmetic of its own:
 
   the browser   one archive per enabled target, on a GitHub release tagged
                 `v<chromium version>-<release>` (browser/upstream.sh)
-  the launcher  the PyPI package `crimson` (python/pyproject.toml)
-  the launcher  the npm package `crimson` (typescript/package.json)
+  the launcher  the PyPI package `crimsonbrowser` (python/pyproject.toml)
+  the launcher  the npm package `crimsonbrowser` (typescript/package.json)
 
 The two packages carry one version: they are ports of each other and a user
 should be able to say "0.3.1" without saying which. `check` fails when the
@@ -46,7 +46,7 @@ from ._util import REPO_ROOT, http_json, read_upstream_sh, run, set_output
 
 PYPROJECT = REPO_ROOT / "python" / "pyproject.toml"
 PACKAGE_JSON = REPO_ROOT / "typescript" / "package.json"
-PYPI_NAME = NPM_NAME = "crimson"
+PYPI_NAME = NPM_NAME = "crimsonbrowser"
 STABLE = re.compile(r"^\d+\.\d+\.\d+$")
 
 

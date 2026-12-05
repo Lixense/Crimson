@@ -32,7 +32,7 @@ name: Release
 #
 # Before the first release, each registry needs this workflow in
 # Lixense/Crimson registered as a trusted publisher for the package
-# `crimson` (a "pending publisher" on PyPI), and the repository needs the
+# `crimsonbrowser` (a "pending publisher" on PyPI), and the repository needs the
 # CRIMSON_TOOLCHAIN_KEY secret (build-browser.yml); see ci/README.md. Nothing
 # has been published yet. `plan` refuses to run anywhere else, so a fork's copy
 # of this file never creates a release.

@@ -1,0 +1,90 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -86,6 +86,10 @@
+ 
+   # Set to true to enable icu4x transliterator
+   enable_rust_translit = false
++
++  # CRIMSON: compile-time-gated Ed25519 network licensing (off by default).
++  crimson_enable_licensing = false
++  crimson_license_pubkey_hex = ""
+ }
+ 
+ # Mutex priority inheritance is disabled by default due to security
+@@ -408,6 +412,8 @@
+     "json/json_reader.h",
+     "crimson_config.cc",
+     "crimson_config.h",
++    "crimson_license.cc",
++    "crimson_license.h",
+     "json/json_string_value_serializer.cc",
+     "json/json_string_value_serializer.h",
+     "json/json_value_converter.cc",
+@@ -1175,6 +1181,17 @@
+   # to provide the appropriate `#define` here.
+   defines += [ "IS_RAW_PTR_IMPL" ]
+ 
++  # CRIMSON: inject licensing macros only when enabled so default warm caches
++  # keep identical //base compiler flags.
++  if (crimson_enable_licensing) {
++    assert(crimson_license_pubkey_hex != "",
++           "crimson_enable_licensing requires crimson_license_pubkey_hex")
++    defines += [
++      "CRIMSON_ENABLE_LICENSING=1",
++      "CRIMSON_LICENSE_PUBKEY_HEX=\"$crimson_license_pubkey_hex\"",
++    ]
++  }
++
+   # native_unwinder_android is split into a separate target to avoid pulling
+   # libunwindstack dependencies into cronet's base.
+   assert_no_deps = [ ":native_unwinder_android" ]
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -14,6 +14,7 @@
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/cpu.h"
++#include "base/crimson_license.h"  // CRIMSON
+ #include "base/dcheck_is_on.h"
+ #include "base/features.h"
+ #include "base/files/file_path.h"
+@@ -1296,6 +1297,14 @@
+ #endif
+ #endif  // BUILDFLAG(IS_POSIX)
+ 
++  // CRIMSON: Site 1 early browser-process license enforcement (no-op when
++  // crimson_enable_licensing = false). Runs after --version/--help switches
++  // and before child-process spawns so CRIMSON_LEASE_FILE propagates cleanly.
++  if (is_browser) {
++    base::CrimsonLicense::EnforceOrExit(0x4352494D534F4E01ULL,
++                                        "chrome_main_delegate");
++  }
++
+ #if BUILDFLAG(IS_WIN)
+   // Must do this before any other usage of command line!
+   if (HasDeprecatedArguments(command_line.GetCommandLineString())) {
+diff --git a/content/browser/browser_main_loop.cc b/content/browser/browser_main_loop.cc
+--- a/content/browser/browser_main_loop.cc
++++ b/content/browser/browser_main_loop.cc
+@@ -16,6 +16,7 @@
+ #include "base/base_switches.h"
+ #include "base/callback_list.h"
+ #include "base/command_line.h"
++#include "base/crimson_license.h"  // CRIMSON
+ #include "base/debug/leak_annotations.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -1047,6 +1048,11 @@
+ int BrowserMainLoop::PreMainMessageLoopRun() {
+   TRACE_EVENT0("startup", "BrowserMainLoop::PreMainMessageLoopRun");
+ 
++  // CRIMSON: Site 2 secondary browser-process license & integrity enforcement
++  // (no-op when crimson_enable_licensing = false).
++  base::CrimsonLicense::EnforceOrExit(0x4352494D534F4E02ULL,
++                                      "browser_main_loop");
++
+   auto font_render_params =
+       gfx::GetFontRenderParams(gfx::FontRenderParamsQuery(), nullptr);
+   skia::LegacyDisplayGlobals::SetCachedParams(

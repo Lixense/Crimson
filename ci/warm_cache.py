@@ -87,6 +87,8 @@ def tracked_chromium_paths(src: Path, repo_root: Path = REPO_ROOT) -> Set[str]:
     mapping = [
         ("crimsoncfg/crimson_config.h", "base/crimson_config.h"),
         ("crimsoncfg/crimson_config.cc", "base/crimson_config.cc"),
+        ("crimsoncfg/crimson_license.h", "base/crimson_license.h"),
+        ("crimsoncfg/crimson_license.cc", "base/crimson_license.cc"),
         ("crimsonucrt/crimson_ucrt_math.h", "base/crimson/crimson_ucrt_math.h"),
         ("crimsonucrt/crimson_ucrt_atan2_tables.h", "base/crimson/crimson_ucrt_atan2_tables.h"),
         ("crimsonucrt/crimson_ucrt_pow_tables.h", "base/crimson/crimson_ucrt_pow_tables.h"),

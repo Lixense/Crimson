@@ -255,3 +255,11 @@
 # OptimizationHints and ephemeral contexts lack LanguageDetectionModelService),
 # matching stock Chrome before model download while keeping language/policy checks.
 0057-language-detector-availability.patch
+
+# --- Network license runtime (GN-flag-gated, off by default) -------------------
+# Adds compile-time-gated Ed25519 lease verification, monotonic TimeTicks
+# anti-rollback, AES-256-GCM config chunk unsealing (CRIMSON_CONFIG_SEALED_*),
+# and three scattered enforcement sites (chrome_main_delegate, browser_main_loop,
+# crimson_config). Compiles as a zero-overhead no-op unless built with
+# crimson_enable_licensing = true (via CRIMSON_LICENSE_PUBKEY in gn-args.sh).
+0058-network-license-runtime.patch

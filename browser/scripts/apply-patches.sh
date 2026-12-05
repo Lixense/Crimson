@@ -42,6 +42,8 @@ install_if_changed() {
 }
 install_if_changed "$REPO/browser/additions/crimsoncfg/crimson_config.h" "$SRC/base/crimson_config.h"
 install_if_changed "$REPO/browser/additions/crimsoncfg/crimson_config.cc" "$SRC/base/crimson_config.cc"
+install_if_changed "$REPO/browser/additions/crimsoncfg/crimson_license.h" "$SRC/base/crimson_license.h"
+install_if_changed "$REPO/browser/additions/crimsoncfg/crimson_license.cc" "$SRC/base/crimson_license.cc"
 
 # The ucrtbase replica. Shipped whole for the same reason as crimson_config: it is
 # ~1900 lines of transcribed lookup tables and polynomial kernels that no one

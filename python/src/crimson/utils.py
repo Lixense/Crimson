@@ -61,6 +61,13 @@ from .gpudisplay import GPU_SWITCHES, GpuDisplay, async_prove_gpu, prove_gpu, se
 from .host_rendering import host_gpu
 from .humanize import HumanizeSetting
 from .humanize import normalize as normalize_humanize
+from .licensing import (
+    LicenseError,
+    acquire_lease,
+    parse_lease,
+    seal_config_chunks,
+    write_lease_file_atomic,
+)
 from camoucore.ip import Proxy, public_ip, public_ipv6, valid_ipv4
 from camoucore.locales import handle_locales
 from .product import PRODUCT
@@ -1823,6 +1830,10 @@ def launch_options(
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
     license_key: Optional[str] = None,
+    license_url: Optional[str] = None,
+    lease: Optional[str] = None,
+    lease_file: Optional[Union[str, Path]] = None,
+    seal_config: Optional[bool] = None,
     enable_cache: Optional[bool] = None,
     args: Optional[List[str]] = None,
     env: Optional[Dict[str, Union[str, float, bool]]] = None,
@@ -2045,6 +2056,8 @@ def launch_options(
     env = dict(environ) if env is None else dict(env)
     if license_key:
         env['CRIMSON_LICENSE_KEY'] = license_key
+    if license_url:
+        env['CRIMSON_LICENSE_URL'] = license_url
     ensure_browser_profile_dir(env)
 
     # ---- the binary --------------------------------------------------------
@@ -2245,6 +2258,42 @@ def launch_options(
         print('[DEBUG] Config:')
         pprint(masked_config(config))
     env.update(get_env_vars(config, target_os, path=browser_binary))
+
+    # ---- licensing & config sealing ---------------------------------------
+    active_lease = (lease or str(env.get('CRIMSON_LEASE') or '')).strip()
+    effective_license_key = (license_key or str(env.get('CRIMSON_LICENSE_KEY') or '')).strip()
+    effective_license_url = (license_url or str(env.get('CRIMSON_LICENSE_URL') or '')).strip()
+    if not active_lease and effective_license_key and effective_license_url:
+        lease_result = acquire_lease(
+            license_key=effective_license_key,
+            license_url=effective_license_url,
+        )
+        active_lease = lease_result.lease
+    if active_lease:
+        env['CRIMSON_LEASE'] = active_lease
+
+    target_lease_file = lease_file if lease_file is not None else env.get('CRIMSON_LEASE_FILE')
+    if target_lease_file:
+        target_lease_path = str(target_lease_file)
+        if active_lease:
+            write_lease_file_atomic(target_lease_path, active_lease)
+        env['CRIMSON_LEASE_FILE'] = target_lease_path
+
+    env_seal_flag = str(env.get('CRIMSON_SEAL_CONFIG', '')).strip().lower() in ('1', 'true', 'yes')
+    should_seal = seal_config if seal_config is not None else env_seal_flag
+    if should_seal:
+        if not active_lease:
+            raise LicenseError(
+                'seal_config=True requires an active lease (pass lease=, set CRIMSON_LEASE, '
+                'or provide both license_key and license_url).'
+            )
+        lease_payload, _, _ = parse_lease(active_lease)
+        sealed_key = str(lease_payload.get('sealed_key') or '')
+        nonce = str(lease_payload.get('nonce') or '')
+        sealed_env = seal_config_chunks(config, sealed_key=sealed_key, nonce=nonce)
+        for key in [k for k in list(env) if re.fullmatch(r'CRIMSON_CONFIG_\d+', k)]:
+            del env[key]
+        env.update(sealed_env)
 
     ignored = launch_options.pop('ignore_default_args', None)
     if ignored is True:

@@ -1,0 +1,19 @@
+{
+  "name": "crimson-license-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker Ed25519 license & seat lease server for CrimsonBrowser.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "keygen": "node scripts/keygen.mjs generate",
+    "dev-lease": "node scripts/keygen.mjs sign-dev-lease"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.0.0"
+  }
+}

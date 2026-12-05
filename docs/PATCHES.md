@@ -1278,3 +1278,41 @@ return `kNotAvailable` (`"unavailable"` plus a console warning). Returning
 (unsupported BCP-47 tags still resolve `"unavailable"`), `Permissions-Policy`
 enforcement (`kLanguageDetector`), and `"available"` whenever a real model file
 is loaded.
+
+### 0058 — Network license runtime
+
+`base/BUILD.gn` (stacked after `0001`), `chrome/app/chrome_main_delegate.cc`,
+`content/browser/browser_main_loop.cc`, plus
+`browser/additions/crimsoncfg/crimson_license.{h,cc}` and `crimson_config.cc`.
+
+Compile-time-gated Ed25519 network lease verification and AES-256-GCM config
+sealing controlled by GN args `crimson_enable_licensing` (default `false`) and
+`crimson_license_pubkey_hex` (populated by `browser/scripts/gn-args.sh` when
+`CRIMSON_LICENSE_PUBKEY` is set to a 64-hex Ed25519 public key). When
+`crimson_enable_licensing` is `false`, `base/BUILD.gn` keeps identical compiler
+defines for warm caches and every `CrimsonLicense` call compiles to a no-op.
+
+When enabled (`CRIMSON_ENABLE_LICENSING=1`):
+
+- **Split/masked public key & self-integrity:** `CRIMSON_LICENSE_PUBKEY_HEX` is
+  decoded at compile time (`consteval`) into four interleaved 8-byte XOR-masked
+  shards (`kPubkeyShard0..3`) with a compile-time FNV-1a integrity digest, so
+  the 32-byte key never appears contiguously or in plaintext in `.rodata`. The
+  key is reconstructed onto stack memory immediately before BoringSSL
+  `ED25519_verify()` and wiped with `OPENSSL_cleanse()`.
+- **Signed lease & anti-rollback:** Verifies `<b64url(payload_json)>.<b64url(sig)>`
+  from `CRIMSON_LEASE` or hot-reloaded `CRIMSON_LEASE_FILE` (propagated into
+  `CRIMSON_LEASE` before child spawns so sandboxed renderers inherit it),
+  enforces `v == 1`, `exp > iat`, `grace >= 0`, `seats >= 1`, wall-clock bounds,
+  anti-downgrade (`new_exp >= cached_exp`), and a monotonic `base::TimeTicks`
+  budget that resists system clock rollback. Invalid or expired leases log a
+  diagnostic to `stderr` and terminate cleanly with exit code `77`.
+- **Cryptographic config sealing (`CRIMSON_CONFIG_SEALED_1..N`):** Derives a
+  32-byte AES-256-GCM key via `SHA256("crimson-seal-v1|" + sealed_key + "|" + nonce)`
+  and per-chunk 12-byte IV via `SHA256("crimson-iv-v1|" + nonce + "|" + chunk_idx)[:12]`,
+  unsealing each base64url chunk with BoringSSL `EVP_aead_aes_256_gcm()` and
+  wiping derived key material with `OPENSSL_cleanse()`.
+- **Three scattered enforcement sites:** `ChromeMainDelegate::BasicStartupComplete`
+  (salt `...01`), `BrowserMainLoop::PreMainMessageLoopRun` (salt `...02`), and
+  `CrimsonConfig` initialization/reads (salt `...03`, failing closed to an empty
+  inert config without modifying `crimson_config.h`).

@@ -66,6 +66,13 @@ import {
 import { GPU_SWITCHES, GpuDisplay, proveGpu, selectGpu } from "./gpudisplay.js";
 import { hostGpu } from "./host_rendering.js";
 import { type HumanizeSetting, normalize } from "./humanize.js";
+import {
+	acquireLease,
+	LicenseError,
+	parseLease,
+	sealConfigChunks,
+	writeLeaseFileAtomic,
+} from "./licensing.js";
 import { INSTALL_DIR, loadDataFile, OS_NAME } from "./paths.js";
 import {
 	buildFile,
@@ -182,6 +189,7 @@ export const utilsDeps = {
 	geoipAllowed,
 	getGeolocation,
 	selectGpu,
+	acquireLease,
 };
 
 /*
@@ -2218,6 +2226,20 @@ export interface LaunchOptions {
 	license_key?: string;
 	/** CamelCase alias of `license_key`. */
 	licenseKey?: string;
+	/** Network license server URL (e.g. Cloudflare Worker URL). */
+	license_url?: string;
+	/** CamelCase alias of `license_url`. */
+	licenseUrl?: string;
+	/** Pre-acquired signed Ed25519 lease string (`<b64url(payload)>.<b64url(sig)>`). */
+	lease?: string;
+	/** Path to a lease file kept fresh by `LeaseRefresher` (`CRIMSON_LEASE_FILE`). */
+	lease_file?: string;
+	/** CamelCase alias of `lease_file`. */
+	leaseFile?: string;
+	/** Encrypt `CRIMSON_CONFIG_*` into `CRIMSON_CONFIG_SEALED_*` using the active lease's `sealed_key` + `nonce`. */
+	seal_config?: boolean;
+	/** CamelCase alias of `seal_config`. */
+	sealConfig?: boolean;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;
 	/** Arguments to pass to the browser. */
@@ -2722,6 +2744,9 @@ const CAMEL_TO_SNAKE_LAUNCH_KEYS: Readonly<Record<string, string>> = {
 	webrtcIp: "webrtc_ip",
 	nativeGpu: "native_gpu",
 	licenseKey: "license_key",
+	licenseUrl: "license_url",
+	leaseFile: "lease_file",
+	sealConfig: "seal_config",
 	enableCache: "enable_cache",
 	iKnowWhatImDoing: "i_know_what_im_doing",
 	virtualDisplay: "virtual_display",
@@ -2795,6 +2820,10 @@ export async function launchOptions(
 		webrtc_ip,
 		native_gpu,
 		license_key,
+		license_url,
+		lease,
+		lease_file,
+		seal_config,
 		enable_cache,
 		args,
 		env,
@@ -2881,6 +2910,7 @@ export async function launchOptions(
 	const environ = utilsDeps.environ();
 	env = env == null ? ({ ...environ } as EnvVars) : { ...env };
 	if (license_key) env.CRIMSON_LICENSE_KEY = license_key;
+	if (license_url) env.CRIMSON_LICENSE_URL = license_url;
 	utilsDeps.ensureBrowserProfileDir(env);
 
 	// ---- the binary --------------------------------------------------------
@@ -3157,6 +3187,59 @@ export async function launchOptions(
 		);
 	}
 	Object.assign(env, getEnvVars(config, targetOs, browserBinary));
+
+	// ---- licensing & config sealing ---------------------------------------
+	let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
+	const effectiveLicenseKey = String(
+		license_key ?? env.CRIMSON_LICENSE_KEY ?? "",
+	).trim();
+	const effectiveLicenseUrl = String(
+		license_url ?? env.CRIMSON_LICENSE_URL ?? "",
+	).trim();
+	if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
+		const leaseResult = await utilsDeps.acquireLease({
+			licenseKey: effectiveLicenseKey,
+			licenseUrl: effectiveLicenseUrl,
+		});
+		activeLease = leaseResult.lease;
+	}
+	if (activeLease) {
+		env.CRIMSON_LEASE = activeLease;
+	}
+
+	const targetLeaseFile =
+		lease_file !== undefined ? lease_file : env.CRIMSON_LEASE_FILE;
+	if (targetLeaseFile) {
+		const targetLeasePath = String(targetLeaseFile);
+		if (activeLease) {
+			writeLeaseFileAtomic(targetLeasePath, activeLease);
+		}
+		env.CRIMSON_LEASE_FILE = targetLeasePath;
+	}
+
+	const envSealFlag = ["1", "true", "yes"].includes(
+		String(env.CRIMSON_SEAL_CONFIG ?? "")
+			.trim()
+			.toLowerCase(),
+	);
+	const shouldSeal = seal_config !== undefined ? seal_config : envSealFlag;
+	if (shouldSeal) {
+		if (!activeLease) {
+			throw new LicenseError(
+				"seal_config=true requires an active lease (pass lease, set CRIMSON_LEASE, " +
+					"or provide both licenseKey and licenseUrl).",
+			);
+		}
+		const { payload: leasePayload } = parseLease(activeLease);
+		const sealedEnv = sealConfigChunks(config, {
+			sealedKey: String(leasePayload.sealed_key ?? ""),
+			nonce: String(leasePayload.nonce ?? ""),
+		});
+		for (const key of Object.keys(env)) {
+			if (/^CRIMSON_CONFIG_\d+$/.test(key)) delete env[key];
+		}
+		Object.assign(env, sealedEnv);
+	}
 
 	const ignored =
 		passthrough.ignore_default_args ?? passthrough.ignoreDefaultArgs;

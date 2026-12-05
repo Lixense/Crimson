@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license.
 
 #include "base/crimson_config.h"
+#include "base/crimson_license.h"
 
 #include <algorithm>
 #include <map>
@@ -88,7 +89,32 @@ void ApplyStandaloneDefaults(DictValue& dict) {
 }  // namespace
 
 CrimsonConfig::CrimsonConfig() : session_seed_(GenerateSessionSeed()) {
+#if defined(CRIMSON_ENABLE_LICENSING) && CRIMSON_ENABLE_LICENSING
+  // Site 3: require a verified Ed25519 license token before activating stealth
+  // or unsealing CRIMSON_CONFIG_SEALED_*. Failing closed leaves dict_ empty
+  // (no standalone defaults) so bypassing startup exit(77) leaves stealth inert.
+  const std::optional<uint64_t> license_token =
+      CrimsonLicense::VerifyAndDeriveToken(0x4352494D534F4E03ULL);
+  if (!license_token.has_value() || *license_token == 0ULL ||
+      !CrimsonLicense::VerifyIntegrity()) {
+    LOG(ERROR) << "CRIMSON_LICENSE verification failed — stealth config inert.";
+    return;
+  }
+  std::string json;
+  if (CrimsonLicense::HasSealedConfig()) {
+    std::optional<std::string> unsealed = CrimsonLicense::UnsealConfigChunks();
+    if (!unsealed.has_value()) {
+      LOG(ERROR) << "CRIMSON_CONFIG_SEALED_* failed decryption — stealth "
+                    "config inert.";
+      return;
+    }
+    json = std::move(*unsealed);
+  } else {
+    json = ReadChunkedConfig();
+  }
+#else
   const std::string json = ReadChunkedConfig();
+#endif
   if (json.empty()) {
     ApplyStandaloneDefaults(dict_);
     return;
@@ -123,6 +149,16 @@ CrimsonConfig& CrimsonConfig::Launch() {
 
 // static
 const CrimsonConfig& CrimsonConfig::Get() {
+#if defined(CRIMSON_ENABLE_LICENSING) && CRIMSON_ENABLE_LICENSING
+  if (!CrimsonLicense::RecheckIfDue(0x4352494D534F4E03ULL)) {
+    static const NoDestructor<std::unique_ptr<CrimsonConfig>> inert([] {
+      auto cfg = WrapUnique(new CrimsonConfig(DictValue(), std::string()));
+      cfg->active_ = false;
+      return cfg;
+    }());
+    return **inert;
+  }
+#endif
   return g_scoped ? *g_scoped : Launch();
 }
 
@@ -137,6 +173,11 @@ const CrimsonConfig& CrimsonConfig::ForContext(const content::BrowserContext* co
 // static
 bool CrimsonConfig::SetForContext(const content::BrowserContext* context,
                                     std::string_view json) {
+#if defined(CRIMSON_ENABLE_LICENSING) && CRIMSON_ENABLE_LICENSING
+  if (!CrimsonLicense::RecheckIfDue(0x4352494D534F4E03ULL)) {
+    return false;
+  }
+#endif
   std::optional<DictValue> dict = ParseObject(json);
   if (!dict) {
     return false;

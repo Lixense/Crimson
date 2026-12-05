@@ -250,3 +250,7 @@ v8/src/inspector/v8-runtime-agent-impl.cc
 
 # --- LanguageDetector.availability() parity under Playwright / ephemeral ctx --
 components/language_detection/content/browser/content_language_detection_driver.cc
+
+# --- Network license runtime (GN-flag-gated Ed25519 + AES-256-GCM sealing) ----
+chrome/app/chrome_main_delegate.cc
+content/browser/browser_main_loop.cc

@@ -1,0 +1,24 @@
+name = "crimson-license-worker"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+[vars]
+LEASE_TTL_SECONDS = "900"
+LEASE_GRACE_SECONDS = "900"
+REFRESH_RATIO = "0.66"
+
+# Create these KV namespaces with:
+#   wrangler kv namespace create LICENSES
+#   wrangler kv namespace create SEATS
+# and replace the placeholder IDs below before deploying.
+[[kv_namespaces]]
+binding = "LICENSES"
+id = "REPLACE_WITH_LICENSES_KV_ID"
+
+[[kv_namespaces]]
+binding = "SEATS"
+id = "REPLACE_WITH_SEATS_KV_ID"
+
+# Set secrets via Wrangler (never commit values here):
+#   wrangler secret put ED25519_PRIVATE_KEY
+#   wrangler secret put ADMIN_TOKEN

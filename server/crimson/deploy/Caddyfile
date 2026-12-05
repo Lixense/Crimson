@@ -1,0 +1,17 @@
+{$CRIMSON_DOMAIN:license.example.com} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy crimson-server:8787 {
+		health_uri /health
+		health_interval 15s
+		health_timeout 3s
+	}
+}

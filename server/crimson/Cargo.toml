@@ -1,0 +1,43 @@
+[package]
+name = "crimson-server"
+version = "0.2.0"
+edition = "2021"
+description = "Self-hosted CrimsonBrowser Ed25519 license, seat-enforcement, and gated binary download server"
+license = "MIT"
+
+[lib]
+name = "crimson_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "crimson-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core", "std"] }
+hex = "0.4"
+hmac = "0.12"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"

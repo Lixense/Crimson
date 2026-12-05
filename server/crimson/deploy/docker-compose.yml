@@ -1,0 +1,47 @@
+services:
+  crimson-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: crimson-server
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      BIND_ADDR: "0.0.0.0:8787"
+      DATABASE_PATH: "/data/crimson.db"
+      CRIMSON_BINARIES_DIR: "/binaries"
+    volumes:
+      - crimson_data:/data
+      - crimson_binaries:/binaries:ro
+    expose:
+      - "8787"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: crimson-caddy
+    restart: unless-stopped
+    depends_on:
+      crimson-server:
+        condition: service_healthy
+    environment:
+      CRIMSON_DOMAIN: "${CRIMSON_DOMAIN:-license.example.com}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  crimson_data:
+  crimson_binaries:
+  caddy_data:
+  caddy_config:

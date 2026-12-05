@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Crimson License Server — Admin</title>
+<style>
+  :root {
+    --bg: #0b0b0f;
+    --panel: #14141c;
+    --panel-2: #1c1c27;
+    --border: #272736;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #e11d48;
+    --accent-hover: #be123c;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .auth-bar { display: flex; gap: 8px; align-items: center; }
+  input, select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font: inherit;
+  }
+  input:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border: 0;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { background: var(--panel-2); border: 1px solid var(--border); }
+  button.secondary:hover { background: #262636; }
+  button.danger { background: transparent; color: var(--danger); border: 1px solid #4c1d24; padding: 4px 10px; font-size: 12px; }
+  button.danger:hover { background: #3b1219; }
+  main { max-width: 1180px; margin: 24px auto; padding: 0 20px 48px; display: grid; gap: 20px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .stat-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.ok { background: #064e3b; color: #6ee7b7; }
+  .pill.revoked { background: #450a0a; color: #fca5a5; }
+  .pill.tier { background: #2a1220; color: #fda4af; }
+  h2 { margin: 0 0 12px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { color: var(--muted); font-size: 12px; }
+  .banner {
+    display: none;
+    background: #142a22;
+    border: 1px solid #065f46;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-top: 12px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .banner.show { display: flex; }
+  .banner.err { background: #2d0e15; border-color: #7f1d1d; color: #fecaca; }
+  code { font-family: var(--mono); font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:last-child td { border-bottom: 0; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> Crimson License Server</div>
+  <div class="auth-bar">
+    <input id="adminToken" type="password" placeholder="ADMIN_TOKEN" autocomplete="off" />
+    <button id="connectBtn">Connect</button>
+    <button id="refreshBtn" class="secondary">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <div class="stats">
+    <div class="card"><div class="stat-label">Service Status</div><div id="stHealth" class="stat-val">—</div></div>
+    <div class="card"><div class="stat-label">Active Keys</div><div id="stKeys" class="stat-val">—</div></div>
+    <div class="card"><div class="stat-label">Active Seats</div><div id="stSeats" class="stat-val">—</div></div>
+    <div class="card"><div class="stat-label">Version</div><div id="stVersion" class="stat-val">—</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Issue License Key</h2>
+    <form id="createForm" class="form-row">
+      <div class="field"><label>Subject / Customer ID</label><input id="fSub" required placeholder="customer@example.com" /></div>
+      <div class="field"><label>Tier</label>
+        <select id="fTier"><option value="pro">pro</option><option value="enterprise">enterprise</option><option value="starter">starter</option></select>
+      </div>
+      <div class="field"><label>Max Seats</label><input id="fSeats" type="number" min="1" value="5" style="width:90px" /></div>
+      <div class="field"><label>Expires In (days, optional)</label><input id="fDays" type="number" min="1" placeholder="never" style="width:140px" /></div>
+      <button type="submit">Create Key</button>
+    </form>
+    <div id="newKeyBanner" class="banner">
+      <div><strong>New key (shown once):</strong> <code id="newKeyValue"></code></div>
+      <button id="copyKeyBtn" type="button" class="secondary">Copy Key</button>
+    </div>
+    <div id="errBanner" class="banner err"><span id="errText"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>License Keys <span id="keyCount" class="muted"></span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Prefix</th><th>Subject</th><th>Tier</th><th>Seats</th><th>Status</th><th>Expires</th><th>Action</th></tr>
+        </thead>
+        <tbody id="keysBody"><tr><td colspan="8" class="muted">Enter ADMIN_TOKEN and click Connect.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Live Active Seats <span id="seatCount" class="muted"></span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Subject</th><th>Session ID</th><th>Machine</th><th>Expires</th><th>Updated</th></tr>
+        </thead>
+        <tbody id="seatsBody"><tr><td colspan="5" class="muted">No data loaded.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenInput = $("adminToken");
+tokenInput.value = sessionStorage.getItem("crimson_admin_token") || "";
+
+function showErr(msg) {
+  const b = $("errBanner");
+  if (!msg) { b.classList.remove("show"); return; }
+  $("errText").textContent = msg;
+  b.classList.add("show");
+}
+
+function fmtTs(ts) {
+  if (!ts) return "never";
+  return new Date(ts * 1000).toISOString().replace("T", " ").slice(0, 19) + "Z";
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
+}
+
+async function api(path, opts = {}) {
+  const token = tokenInput.value.trim();
+  const headers = Object.assign({ "content-type": "application/json" }, opts.headers || {});
+  if (token) headers["authorization"] = "Bearer " + token;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || data.error || ("HTTP " + res.status));
+  return data;
+}
+
+async function refreshAll() {
+  showErr("");
+  try {
+    const h = await fetch("/health").then((r) => r.json());
+    $("stHealth").innerHTML = h.ok ? '<span class="pill ok">HEALTHY</span>' : '<span class="pill revoked">DOWN</span>';
+    $("stKeys").textContent = h.keys ?? 0;
+    $("stSeats").textContent = h.active_seats ?? 0;
+    $("stVersion").textContent = h.version || "—";
+  } catch (e) {
+    $("stHealth").textContent = "OFFLINE";
+  }
+
+  if (!tokenInput.value.trim()) return;
+  try {
+    const [keysRes, seatsRes] = await Promise.all([api("/v1/admin/keys"), api("/v1/admin/seats")]);
+    const keys = keysRes.keys || [];
+    $("keyCount").textContent = keys.length + " total";
+    $("keysBody").innerHTML = keys.length
+      ? keys.map((k) => `<tr>
+          <td><code>${esc(k.id)}</code></td>
+          <td><code>${esc(k.key_prefix)}</code></td>
+          <td>${esc(k.sub)}</td>
+          <td><span class="pill tier">${esc(k.tier)}</span></td>
+          <td>${k.active_seats} / ${k.max_seats}</td>
+          <td>${k.revoked ? '<span class="pill revoked">revoked</span>' : '<span class="pill ok">active</span>'}</td>
+          <td class="muted">${fmtTs(k.expires_at)}</td>
+          <td>${k.revoked ? "" : `<button class="danger" onclick="revokeKey('${esc(k.id)}')">Revoke</button>`}</td>
+        </tr>`).join("")
+      : '<tr><td colspan="8" class="muted">No license keys yet.</td></tr>';
+
+    const seats = seatsRes.seats || [];
+    $("seatCount").textContent = seats.length + " live";
+    $("seatsBody").innerHTML = seats.length
+      ? seats.map((s) => `<tr>
+          <td>${esc(s.sub)}</td>
+          <td><code>${esc(s.session_id)}</code></td>
+          <td><code>${esc(s.machine || "—")}</code></td>
+          <td class="muted">${fmtTs(s.exp)}</td>
+          <td class="muted">${fmtTs(s.updated_at)}</td>
+        </tr>`).join("")
+      : '<tr><td colspan="5" class="muted">No active seats.</td></tr>';
+  } catch (e) {
+    showErr(e.message);
+  }
+}
+
+window.revokeKey = async function(id) {
+  if (!confirm("Revoke license " + id + " and drop its active seats?")) return;
+  try {
+    await api("/v1/admin/keys/" + encodeURIComponent(id), { method: "DELETE" });
+    await refreshAll();
+  } catch (e) { showErr(e.message); }
+};
+
+$("connectBtn").addEventListener("click", () => {
+  sessionStorage.setItem("crimson_admin_token", tokenInput.value.trim());
+  refreshAll();
+});
+$("refreshBtn").addEventListener("click", refreshAll);
+
+$("createForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  showErr("");
+  const days = parseInt($("fDays").value, 10);
+  const body = {
+    sub: $("fSub").value.trim(),
+    tier: $("fTier").value,
+    max_seats: Math.max(1, parseInt($("fSeats").value, 10) || 1),
+  };
+  if (Number.isFinite(days) && days > 0) {
+    body.expires_at = Math.floor(Date.now() / 1000) + days * 86400;
+  }
+  try {
+    const res = await api("/v1/admin/keys", { method: "POST", body: JSON.stringify(body) });
+    $("newKeyValue").textContent = res.license_key;
+    $("newKeyBanner").classList.add("show");
+    $("fSub").value = "";
+    await refreshAll();
+  } catch (e) { showErr(e.message); }
+});
+
+$("copyKeyBtn").addEventListener("click", async () => {
+  const val = $("newKeyValue").textContent;
+  if (!val) return;
+  await navigator.clipboard.writeText(val);
+  $("copyKeyBtn").textContent = "Copied!";
+  setTimeout(() => { $("copyKeyBtn").textContent = "Copy Key"; }, 1500);
+});
+
+refreshAll();
+</script>
+</body>
+</html>

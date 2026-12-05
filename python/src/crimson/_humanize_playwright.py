@@ -221,9 +221,9 @@ def _sync_cursor(src: Actions, dst: Actions) -> None:
     if src is dst:
         return
     dst.cursor = src.cursor
-    dst.placed = src.placed
-    dst.moved_at = src.moved_at
-    dst.released_at = src.released_at
+    for attr in ("_placed", "placed", "_moved_at", "moved_at", "_released_at", "released_at"):
+        if hasattr(src, attr):
+            setattr(dst, attr, getattr(src, attr))
 
 
 def _with_cursor_sync(src: Actions, dst: Actions, flow: Flow) -> Flow:

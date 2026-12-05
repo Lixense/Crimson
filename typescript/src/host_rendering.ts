@@ -23,7 +23,11 @@ export type Gpu = [string, string];
 
 // What the launcher adds to the environment, which the probe leaves out: it
 // reads the device, not an identity's claim about it.
-const LAUNCHER_ENV = ["CAMOU_", "CRIMSON_UCRT_MATH", "FONTCONFIG_FILE"];
+const LAUNCHER_ENV = [
+	"CRIMSON_CONFIG_",
+	"CRIMSON_UCRT_MATH",
+	"FONTCONFIG_FILE",
+];
 
 /**
  * A display that accepts TCP but never completes the X handshake leaves the

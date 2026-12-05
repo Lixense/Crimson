@@ -119,6 +119,7 @@ runs:
       run: |
         src="$CRIMSON_BUILD_DIR/chromium/src"
         find "$src" -path "$src/out" -prune -o -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
+        [ ! -d "$CRIMSON_BUILD_DIR/depot_tools" ] || find "$CRIMSON_BUILD_DIR/depot_tools" -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
         [ -z "${CRIMSON_MAC_SDK_DIR:-}" ] || find "$CRIMSON_MAC_SDK_DIR" -print0 | xargs -0 touch -h -d '2000-01-01T00:00:00Z'
         if [ -f /mnt/crimson/out/out.tar.zst ]; then
           mkdir -p "$src/out"

@@ -13,6 +13,7 @@ cold build — never fails a run.
 
 from __future__ import annotations
 
+from datetime import datetime
 import argparse
 import hashlib
 import json
@@ -228,6 +229,16 @@ def apply_warm_timestamps(
 
     Returns True if the restored out/ is valid and kept; False if out/ was discarded.
     """
+    out_dir = src / "out" / "Crimson"
+    if not out_dir.is_dir():
+        print("[warm-cache] restored out/ missing out/Crimson; discarding cached out/", flush=True)
+        shutil.rmtree(src / "out", ignore_errors=True)
+        return False
+    if (out_dir / ".crimson-unfinished").exists():
+        print("[warm-cache] restored out/Crimson is unfinished; discarding cached out/", flush=True)
+        shutil.rmtree(src / "out", ignore_errors=True)
+        return False
+
     current = compute_manifest(src, target, arch, repo_root)
     manifest_file = src / MANIFEST_REL
 
@@ -269,6 +280,48 @@ def apply_warm_timestamps(
     return False
 
 
+def _artifact_retention_days(artifact: Dict[str, object]) -> Optional[float]:
+    """Return an artifact's retention window in days, or None if unparseable."""
+    created = artifact.get("created_at")
+    expires = artifact.get("expires_at")
+    if not isinstance(created, str) or not isinstance(expires, str):
+        return None
+    try:
+        t0 = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t1 - t0).total_seconds() / 86400.0
+
+
+def select_warm_artifact(
+    artifacts: List[Dict[str, object]],
+    *,
+    exclude_run_id: str = "",
+) -> Optional[Dict[str, object]]:
+    """Pick the newest finished out-<target>-<arch> artifact.
+
+    build-stage/action.yml sets retention-days=7 only when finished==true and
+    retention-days=1 on every unfinished intermediate stage. Requiring >=2 days
+    of retention prevents Stage 1 from ever pulling a half-built cache from an
+    in-progress or cancelled run.
+    """
+    for a in artifacts:
+        if a.get("expired"):
+            continue
+        run_info = a.get("workflow_run")
+        run_id = run_info.get("id", "") if isinstance(run_info, dict) else ""
+        if exclude_run_id and str(run_id) == str(exclude_run_id):
+            continue
+        if int(a.get("size_in_bytes", 0) or 0) <= 10_000_000:
+            continue
+        retention = _artifact_retention_days(a)
+        if retention is not None and retention < 2.0:
+            continue
+        return a
+    return None
+
+
 def download_latest_artifact(
     repo: str,
     token: str,
@@ -278,9 +331,9 @@ def download_latest_artifact(
     *,
     exclude_run_id: str = "",
 ) -> Optional[Tuple[Path, str]]:
-    """Fetch the newest non-expired out-<target>-<arch> artifact zip from GitHub Actions."""
+    """Fetch the newest non-expired finished out-<target>-<arch> artifact zip from GitHub Actions."""
     artifact_name = f"out-{target}-{arch}"
-    url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}&per_page=15"
+    url = f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}&per_page=30"
     req = urllib.request.Request(
         url,
         headers={
@@ -296,18 +349,10 @@ def download_latest_artifact(
         print(f"[warm-cache] artifact list failed ({exc}); running cold build", flush=True)
         return None
 
-    candidates = [
-        a
-        for a in data.get("artifacts", [])
-        if not a.get("expired")
-        and str(a.get("workflow_run", {}).get("id", "")) != str(exclude_run_id)
-        and int(a.get("size_in_bytes", 0)) > 10_000_000
-    ]
-    if not candidates:
-        print(f"[warm-cache] no warm {artifact_name} artifact found; running cold build", flush=True)
+    chosen = select_warm_artifact(data.get("artifacts", []), exclude_run_id=exclude_run_id)
+    if chosen is None:
+        print(f"[warm-cache] no finished warm {artifact_name} artifact found; running cold build", flush=True)
         return None
-
-    chosen = candidates[0]
     art_id = chosen["id"]
     head_sha = str(chosen.get("workflow_run", {}).get("head_sha", ""))
     size_mb = int(chosen["size_in_bytes"]) / (1024 * 1024)

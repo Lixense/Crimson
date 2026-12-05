@@ -21,6 +21,7 @@ def test_dirty_paths_detects_changed_added_and_reverted() -> None:
 def test_apply_warm_timestamps_touches_only_changed_files(tmp_path: Path) -> None:
     src = tmp_path / "src"
     (src / "foo").mkdir(parents=True)
+    (src / "out" / "Crimson").mkdir(parents=True)
     unchanged = src / "foo" / "same.cc"
     changed = src / "foo" / "edited.cc"
     unchanged.write_text("int same = 1;\n", encoding="utf-8")
@@ -54,6 +55,67 @@ def test_apply_warm_timestamps_discards_out_on_version_mismatch(tmp_path: Path) 
     kept = warm_cache.apply_warm_timestamps(src, "linux", "x86_64")
     assert kept is False
     assert not (src / "out").exists()
+
+
+def test_apply_warm_timestamps_discards_unfinished_marker(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    (src / "out" / "Crimson").mkdir(parents=True)
+    (src / "out" / "Crimson" / ".crimson-unfinished").write_text("", encoding="utf-8")
+    (src / ".crimson-patched-files").write_text("", encoding="utf-8")
+    warm_cache.write_manifest(src, "linux", "x86_64")
+
+    kept = warm_cache.apply_warm_timestamps(src, "linux", "x86_64")
+    assert kept is False
+    assert not (src / "out").exists()
+
+
+def test_apply_warm_timestamps_discards_missing_crimson_out_dir(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    (src / "out" / "Legacy").mkdir(parents=True)
+    (src / ".crimson-patched-files").write_text("", encoding="utf-8")
+    warm_cache.write_manifest(src, "linux", "x86_64")
+
+    kept = warm_cache.apply_warm_timestamps(src, "linux", "x86_64")
+    assert kept is False
+    assert not (src / "out").exists()
+
+
+def test_select_warm_artifact_skips_unfinished_1day_artifacts() -> None:
+    artifacts = [
+        {
+            "id": 100,
+            "expired": False,
+            "size_in_bytes": 1_259_000_000,
+            "created_at": "2026-12-05T02:00:00Z",
+            "expires_at": "2026-12-06T02:00:00Z",
+            "workflow_run": {"id": 999, "head_sha": "aaa"},
+        },
+        {
+            "id": 200,
+            "expired": False,
+            "size_in_bytes": 2_437_000_000,
+            "created_at": "2026-12-04T20:00:00Z",
+            "expires_at": "2026-12-11T20:00:00Z",
+            "workflow_run": {"id": 888, "head_sha": "bbb"},
+        },
+    ]
+    chosen = warm_cache.select_warm_artifact(artifacts, exclude_run_id="777")
+    assert chosen is not None
+    assert chosen["id"] == 200
+
+
+def test_select_warm_artifact_returns_none_when_only_unfinished_exist() -> None:
+    artifacts = [
+        {
+            "id": 100,
+            "expired": False,
+            "size_in_bytes": 1_259_000_000,
+            "created_at": "2026-12-05T02:00:00Z",
+            "expires_at": "2026-12-06T02:00:00Z",
+            "workflow_run": {"id": 999, "head_sha": "aaa"},
+        }
+    ]
+    assert warm_cache.select_warm_artifact(artifacts) is None
 
 
 def test_workflows_and_build_stage_yaml_valid() -> None:

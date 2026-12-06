@@ -22,7 +22,13 @@ from .async_api import AsyncCrimson, AsyncNewBrowser, AsyncNewContext
 from .doctor import DoctorCheck, DoctorReport, run_doctor
 from .fingerprints import Screen
 from .humanize import (
+    async_human_idle,
+    async_human_paste_or_type,
+    async_human_read_scroll,
     cursory,
+    human_idle,
+    human_paste_or_type,
+    human_read_scroll,
     humanize_browser,
     myuri,
     neuromotor,
@@ -106,6 +112,12 @@ __all__ = [
     "unseal_config_chunks",
     "machine_fingerprint",
     "humanize_browser",
+    "human_idle",
+    "async_human_idle",
+    "human_read_scroll",
+    "async_human_read_scroll",
+    "human_paste_or_type",
+    "async_human_paste_or_type",
     "myuri",
     "cursory",
     "raw",

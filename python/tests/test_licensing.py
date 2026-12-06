@@ -495,6 +495,7 @@ def test_launch_options_licensing_and_sealed_config_wiring(
     monkeypatch.setattr(crimson_utils, 'host_gpu', fake_host_gpu)
     native_opts = launch_options(
         executable_path=exe,
+        os=crimson_utils.OS_NAMES[crimson_utils.OS_NAME],
         headless=True,
         env={},
         license_key='cr_live_probe',

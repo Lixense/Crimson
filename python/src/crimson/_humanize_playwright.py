@@ -945,13 +945,16 @@ def _drag_to(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
             yield from _scroll_into_view(setup, actions, locator, timeout)
             return (yield original(locator, **params))
 
+        from .neuromotor import sample_drag_timings
+
+        drag_timings = sample_drag_timings(rng=actions.rng)
         yield from _scroll_into_view(setup, actions, locator, timeout)
         src_plan = yield from actions.measure(locator)
         if src_plan is None:
             raise PlaywrightTimeoutError(f'Timeout {timeout:g}ms exceeded: drag_to source element is not visible')
         sx, sy = yield from _drag_point(actions, src_plan, params.get('source_position'))
         yield from actions.move(sx, sy)
-        yield actions.host.sleep(35.0 + 60.0 * actions.rng())
+        yield actions.host.sleep(drag_timings.pre_down_ms)
 
         _clear_pending_click_counts(actions.host.page)
         yield actions.host.down('left')
@@ -961,8 +964,16 @@ def _drag_to(setup: _Setup, actions: Actions, locator: Any, original: Callable[.
             if dst_plan is None:
                 raise PlaywrightTimeoutError(f'Timeout {timeout:g}ms exceeded: drag_to target element is not visible')
             tx, ty = yield from _drag_point(actions, dst_plan, params.get('target_position'))
-            yield from actions.move(tx, ty)
-            yield actions.host.sleep(45.0 + 70.0 * actions.rng())
+            # Under button tension drags move ~1.3x slower with minimal overshoot (<= 0.04).
+            drag_cfg = dict(human_cfg or {})
+            base_scale = float(drag_cfg.get('duration_scale', 1.0))
+            drag_cfg['duration_scale'] = round(base_scale * drag_timings.duration_scale, 3)
+            if 'overshoot_prob' in drag_cfg:
+                drag_cfg['overshoot_prob'] = min(float(drag_cfg['overshoot_prob']), drag_timings.overshoot_prob)
+            else:
+                drag_cfg['overshoot_prob'] = drag_timings.overshoot_prob
+            yield from _with_human_config(drag_cfg, actions.move(tx, ty))
+            yield actions.host.sleep(drag_timings.pre_up_ms)
         finally:
             yield actions.host.up('left')
             if hasattr(actions, '_released_at'):

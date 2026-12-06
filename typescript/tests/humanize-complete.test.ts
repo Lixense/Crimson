@@ -450,7 +450,13 @@ describe("complete humanization & behavioral anti-detection upgrades", () => {
 		expect(page.checked.has("#cb")).toBe(true);
 		expect(events.filter((e) => e[0] === "mouse.down")).toHaveLength(1);
 		const moves = events.filter((e) => e[0] === "mouse.move");
-		expect([moves.at(-1)?.[1], moves.at(-1)?.[2]]).toEqual([208, 270]);
+		expect(moves.some((m) => m[1] === 208 && m[2] === 270)).toBe(true);
+		expect(
+			Math.hypot(
+				(moves.at(-1)?.[1] ?? 0) - 208,
+				(moves.at(-1)?.[2] ?? 0) - 270,
+			),
+		).toBeLessThanOrEqual(2);
 
 		// Already checked -> no-op.
 		const before = events.length;
@@ -562,6 +568,30 @@ describe("complete humanization & behavioral anti-detection upgrades", () => {
 		expect(
 			events[upIdx].at(-1) - dragMoves.at(-1)?.at(-1),
 		).toBeGreaterThanOrEqual(45);
+
+		// Drag move under button tension is slower (~1.3x) than an equivalent free move
+		// to the same target box (averaged across seeds to absorb Fitts Gaussian noise).
+		let dragSum = 0;
+		let freeSum = 0;
+		for (let s = 1; s <= 12; s++) {
+			const dCtx = makeFakeBrowser(nowRef);
+			attach(dCtx.browser, neuromotorAll({ seed: s }), "linux");
+			await dCtx.page.dragAndDrop("#src", "#dst");
+			const dDown = dCtx.events.findIndex((e) => e[0] === "mouse.down");
+			const dUp = dCtx.events.findIndex((e) => e[0] === "mouse.up");
+			const dMoves = dCtx.events
+				.slice(dDown + 1, dUp)
+				.filter((e) => e[0] === "mouse.move");
+			dragSum += dMoves.at(-1)?.at(-1) - dCtx.events[dDown].at(-1);
+
+			const fCtx = makeFakeBrowser(nowRef);
+			attach(fCtx.browser, neuromotorAll({ seed: s }), "linux");
+			await fCtx.page.mouse.move(170, 230, { humanConfig: false });
+			const fStart = nowRef.now;
+			await fCtx.page.locator("#dst").hover();
+			freeSum += nowRef.now - fStart;
+		}
+		expect(dragSum / 12).toBeGreaterThan((freeSum / 12) * 1.15);
 
 		// Even if target vanishes mid-drag, mouse.up is guaranteed via finally.
 		events.length = 0;

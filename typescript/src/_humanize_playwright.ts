@@ -65,8 +65,19 @@ import {
 	setHumanConfigReader,
 	setPageCursorReader,
 	setPageOsReader,
+	setSleepImpl,
 	validateHumanConfig,
 } from "./humanize.js";
+import {
+	type CursorRestorePolicy,
+	createNativePointer,
+	type NativePointer,
+	POINTER_BACKEND_ENV,
+	type PointerBackendSetting,
+	parsePointerBackendSetting,
+	resolvePointerBackend,
+} from "./native_pointer/backend.js";
+import { sampleDragTimings } from "./neuromotor.js";
 import { launchOptionsOf, launchOs, type OsName, utilsDeps } from "./utils.js";
 import { LeakWarning, loadWarnings } from "./warnings.js";
 
@@ -100,6 +111,39 @@ const SETUP = Symbol.for("crimson.humanize");
 const ACTIONS = Symbol.for("crimson.humanize-actions");
 const ROUTED_FRAMES = Symbol.for("crimson.humanize-routed");
 const DISPATCH_ISOLATED = Symbol.for("crimson.humanize-dispatch");
+const NATIVE_POINTER = Symbol.for("crimson.native-pointer");
+
+function resolveSetupPointerSetting(setup: Setup): PointerBackendSetting {
+	return (
+		setup.pointerBackend ??
+		parsePointerBackendSetting(process.env[POINTER_BACKEND_ENV]) ??
+		"driver"
+	);
+}
+
+function useNativePointerBackend(setup: Setup): boolean {
+	const setting = resolveSetupPointerSetting(setup);
+	if (setting === "driver") return false;
+	if (setting === "native") return true;
+	return resolvePointerBackend({ backend: "auto" }) === "native";
+}
+
+function nativePointerFor(page: any, setup: Setup): NativePointer {
+	if (!page[NATIVE_POINTER]) {
+		const setting = resolveSetupPointerSetting(setup);
+		const ptr = createNativePointer(page, {
+			backend: setting === "native" ? "native" : "auto",
+			...(setup.cursorRestore ? { cursorRestore: setup.cursorRestore } : {}),
+		});
+		page[NATIVE_POINTER] = ptr;
+		if (typeof page.once === "function") {
+			page.once("close", () => {
+				void ptr.dispose().catch(() => undefined);
+			});
+		}
+	}
+	return page[NATIVE_POINTER] as NativePointer;
+}
 
 setPageCursorReader((page: unknown) => {
 	const actions = (page as any)?.[ACTIONS] as any;
@@ -109,6 +153,7 @@ setPageCursorReader((page: unknown) => {
 	return undefined;
 });
 setPageOsReader((page: unknown) => (page as any)?.[SETUP]?.os);
+setSleepImpl((ms: number) => clock.sleep(ms) as Promise<void>);
 
 // Byte-identical to the Python constants (tests/package-parity.test.ts).
 export const VIEWPORT = "() => [innerWidth, innerHeight]";
@@ -414,6 +459,8 @@ class Setup {
 		seed: number,
 		readonly os: OsName,
 		rng?: () => number,
+		readonly pointerBackend?: PointerBackendSetting,
+		readonly cursorRestore?: CursorRestorePolicy,
 	) {
 		this.rng = rng ?? makeRng(seed);
 	}
@@ -465,7 +512,14 @@ class Setup {
 			};
 		}
 		const rng = hasSeed ? makeRng(humanCfg.seed as number) : this.rng;
-		const scoped = new Setup(engines, 0, this.os, rng);
+		const scoped = new Setup(
+			engines,
+			0,
+			this.os,
+			rng,
+			this.pointerBackend,
+			this.cursorRestore,
+		);
 		const scopedActions = scoped.actions(page);
 		syncCursor(baseActions, scopedActions);
 		return [scoped, scopedActions];
@@ -803,6 +857,35 @@ async function reach(
 	timeout: number,
 ): Promise<void> {
 	await ensureIframeInView(setup, actions, locator, timeout);
+	if (
+		useNativePointerBackend(setup) &&
+		(!options.modifiers || options.modifiers.length === 0) &&
+		!options.position
+	) {
+		const page = typeof locator.page === "function" ? locator.page() : null;
+		if (page) {
+			const ptr = nativePointerFor(page, setup);
+			if (name === "hover") {
+				const box = await locator.boundingBox({ timeout });
+				if (box) {
+					const res = await ptr.move(
+						box.x + box.width / 2,
+						box.y + box.height / 2,
+					);
+					actions.moved(res.endpoint.x, res.endpoint.y);
+					return;
+				}
+			} else {
+				const res = await ptr.click(locator, {
+					button: options.button ?? "left",
+					clickCount: options.clickCount ?? (name === "dblclick" ? 2 : 1),
+					timeout,
+				});
+				actions.moved(res.endpoint.x, res.endpoint.y);
+				return;
+			}
+		}
+	}
 	try {
 		await actions.click(locator, {
 			button: options.button ?? "left",
@@ -1105,8 +1188,9 @@ const dragToFlow: Flow = (
 				srcPlan,
 				options.sourcePosition,
 			);
+			const dragTiming = sampleDragTimings(actions.rng);
 			await actions.move(sx, sy);
-			await actions.host.sleep(35 + 60 * actions.rng());
+			await actions.host.sleep(dragTiming.preDownMs);
 
 			clearPendingClickCounts(locator.page());
 			await actions.host.down("left");
@@ -1123,8 +1207,17 @@ const dragToFlow: Flow = (
 					dstPlan,
 					options.targetPosition,
 				);
-				await actions.move(tx, ty);
-				await actions.host.sleep(45 + 70 * actions.rng());
+				const dragHumanCfg: NormalizedHumanConfig = {
+					...(humanCfg ?? {}),
+					durationScale:
+						(humanCfg?.durationScale ?? 1) * dragTiming.durationScale,
+					overshootProb:
+						humanCfg?.overshootProb !== undefined
+							? Math.min(humanCfg.overshootProb, 0.04)
+							: dragTiming.overshootProb,
+				};
+				await within({ humanConfig: dragHumanCfg }, () => actions.move(tx, ty));
+				await actions.host.sleep(dragTiming.preUpMs);
 			} finally {
 				await actions.host.up("left");
 				(actions as any).releasedAt = actions.host.now();
@@ -1367,12 +1460,20 @@ function attachPage(page: any, setup: Setup): void {
 			actions,
 			humanCfg,
 		);
-		if (activeSetup.drives("mouse"))
+		if (activeSetup.drives("mouse")) {
+			if (useNativePointerBackend(activeSetup)) {
+				return nativePointerFor(page, activeSetup)
+					.move(x, y)
+					.then((res) => {
+						actions.moved(res.endpoint.x, res.endpoint.y);
+					});
+			}
 			return withCursorSync(activeActions, actions, () =>
 				within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
 					activeActions.move(x, y),
 				),
 			);
+		}
 		actions.moved(x, y);
 		return o.move(x, y, options ? cleanOptions : undefined);
 	};
@@ -1395,6 +1496,19 @@ function attachPage(page: any, setup: Setup): void {
 				return original(x, y, cleanOptions);
 			}
 			const count = double ? 2 : (cleanOptions.clickCount ?? 1);
+			if (useNativePointerBackend(activeSetup)) {
+				return nativePointerFor(page, activeSetup)
+					.click(
+						{ x, y },
+						{
+							button: cleanOptions.button ?? "left",
+							clickCount: count,
+						},
+					)
+					.then((res) => {
+						actions.moved(res.endpoint.x, res.endpoint.y);
+					});
+			}
 			return withCursorSync(activeActions, actions, () =>
 				within(humanCfg ? { humanConfig: humanCfg } : {}, () =>
 					activeActions.clickAt(x, y, cleanOptions.button ?? "left", count),
@@ -1519,6 +1633,11 @@ export function attach<T>(
 	humanize: HumanizeSetting,
 	os: OsName,
 	iKnowWhatImDoing?: boolean,
+	pointerOptions?: {
+		pointerBackend?: PointerBackendSetting;
+		realMouse?: boolean;
+		cursorRestore?: CursorRestorePolicy;
+	},
 ): T {
 	const { engines, seed } = normalize(humanize);
 	if (humanize === null || humanize === undefined || humanize === false)
@@ -1530,7 +1649,21 @@ export function attach<T>(
 		LeakWarning.warn(loadWarnings().humanize_remote, iKnowWhatImDoing);
 	isolateDispatch(owner._connection);
 
-	const setup = new Setup(engines, seed ?? randomBytes(4).readUInt32BE(), os);
+	const effectivePointerBackend: PointerBackendSetting | undefined =
+		pointerOptions?.pointerBackend ??
+		(pointerOptions?.realMouse !== undefined
+			? pointerOptions.realMouse
+				? "native"
+				: "driver"
+			: undefined);
+	const setup = new Setup(
+		engines,
+		seed ?? randomBytes(4).readUInt32BE(),
+		os,
+		undefined,
+		effectivePointerBackend,
+		pointerOptions?.cursorRestore,
+	);
 
 	if (typeof owner.newContext !== "function") {
 		// A BrowserContext (a persistent context).
@@ -1564,6 +1697,12 @@ export interface HumanizeBrowserOptions {
 	os?: OsName;
 	iKnowWhatImDoing?: boolean;
 	i_know_what_im_doing?: boolean;
+	/** Choose `"native"` (real OS mouse), `"driver"` (in-page Playwright mouse), or `"auto"`. */
+	pointerBackend?: PointerBackendSetting;
+	/** Shorthand boolean for `pointerBackend`: `true` = real OS mouse (`"native"`), `false` = in-page mouse (`"driver"`). */
+	realMouse?: boolean;
+	/** Cursor restoration policy when `realMouse: true` / `pointerBackend: "native"`. */
+	cursorRestore?: CursorRestorePolicy;
 }
 
 /**
@@ -1581,6 +1720,13 @@ export function humanizeBrowser<T>(
 	let setting: HumanizeSetting = true;
 	let targetOs = os;
 	let iKnow: boolean | undefined;
+	let pointerOptions:
+		| {
+				pointerBackend?: PointerBackendSetting;
+				realMouse?: boolean;
+				cursorRestore?: CursorRestorePolicy;
+		  }
+		| undefined;
 
 	if (
 		options &&
@@ -1589,12 +1735,26 @@ export function humanizeBrowser<T>(
 		("humanize" in options ||
 			"os" in options ||
 			"iKnowWhatImDoing" in options ||
-			"i_know_what_im_doing" in options)
+			"i_know_what_im_doing" in options ||
+			"pointerBackend" in options ||
+			"realMouse" in options ||
+			"cursorRestore" in options)
 	) {
 		const opts = options as HumanizeBrowserOptions;
 		setting = opts.humanize ?? true;
 		targetOs ??= opts.os;
 		iKnow = opts.iKnowWhatImDoing ?? opts.i_know_what_im_doing;
+		if (
+			opts.pointerBackend !== undefined ||
+			opts.realMouse !== undefined ||
+			opts.cursorRestore !== undefined
+		) {
+			pointerOptions = {
+				pointerBackend: opts.pointerBackend,
+				realMouse: opts.realMouse,
+				cursorRestore: opts.cursorRestore,
+			};
+		}
 	} else {
 		setting = options as HumanizeSetting;
 	}
@@ -1606,5 +1766,5 @@ export function humanizeBrowser<T>(
 			targetOs = OS_NAMES[utilsDeps.osName()] as OsName;
 		}
 	}
-	return attach(target, setting, targetOs, iKnow);
+	return attach(target, setting, targetOs, iKnow, pointerOptions);
 }

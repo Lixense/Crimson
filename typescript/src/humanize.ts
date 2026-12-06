@@ -116,6 +116,9 @@ export interface HumanConfigObject {
 	typoProb?: number;
 	typo_prob?: number;
 	layout?: string;
+	rollover?: boolean;
+	thinkingPauseProb?: number;
+	thinking_pause_prob?: number;
 	actionability?: boolean;
 	stabilityMs?: number;
 	stability_ms?: number;
@@ -138,6 +141,8 @@ export interface NormalizedHumanConfig {
 	wpm?: number;
 	typoProb?: number;
 	layout?: string;
+	rollover?: boolean;
+	thinkingPauseProb?: number;
 	actionability?: boolean;
 	stabilityMs?: number;
 	mouse?: Engine;
@@ -167,6 +172,9 @@ const HUMAN_CONFIG_ALIAS: Readonly<
 	typoProb: "typoProb",
 	typo_prob: "typoProb",
 	layout: "layout",
+	rollover: "rollover",
+	thinkingPauseProb: "thinkingPauseProb",
+	thinking_pause_prob: "thinkingPauseProb",
 	actionability: "actionability",
 	stabilityMs: "stabilityMs",
 	stability_ms: "stabilityMs",
@@ -181,6 +189,8 @@ let humanConfigReader: () => NormalizedHumanConfig | undefined = () =>
 let pageCursorReader: (page: unknown) => readonly [number, number] | undefined =
 	() => undefined;
 let pageOsReader: (page: unknown) => string | undefined = () => undefined;
+let sleepImpl: (ms: number) => Promise<void> = (ms) =>
+	new Promise((resolve) => setTimeout(resolve, ms));
 const pendingClickCounts = new WeakMap<object, number[]>();
 
 /** @internal Registered by `_humanize_playwright.ts` using AsyncLocalStorage. */
@@ -202,6 +212,11 @@ export function setPageOsReader(
 	reader: (page: unknown) => string | undefined,
 ): void {
 	pageOsReader = reader;
+}
+
+/** @internal Registered by `_humanize_playwright.ts` to share `clock.sleep`. */
+export function setSleepImpl(fn: (ms: number) => Promise<void>): void {
+	sleepImpl = fn;
 }
 
 /** @internal Queue per-click `clickCount` values for `host.down`/`host.up`. */
@@ -323,6 +338,10 @@ export interface NeuromotorOptions {
  */
 export function neuromotor(options: NeuromotorOptions = {}): Engine {
 	const lastPos = new WeakMap<object, readonly [number, number]>();
+	const lastTargetBox = new WeakMap<
+		object,
+		{ box: BoundingBox; x: number; y: number }
+	>();
 	const {
 		overshootProb = 0.24,
 		tremorAmp = 0.65,
@@ -330,6 +349,7 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 		microDrift = true,
 		edgeEntry = true,
 	} = options;
+	const explicitOptionWidth = options.targetWidth;
 
 	const viewportHint = (page: unknown): [number, number] | null => {
 		if (!page || typeof page !== "object") return null;
@@ -396,8 +416,24 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			const override = currentHumanConfig();
 			const { generateTrajectory } = await import("./neuromotor.js");
 			const vp = viewportHint(page);
+			const cachedTarget =
+				page && typeof page === "object" ? lastTargetBox.get(page) : undefined;
+			if (cachedTarget && page && typeof page === "object") {
+				lastTargetBox.delete(page);
+			}
+			const matchedBox =
+				cachedTarget &&
+				cachedTarget.x === target[0] &&
+				cachedTarget.y === target[1]
+					? cachedTarget.box
+					: undefined;
+			const explicitWidth = override?.targetWidth ?? explicitOptionWidth;
 			const steps = generateTrajectory(start, target, {
-				targetWidth: override?.targetWidth ?? targetWidth,
+				...(explicitWidth !== undefined
+					? { targetWidth: explicitWidth }
+					: matchedBox
+						? { targetBox: matchedBox }
+						: { targetWidth }),
 				rng,
 				overshootProb: override?.overshootProb ?? overshootProb,
 				tremorAmp: override?.tremorAmp ?? tremorAmp,
@@ -417,10 +453,15 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			}
 			return result;
 		},
-		point: async (_page, box, _attempt, { rng }) => {
+		point: async (page, box, _attempt, { rng }) => {
 			const { sampleTargetPoint } = await import("./neuromotor.js");
 			const pt = sampleTargetPoint(box, rng);
-			return { x: Math.round(pt.x), y: Math.round(pt.y) };
+			const rx = Math.round(pt.x);
+			const ry = Math.round(pt.y);
+			if (page && typeof page === "object") {
+				lastTargetBox.set(page, { box, x: rx, y: ry });
+			}
+			return { x: rx, y: ry };
 		},
 		press: async (page, button, clickCount, { rng, play }) => {
 			const { generateIdleDrift, sampleClickDrift, sampleClickTimings } =
@@ -434,17 +475,22 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 			const effTremor = override?.tremorAmp ?? tremorAmp;
 			const useMicroDrift = override?.microDrift ?? microDrift;
 			const steps: any[] = [];
-			if (useMicroDrift && settleMs > 120 && effTremor > 0) {
+			// Reserve >= 48 ms of quiet pre-press stillness before `down` while
+			// letting natural settles >= 90 ms (and explicit long hovers) exhibit
+			// subtle OU hand micro-drift.
+			const quietStillnessMs = 48;
+			if (useMicroDrift && settleMs >= 90 && effTremor > 0) {
 				const vp = viewportHint(page);
+				const driftWindow = settleMs - quietStillnessMs;
 				const driftSteps = generateIdleDrift(
 					[cx, cy],
-					settleMs - 25,
+					driftWindow,
 					Math.min(2, Math.max(0.8, effTremor * 1.5)),
 					rng,
 				);
 				let driftT = 0;
 				for (const ds of driftSteps) {
-					if (driftT + ds.dtMs >= settleMs - 5) break;
+					if (driftT + ds.dtMs > driftWindow) break;
 					driftT += ds.dtMs;
 					let dxPos = ds.x;
 					let dyPos = ds.y;
@@ -458,6 +504,7 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 							Math.max(0, Math.floor(vp[1]) - 1),
 						);
 					}
+					if (dxPos === cx && dyPos === cy) continue;
 					steps.push(["move", dxPos, dyPos, Number(driftT.toFixed(3))]);
 					cx = dxPos;
 					cy = dyPos;
@@ -512,8 +559,6 @@ export function neuromotor(options: NeuromotorOptions = {}): Engine {
 	});
 }
 
-const SHIFTED_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?';
-
 export function neuromotorKeyboard(
 	wpm = 68,
 	typoProb = 0.015,
@@ -522,49 +567,29 @@ export function neuromotorKeyboard(
 	return myuri({
 		type: async (_page, text, { rng, play }) => {
 			const override = currentHumanConfig();
-			const { generateTypingPlan } = await import("./neuromotor.js");
-			const plan = generateTypingPlan(
-				text,
-				override?.wpm ?? wpm,
-				override?.typoProb ?? typoProb,
+			const { generateTypingEvents } = await import("./neuromotor.js");
+			const events = generateTypingEvents(text, {
+				wpm: override?.wpm ?? wpm,
+				typoProb: override?.typoProb ?? typoProb,
 				rng,
-				override?.layout ?? layout,
+				layout: override?.layout ?? layout,
+				rollover: override?.rollover,
+				thinkingPauseProb: override?.thinkingPauseProb,
+			});
+			return play(
+				events.map((ev) =>
+					ev.action === "text"
+						? (["text", ev.key, ev.tMs] as any)
+						: (["key", ev.key, ev.action, ev.tMs] as any),
+				),
 			);
-			let t = 0;
-			const steps: any[] = [];
-			for (const st of plan) {
-				t += st.flightMs;
-				const ch = st.char;
-				const keyName =
-					ch === "\n" || ch === "\r" ? "Enter" : ch === "\t" ? "Tab" : ch;
-				const code = keyName.length === 1 ? keyName.charCodeAt(0) : -1;
-				if (
-					st.isBackspace ||
-					keyName === "Enter" ||
-					keyName === "Tab" ||
-					(code >= 32 && code <= 126)
-				) {
-					const needsShift =
-						!st.isBackspace &&
-						keyName.length === 1 &&
-						((code >= 65 && code <= 90) || SHIFTED_SYMBOLS.includes(keyName));
-					if (needsShift) {
-						steps.push(["key", "Shift", "down", Number(t.toFixed(3))]);
-						t += 22 + 38 * rng();
-					}
-					steps.push(["key", keyName, "down", Number(t.toFixed(3))]);
-					t += st.holdMs;
-					steps.push(["key", keyName, "up", Number(t.toFixed(3))]);
-					if (needsShift) {
-						t += 12 + 28 * rng();
-						steps.push(["key", "Shift", "up", Number(t.toFixed(3))]);
-					}
-				} else {
-					steps.push(["text", ch, Number(t.toFixed(3))]);
-					t += st.holdMs;
-				}
-			}
-			return play(steps);
+		},
+		key: async (_page, key, { rng, play }) => {
+			const { generateKeyPressEvents } = await import("./neuromotor.js");
+			const events = generateKeyPressEvents(key, rng);
+			return play(
+				events.map((ev) => ["key", ev.key, ev.action, ev.tMs] as any),
+			);
 		},
 	});
 }
@@ -691,4 +716,277 @@ export function normalize(humanize: unknown): {
 export function drivenChannels(humanize: unknown): Channel[] {
 	const { engines } = normalize(humanize);
 	return CHANNELS.filter((c) => engines[c].engine !== "raw");
+}
+
+function makeHelperRng(seed?: number, rng?: () => number): () => number {
+	if (rng) return rng;
+	if (seed === undefined) return Math.random;
+	let state = (seed | 0) ^ 0x9e3779b9;
+	return () => {
+		state = (state + 0x6d2b79f5) | 0;
+		let t = Math.imul(state ^ (state >>> 15), 1 | state);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+function helperViewport(page: unknown): [number, number] | null {
+	if (!page || typeof page !== "object") return null;
+	const fn = (page as any).viewportSize;
+	if (typeof fn === "function") {
+		try {
+			const vp = fn.call(page);
+			if (vp && typeof vp.width === "number" && typeof vp.height === "number") {
+				return [vp.width, vp.height];
+			}
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+export interface HumanIdleOptions {
+	durationMs?: number;
+	minMs?: number;
+	maxMs?: number;
+	amplitude?: number;
+	moves?: boolean;
+	seed?: number;
+	rng?: () => number;
+}
+
+/**
+ * Simulate realistic human reading/thinking dwell on `page`, optionally
+ * punctuated by subtle OU cursor micro-wander clamped inside the viewport.
+ */
+export async function humanIdle(
+	page: any,
+	options: HumanIdleOptions = {},
+): Promise<void> {
+	const u = makeHelperRng(options.seed, options.rng);
+	const minMs = Math.max(0, options.minMs ?? 800);
+	const maxMs = Math.max(minMs, options.maxMs ?? 2500);
+	const totalMs =
+		options.durationMs !== undefined
+			? Math.max(0, options.durationMs)
+			: minMs + (maxMs - minMs) * (0.4 * u() + 0.6 * u());
+	if (totalMs <= 0) return;
+
+	if (options.moves === false || typeof page?.mouse?.move !== "function") {
+		await sleepImpl(totalMs);
+		return;
+	}
+
+	const { generateIdleDrift, sampleRestPosition } = await import(
+		"./neuromotor.js"
+	);
+	const vp = helperViewport(page);
+	const [vw, vh] = vp ?? [1280, 720];
+	const amplitude = Math.max(0.5, options.amplitude ?? 3.5);
+	const startPos = pageCursorReader(page) ?? sampleRestPosition(vp, u);
+	let [cx, cy] = startPos;
+
+	const episodes = totalMs < 400 ? 1 : 1 + Math.floor(u() * 2);
+	let elapsed = 0;
+
+	for (let ep = 0; ep < episodes && elapsed < totalMs; ep++) {
+		const remaining = totalMs - elapsed;
+		const leadDwell = Math.min(
+			remaining * 0.45,
+			remaining * (0.15 + 0.25 * u()),
+		);
+		if (leadDwell > 1) {
+			await sleepImpl(leadDwell);
+			elapsed += leadDwell;
+		}
+		const driftBudget = Math.min(
+			totalMs - elapsed,
+			Math.max(80, Math.min(480, (totalMs - elapsed) * (0.35 + 0.25 * u()))),
+		);
+		if (driftBudget < 30) break;
+
+		const driftSteps = generateIdleDrift([cx, cy], driftBudget, amplitude, u);
+		for (const step of driftSteps) {
+			if (elapsed + step.dtMs > totalMs) break;
+			await sleepImpl(step.dtMs);
+			elapsed += step.dtMs;
+			const ix = Math.min(Math.max(Math.round(step.x), 0), Math.max(0, vw - 1));
+			const iy = Math.min(Math.max(Math.round(step.y), 0), Math.max(0, vh - 1));
+			if (ix !== cx || iy !== cy) {
+				await page.mouse.move(ix, iy, { humanConfig: false });
+				cx = ix;
+				cy = iy;
+			}
+		}
+	}
+
+	if (totalMs - elapsed > 0.5) {
+		await sleepImpl(totalMs - elapsed);
+	}
+}
+
+export interface HumanReadScrollOptions {
+	distance?: number;
+	durationScale?: number;
+	pauseProb?: number;
+	minPauseMs?: number;
+	maxPauseMs?: number;
+	os?: string;
+	seed?: number;
+	rng?: () => number;
+}
+
+/**
+ * Scroll `page` vertically in non-periodic human reading bursts interspersed
+ * with natural reading pauses.
+ */
+export async function humanReadScroll(
+	page: any,
+	options: HumanReadScrollOptions = {},
+): Promise<void> {
+	const distance = options.distance ?? 600;
+	if (Math.abs(distance) < 1) return;
+	const u = makeHelperRng(options.seed, options.rng);
+	const durationScale = Math.max(0.1, options.durationScale ?? 1);
+	const pauseProb = Math.max(0, Math.min(1, options.pauseProb ?? 0.35));
+	const minPauseMs = Math.max(0, options.minPauseMs ?? 450);
+	const maxPauseMs = Math.max(minPauseMs, options.maxPauseMs ?? 1600);
+	const resolvedOs = options.os ?? pageOsReader(page);
+	const { generateScrollSteps, scrollNotchPx } = await import(
+		"./neuromotor.js"
+	);
+
+	const notch = scrollNotchPx(resolvedOs);
+	const sign = Math.sign(distance);
+	const totalNotches = Math.max(1, Math.round(Math.abs(distance) / notch));
+	const chunkCount =
+		totalNotches >= 10
+			? Math.min(4, 2 + Math.floor(u() * 3))
+			: totalNotches >= 5
+				? 2
+				: 1;
+
+	const chunks: number[] = [];
+	let rem = totalNotches;
+	for (let c = 0; c < chunkCount; c++) {
+		const isLast = c === chunkCount - 1;
+		const minTake = 1;
+		const maxTake = Math.max(1, rem - (chunkCount - 1 - c));
+		const take = isLast
+			? rem
+			: Math.min(
+					maxTake,
+					Math.max(
+						minTake,
+						Math.round((rem / (chunkCount - c)) * (0.7 + 0.6 * u())),
+					),
+				);
+		chunks.push(sign * take * notch);
+		rem -= take;
+	}
+
+	for (let c = 0; c < chunks.length; c++) {
+		const ticks = generateScrollSteps(
+			0,
+			chunks[c],
+			u,
+			durationScale,
+			resolvedOs,
+		);
+		for (const tick of ticks) {
+			await sleepImpl(tick.dtMs);
+			await page.mouse.wheel(tick.dx, tick.dy, { humanConfig: false });
+		}
+		if (c < chunks.length - 1 || u() < pauseProb) {
+			const pauseMs =
+				(minPauseMs + (maxPauseMs - minPauseMs) * (0.35 * u() + 0.65 * u())) *
+				durationScale;
+			if (pauseMs > 0) {
+				await sleepImpl(pauseMs);
+			}
+		}
+	}
+}
+
+export interface HumanPasteOrTypeOptions {
+	pasteThreshold?: number;
+	pasteProb?: number;
+	mode?: "auto" | "type" | "paste";
+	wpm?: number;
+	typoProb?: number;
+	layout?: string;
+	os?: string;
+	seed?: number;
+	rng?: () => number;
+}
+
+function looksPasteLike(text: string): boolean {
+	if (/^https?:\/\/\S+$/i.test(text)) return true;
+	if (
+		text.length >= 24 &&
+		!/\s/.test(text) &&
+		/^[A-Za-z0-9._:/+=?&%-]+$/.test(text)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Enter `text` into the currently focused element on `page`, choosing between
+ * human-paced paste (`insertText` after a realistic reaction pause) for long
+ * strings / URLs / tokens and full neuromotor keystroke typing otherwise.
+ */
+export async function humanPasteOrType(
+	page: any,
+	text: string,
+	options: HumanPasteOrTypeOptions = {},
+): Promise<"paste" | "type"> {
+	const u = makeHelperRng(options.seed, options.rng);
+	const mode = options.mode ?? "auto";
+	const threshold = options.pasteThreshold ?? 80;
+	const pasteProb = Math.max(0, Math.min(1, options.pasteProb ?? 0.7));
+
+	const choosePaste =
+		mode === "paste"
+			? true
+			: mode === "type"
+				? false
+				: text.length > 0 &&
+					(text.length >= threshold || looksPasteLike(text)) &&
+					u() < pasteProb;
+
+	if (choosePaste) {
+		// Pre-paste reaction pause (80-260 ms) + trusted insertText + brief settle.
+		const reactMs = 80 + 180 * (0.4 * u() + 0.6 * u());
+		await sleepImpl(reactMs);
+		await page.keyboard.insertText(text);
+		await sleepImpl(45 + 95 * u());
+		return "paste";
+	}
+
+	if (text.length === 0) return "type";
+
+	const { generateTypingEvents } = await import("./neuromotor.js");
+	const events = generateTypingEvents(text, {
+		wpm: options.wpm,
+		typoProb: options.typoProb,
+		layout: options.layout,
+		rng: u,
+	});
+	let prevT = 0;
+	for (const ev of events) {
+		const dt = ev.tMs - prevT;
+		if (dt > 0) await sleepImpl(dt);
+		prevT = ev.tMs;
+		if (ev.action === "text") {
+			await page.keyboard.insertText(ev.key);
+		} else if (ev.action === "down") {
+			await page.keyboard.down(ev.key);
+		} else {
+			await page.keyboard.up(ev.key);
+		}
+	}
+	return "type";
 }

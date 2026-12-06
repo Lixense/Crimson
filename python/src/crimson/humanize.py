@@ -32,8 +32,15 @@ or a dict per channel plus an optional "seed"; an omitted channel is myuri.
 Nothing about it reaches the browser's config.
 """
 
+from __future__ import annotations
+
+import asyncio
 from contextvars import ContextVar
-from typing import Any, Dict, Mapping, Optional, Tuple, Union
+import inspect
+import math
+import random
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 import weakref
 
 CHANNELS = ('mouse', 'keyboard', 'scroll')
@@ -61,6 +68,8 @@ HUMAN_CONFIG_KEYS = frozenset({
     'wpm',
     'typo_prob',
     'layout',
+    'rollover',
+    'thinking_pause_prob',
     'actionability',
     'stability_ms',
     'mouse',
@@ -115,6 +124,42 @@ def _clear_pending_click_counts(page: Any) -> None:
         _PENDING_CLICK_COUNTS.pop(page, None)
     except TypeError:
         _FALLBACK_CLICK_COUNTS.pop(id(page), None)
+
+
+def _run_play(
+    play_call: Callable[[], Any],
+    *,
+    on_success: Optional[Callable[[], None]] = None,
+    on_finally: Optional[Callable[[], None]] = None,
+) -> Any:
+    """Execute a sync or async `play(...)` call, running `on_success` strictly
+    after playback succeeds and `on_finally` unconditionally on completion or error.
+    """
+    try:
+        result = play_call()
+    except BaseException:
+        if on_finally is not None:
+            on_finally()
+        raise
+    if inspect.isawaitable(result):
+        async def _finish() -> Any:
+            try:
+                out = await result
+                if on_success is not None:
+                    on_success()
+                return out
+            finally:
+                if on_finally is not None:
+                    on_finally()
+
+        return _finish()
+    try:
+        if on_success is not None:
+            on_success()
+        return result
+    finally:
+        if on_finally is not None:
+            on_finally()
 
 
 def current_human_config() -> Optional[Mapping[str, Any]]:
@@ -175,6 +220,18 @@ def myuri(**options: Any) -> Engine:
 cursory = myuri
 
 
+def _viewport_hint(page: Any) -> Optional[Tuple[float, float]]:
+    vp = getattr(page, 'viewport_size', None)
+    if callable(vp):
+        try:
+            vp = vp()
+        except Exception:
+            vp = None
+    if isinstance(vp, Mapping) and 'width' in vp and 'height' in vp:
+        return (float(vp['width']), float(vp['height']))
+    return None
+
+
 def neuromotor(
     *,
     overshoot_prob: float = 0.24,
@@ -183,8 +240,9 @@ def neuromotor(
     micro_drift: bool = True,
     edge_entry: bool = True,
 ) -> Engine:
-    """ML-resistant neuromotor mouse engine (Sigma-Lognormal + Fitts's Law +
-    8-12 Hz physiological tremor + Gaussian target landing + click settle/hold/drift).
+    """ML-resistant neuromotor mouse engine (Sigma-Lognormal + directional
+    Fitts's Law + 1-3 corrective minimum-jerk submovements + OU colored tremor
+    + Gaussian target landing + click settle/micro-drift/hold/drift).
 
     Use on the mouse channel: `Crimson(humanize={"mouse": neuromotor()})`.
     """
@@ -200,16 +258,36 @@ def neuromotor(
 
     last_pos: weakref.WeakKeyDictionary[Any, Tuple[float, float]] = weakref.WeakKeyDictionary()
     fallback_pos: Dict[int, Tuple[float, float]] = {}
+    last_box: weakref.WeakKeyDictionary[Any, Tuple[Any, float, float]] = weakref.WeakKeyDictionary()
+    fallback_box: Dict[int, Tuple[Any, float, float]] = {}
 
-    def _viewport_hint(page: Any) -> Optional[Tuple[float, float]]:
-        vp = getattr(page, 'viewport_size', None)
-        if callable(vp):
-            try:
-                vp = vp()
-            except Exception:
-                vp = None
-        if isinstance(vp, Mapping) and 'width' in vp and 'height' in vp:
-            return (float(vp['width']), float(vp['height']))
+    def _set_pos(page: Any, pos: Tuple[float, float]) -> None:
+        try:
+            last_pos[page] = pos
+        except TypeError:
+            if len(fallback_pos) > 256:
+                fallback_pos.clear()
+            fallback_pos[id(page)] = pos
+
+    def _set_cached_box(page: Any, box: Any, px: float, py: float) -> None:
+        entry = (box, px, py)
+        try:
+            last_box[page] = entry
+        except TypeError:
+            if len(fallback_box) > 256:
+                fallback_box.clear()
+            fallback_box[id(page)] = entry
+
+    def _pop_matching_box(page: Any, tx: float, ty: float) -> Optional[Any]:
+        try:
+            entry = last_box.pop(page, None)
+        except TypeError:
+            entry = fallback_box.pop(id(page), None)
+        if entry is None:
+            return None
+        box, px, py = entry
+        if abs(tx - px) <= 2.0 and abs(ty - py) <= 2.0:
+            return box
         return None
 
     def _get_pos(page: Any, rng: Any, target: Optional[Tuple[float, float]] = None) -> Tuple[float, float]:
@@ -227,8 +305,6 @@ def neuromotor(
             use_edge = bool(override.get('edge_entry', edge_entry))
             pos = sample_edge_entry_position(vp, rng=rng) if use_edge else sample_rest_position(vp, rng=rng)
             if target is not None:
-                import math
-
                 vw, vh = vp if vp is not None else (1280.0, 720.0)
                 if math.hypot(pos[0] - target[0], pos[1] - target[1]) < 75.0:
                     if use_edge:
@@ -241,23 +317,17 @@ def neuromotor(
             _set_pos(page, pos)
         return pos
 
-    def _set_pos(page: Any, pos: Tuple[float, float]) -> None:
-        try:
-            last_pos[page] = pos
-        except TypeError:
-            if len(fallback_pos) > 256:
-                fallback_pos.clear()
-            fallback_pos[id(page)] = pos
-
     def _move(page: Any, x: float, y: float, *, default: Any, rng: Any, play: Any) -> Any:
         target = (float(round(x)), float(round(y)))
         start = _get_pos(page, rng, target=target)
         override = current_human_config() or {}
         vp = _viewport_hint(page)
+        cached_box = None if 'target_width' in override else _pop_matching_box(page, target[0], target[1])
         steps = generate_trajectory(
             start,
             target,
             target_width=float(override.get('target_width', target_width)),
+            target_box=cached_box,
             rng=rng,
             overshoot_prob=float(override.get('overshoot_prob', overshoot_prob)),
             tremor_amp=float(override.get('tremor_amp', tremor_amp)),
@@ -265,17 +335,21 @@ def neuromotor(
             viewport=vp,
         )
         final_pos = (steps[-1].x, steps[-1].y) if steps else target
-        _set_pos(page, final_pos)
         t = 0.0
         timeline = []
         for s in steps:
             t += s.dt_ms
             timeline.append(('move', s.x, s.y, round(t, 3)))
-        return play(timeline)
+        return _run_play(
+            lambda: play(timeline),
+            on_success=lambda: _set_pos(page, final_pos),
+        )
 
     def _point(page: Any, box: Any, attempt: int, *, default: Any, rng: Any, play: Any) -> Tuple[float, float]:
         px, py = sample_target_point(box, rng=rng)
-        return (float(round(px)), float(round(py)))
+        rx, ry = float(round(px)), float(round(py))
+        _set_cached_box(page, box, rx, ry)
+        return (rx, ry)
 
     def _press(page: Any, button: str, click_count: int, *, default: Any, rng: Any, play: Any) -> Any:
         cx, cy = _get_pos(page, rng)
@@ -286,17 +360,20 @@ def neuromotor(
         eff_tremor = float(override.get('tremor_amp', tremor_amp))
         use_micro_drift = bool(override.get('micro_drift', micro_drift))
         steps: list[Any] = []
-        if use_micro_drift and settle_ms > 120.0 and eff_tremor > 0.0:
+        # Emit subtle pre-click OU micro-drift on deliberate settles (>= 90 ms)
+        # while strictly reserving >= 48 ms of quiet stillness before mousedown.
+        if use_micro_drift and settle_ms >= 90.0 and eff_tremor > 0.0:
             vp = _viewport_hint(page)
+            drift_window = settle_ms - 48.0
             drift_steps = generate_idle_drift(
                 (cx, cy),
-                duration_ms=settle_ms - 25.0,
+                duration_ms=drift_window,
                 amplitude=min(2.0, max(0.8, eff_tremor * 1.5)),
                 rng=rng,
             )
             drift_t = 0.0
             for ds in drift_steps:
-                if drift_t + ds.dt_ms >= settle_ms - 5.0:
+                if drift_t + ds.dt_ms > settle_ms - 48.0 + 1e-6:
                     break
                 drift_t += ds.dt_ms
                 dx_pos, dy_pos = ds.x, ds.y
@@ -331,68 +408,65 @@ def neuromotor(
             else:
                 t += hold_ms
                 steps.append(('up', button, round(t, 3)))
-        _set_pos(page, (cx, cy))
+        final_pos = (cx, cy)
         if total_clicks > 1:
             _set_pending_click_counts(page, list(range(1, total_clicks + 1)))
         else:
             _clear_pending_click_counts(page)
-        return play(steps)
+        return _run_play(
+            lambda: play(steps),
+            on_success=lambda: _set_pos(page, final_pos),
+            on_finally=lambda: _clear_pending_click_counts(page),
+        )
 
     return myuri(move=_move, point=_point, press=_press)
 
 
-_SHIFTED_SYMBOLS = '~!@#$%^&*()_+{}|:"<>?'
+def _key_events_to_steps(events: Any) -> List[Any]:
+    steps: List[Any] = []
+    for ev in events:
+        if ev.action == 'text':
+            steps.append(('text', ev.key, ev.t_ms))
+        else:
+            steps.append(('key', ev.key, ev.action, ev.t_ms))
+    return steps
 
 
-def neuromotor_keyboard(*, wpm: float = 68.0, typo_prob: float = 0.015, layout: Optional[str] = None) -> Engine:
-    """Digraph-aware human typing engine with hand-alternation timing and rare typos."""
-    from .neuromotor import generate_typing_plan
+def neuromotor_keyboard(
+    *,
+    wpm: float = 68.0,
+    typo_prob: float = 0.015,
+    layout: Optional[str] = None,
+    rollover: bool = True,
+    thinking_pause_prob: float = 0.035,
+) -> Engine:
+    """Digraph-aware human typing and key-press engine with N-key rollover,
+    continuous Shift-hold, cognitive pauses, AR(1) tempo drift, and typos.
+    """
+    from .neuromotor import generate_key_press_events, generate_typing_events
 
     def _type(page: Any, text: str, *, default: Any, rng: Any, play: Any) -> Any:
         override = current_human_config() or {}
-        plan = generate_typing_plan(
+        events = generate_typing_events(
             text,
             wpm=float(override.get('wpm', wpm)),
             typo_prob=float(override.get('typo_prob', typo_prob)),
             rng=rng,
             layout=override.get('layout', layout),
+            rollover=bool(override.get('rollover', rollover)),
+            thinking_pause_prob=float(override.get('thinking_pause_prob', thinking_pause_prob)),
         )
-        t = 0.0
-        steps: list[Any] = []
-        for st in plan:
-            t += st.flight_ms
-            ch = st.char
-            if ch in ('\n', '\r'):
-                key_name = 'Enter'
-            elif ch == '\t':
-                key_name = 'Tab'
-            else:
-                key_name = ch
-            if st.is_backspace or key_name in ('Enter', 'Tab') or (len(key_name) == 1 and 32 <= ord(key_name) <= 126):
-                needs_shift = (
-                    not st.is_backspace
-                    and len(key_name) == 1
-                    and (('A' <= key_name <= 'Z') or key_name in _SHIFTED_SYMBOLS)
-                )
-                if needs_shift:
-                    steps.append(('key', 'Shift', 'down', round(t, 3)))
-                    t += 22.0 + 38.0 * rng()
-                steps.append(('key', key_name, 'down', round(t, 3)))
-                t += st.hold_ms
-                steps.append(('key', key_name, 'up', round(t, 3)))
-                if needs_shift:
-                    t += 12.0 + 28.0 * rng()
-                    steps.append(('key', 'Shift', 'up', round(t, 3)))
-            else:
-                steps.append(('text', ch, round(t, 3)))
-                t += st.hold_ms
-        return play(steps)
+        return play(_key_events_to_steps(events))
 
-    return myuri(type=_type)
+    def _key(page: Any, key: str, *, default: Any, rng: Any, play: Any) -> Any:
+        events = generate_key_press_events(key, rng=rng)
+        return play(_key_events_to_steps(events))
+
+    return myuri(type=_type, key=_key)
 
 
 def neuromotor_scroll(os: Optional[str] = None) -> Engine:
-    """Momentum-based wheel scrolling engine with burst acceleration and reading pauses."""
+    """Momentum-based wheel scrolling engine with non-periodic bursts and reading pauses."""
     from .neuromotor import generate_scroll_steps
 
     def _wheel(page: Any, dx: float, dy: float, *, default: Any, rng: Any, play: Any) -> Any:
@@ -421,17 +495,499 @@ def neuromotor_all(
     typo_prob: float = 0.015,
     overshoot_prob: float = 0.24,
     tremor_amp: float = 0.65,
+    layout: Optional[str] = None,
+    rollover: bool = True,
+    thinking_pause_prob: float = 0.035,
     seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Full-channel ML-resistant humanization dict for `Crimson(humanize=neuromotor_all())`."""
     cfg: Dict[str, Any] = {
         'mouse': neuromotor(overshoot_prob=overshoot_prob, tremor_amp=tremor_amp),
-        'keyboard': neuromotor_keyboard(wpm=wpm, typo_prob=typo_prob),
+        'keyboard': neuromotor_keyboard(
+            wpm=wpm,
+            typo_prob=typo_prob,
+            layout=layout,
+            rollover=rollover,
+            thinking_pause_prob=thinking_pause_prob,
+        ),
         'scroll': neuromotor_scroll(),
     }
     if seed is not None:
         cfg['seed'] = seed
     return cfg
+
+
+# ---- high-level behavioral helpers (sync + async) ---------------------------
+
+
+def _helper_rng(seed: Optional[int], rng: Optional[Any]) -> Callable[[], float]:
+    from .neuromotor import _as_rng
+
+    if rng is not None:
+        return _as_rng(rng)
+    if seed is not None:
+        return random.Random(seed).random
+    return random.random
+
+
+def _is_async_page(page: Any) -> bool:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and hasattr(host, 'is_async'):
+        return bool(host.is_async)
+    setup = getattr(page, '_crimson_humanize', None)
+    if setup is not None and hasattr(setup, 'is_async'):
+        return bool(setup.is_async)
+    mouse = getattr(page, 'mouse', None)
+    keyboard = getattr(page, 'keyboard', None)
+    if inspect.iscoroutinefunction(getattr(mouse, 'move', None)) or inspect.iscoroutinefunction(
+        getattr(keyboard, 'insert_text', None)
+    ):
+        return True
+    try:
+        from playwright._impl._async_base import AsyncBase
+
+        return isinstance(page, AsyncBase)
+    except Exception:
+        return False
+
+
+def _clamp_to_viewport(x: float, y: float, vp: Optional[Tuple[float, float]]) -> Tuple[float, float]:
+    ix, iy = round(x), round(y)
+    if vp is not None and vp[0] > 0 and vp[1] > 0:
+        ix = min(max(ix, 0), max(0, int(math.floor(vp[0])) - 1))
+        iy = min(max(iy, 0), max(0, int(math.floor(vp[1])) - 1))
+    return (float(ix), float(iy))
+
+
+def _sleep_sync(page: Any, ms: float) -> None:
+    if ms <= 0.0:
+        return
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'sleep', None)):
+        host.sleep(ms)
+        return
+    time.sleep(ms / 1000.0)
+
+
+async def _sleep_async(page: Any, ms: float) -> None:
+    if ms <= 0.0:
+        return
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'sleep', None)):
+        res = host.sleep(ms)
+        if inspect.isawaitable(res):
+            await res
+        return
+    await asyncio.sleep(ms / 1000.0)
+
+
+def _move_raw_sync(page: Any, x: float, y: float) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'move', None)):
+        host.move(x, y)
+        if callable(getattr(actions, 'moved', None)):
+            actions.moved(x, y)
+        return
+    page.mouse.move(x, y)
+
+
+async def _move_raw_async(page: Any, x: float, y: float) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'move', None)):
+        res = host.move(x, y)
+        if inspect.isawaitable(res):
+            await res
+        if callable(getattr(actions, 'moved', None)):
+            actions.moved(x, y)
+        return
+    res = page.mouse.move(x, y)
+    if inspect.isawaitable(res):
+        await res
+
+
+def _wheel_raw_sync(page: Any, dx: float, dy: float) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'wheel', None)):
+        host.wheel(dx, dy)
+        return
+    page.mouse.wheel(dx, dy)
+
+
+async def _wheel_raw_async(page: Any, dx: float, dy: float) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None and callable(getattr(host, 'wheel', None)):
+        res = host.wheel(dx, dy)
+        if inspect.isawaitable(res):
+            await res
+        return
+    res = page.mouse.wheel(dx, dy)
+    if inspect.isawaitable(res):
+        await res
+
+
+def _key_event_raw_sync(page: Any, action: str, key: str) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None:
+        if action == 'down':
+            host.key_down(key)
+        elif action == 'up':
+            host.key_up(key)
+        else:
+            host.insert_text(key)
+        return
+    if action == 'down':
+        page.keyboard.down(key)
+    elif action == 'up':
+        page.keyboard.up(key)
+    else:
+        page.keyboard.insert_text(key)
+
+
+async def _key_event_raw_async(page: Any, action: str, key: str) -> None:
+    actions = getattr(page, '_crimson_actions', None)
+    host = getattr(actions, 'host', None) if actions is not None else None
+    if host is not None:
+        res = (
+            host.key_down(key)
+            if action == 'down'
+            else (host.key_up(key) if action == 'up' else host.insert_text(key))
+        )
+    else:
+        res = (
+            page.keyboard.down(key)
+            if action == 'down'
+            else (page.keyboard.up(key) if action == 'up' else page.keyboard.insert_text(key))
+        )
+    if inspect.isawaitable(res):
+        await res
+
+
+def _plan_idle(
+    page: Any,
+    duration_ms: Optional[float],
+    min_ms: float,
+    max_ms: float,
+    amplitude: float,
+    moves: bool,
+    u: Callable[[], float],
+) -> Tuple[float, List[Tuple[float, float, float]]]:
+    from .neuromotor import generate_idle_drift, sample_rest_position
+
+    lo = max(0.0, float(min_ms))
+    hi = max(lo, float(max_ms))
+    target_ms = max(0.0, float(duration_ms)) if duration_ms is not None else (lo + (hi - lo) * u())
+    if target_ms <= 0.0 or not moves or amplitude <= 0.0:
+        return target_ms, []
+    vp = _viewport_hint(page)
+    pos = _PAGE_CURSOR_READER(page) if callable(_PAGE_CURSOR_READER) else None
+    if pos is None:
+        pos = sample_rest_position(vp, rng=u)
+    drift = generate_idle_drift(pos, duration_ms=target_ms, amplitude=float(amplitude), rng=u)
+    steps: List[Tuple[float, float, float]] = []
+    for ds in drift:
+        mx, my = _clamp_to_viewport(ds.x, ds.y, vp)
+        steps.append((mx, my, ds.dt_ms))
+    return target_ms, steps
+
+
+def human_idle(
+    page: Any,
+    *,
+    duration_ms: Optional[float] = None,
+    min_ms: float = 800.0,
+    max_ms: float = 2500.0,
+    amplitude: float = 3.5,
+    moves: bool = True,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> Any:
+    """Pause with natural reading dwell and subtle OU cursor micro-wander.
+
+    Auto-dispatches to ``async_human_idle`` when given an async Playwright page.
+    """
+    if _is_async_page(page):
+        return async_human_idle(
+            page,
+            duration_ms=duration_ms,
+            min_ms=min_ms,
+            max_ms=max_ms,
+            amplitude=amplitude,
+            moves=moves,
+            seed=seed,
+            rng=rng,
+        )
+    u = _helper_rng(seed, rng)
+    target_ms, steps = _plan_idle(page, duration_ms, min_ms, max_ms, amplitude, moves, u)
+    if not steps:
+        _sleep_sync(page, target_ms)
+        return None
+    elapsed = 0.0
+    for mx, my, dt_ms in steps:
+        _sleep_sync(page, dt_ms)
+        elapsed += dt_ms
+        _move_raw_sync(page, mx, my)
+    if elapsed < target_ms:
+        _sleep_sync(page, target_ms - elapsed)
+    return None
+
+
+async def async_human_idle(
+    page: Any,
+    *,
+    duration_ms: Optional[float] = None,
+    min_ms: float = 800.0,
+    max_ms: float = 2500.0,
+    amplitude: float = 3.5,
+    moves: bool = True,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> None:
+    """Async variant of ``human_idle``."""
+    u = _helper_rng(seed, rng)
+    target_ms, steps = _plan_idle(page, duration_ms, min_ms, max_ms, amplitude, moves, u)
+    if not steps:
+        await _sleep_async(page, target_ms)
+        return None
+    elapsed = 0.0
+    for mx, my, dt_ms in steps:
+        await _sleep_async(page, dt_ms)
+        elapsed += dt_ms
+        await _move_raw_async(page, mx, my)
+    if elapsed < target_ms:
+        await _sleep_async(page, target_ms - elapsed)
+    return None
+
+
+def _plan_read_scroll(
+    page: Any,
+    distance: float,
+    duration_scale: float,
+    pause_prob: float,
+    min_pause_ms: float,
+    max_pause_ms: float,
+    os: Optional[str],
+    u: Callable[[], float],
+) -> List[Tuple[str, float, float]]:
+    """Build sequence of ('wheel', dx, dy) and ('sleep', ms, 0) actions."""
+    from .neuromotor import generate_scroll_steps, scroll_notch_px
+
+    if abs(distance) < 1.0:
+        return []
+    resolved_os = os if os is not None else (_PAGE_OS_READER(page) if callable(_PAGE_OS_READER) else None)
+    notch = scroll_notch_px(resolved_os)
+    sign = 1.0 if distance > 0 else -1.0
+    total_notches = max(1, int(round(abs(distance) / notch)))
+    remaining = total_notches
+    chunks: List[float] = []
+    if abs(distance) <= 450.0 or total_notches <= 4:
+        chunks.append(sign * total_notches * notch)
+    else:
+        while remaining > 0:
+            if remaining <= 4:
+                take = remaining
+            else:
+                target_px = 220.0 + 300.0 * u()
+                take = max(2, min(remaining, int(round(target_px / notch))))
+                if 0 < remaining - take < 2:
+                    take = remaining
+            chunks.append(sign * take * notch)
+            remaining -= take
+
+    lo_p = max(0.0, float(min_pause_ms))
+    hi_p = max(lo_p, float(max_pause_ms))
+    ops: List[Tuple[str, float, float]] = []
+    for idx, chunk_dy in enumerate(chunks):
+        ticks = generate_scroll_steps(
+            0.0, chunk_dy, rng=u, duration_scale=duration_scale, os=resolved_os
+        )
+        for tick in ticks:
+            ops.append(('sleep', tick.dt_ms, 0.0))
+            ops.append(('wheel', tick.dx, tick.dy))
+        if idx < len(chunks) - 1 and u() < pause_prob:
+            pause_ms = (lo_p + (hi_p - lo_p) * u()) * max(0.1, float(duration_scale))
+            ops.append(('sleep', round(pause_ms, 3), 0.0))
+    return ops
+
+
+def human_read_scroll(
+    page: Any,
+    *,
+    distance: float = 600.0,
+    duration_scale: float = 1.0,
+    pause_prob: float = 0.35,
+    min_pause_ms: float = 450.0,
+    max_pause_ms: float = 1600.0,
+    os: Optional[str] = None,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> Any:
+    """Scroll through a page with non-periodic reading bursts and dwell pauses.
+
+    Auto-dispatches to ``async_human_read_scroll`` when given an async page.
+    """
+    if _is_async_page(page):
+        return async_human_read_scroll(
+            page,
+            distance=distance,
+            duration_scale=duration_scale,
+            pause_prob=pause_prob,
+            min_pause_ms=min_pause_ms,
+            max_pause_ms=max_pause_ms,
+            os=os,
+            seed=seed,
+            rng=rng,
+        )
+    u = _helper_rng(seed, rng)
+    for kind, a, b in _plan_read_scroll(
+        page, distance, duration_scale, pause_prob, min_pause_ms, max_pause_ms, os, u
+    ):
+        if kind == 'sleep':
+            _sleep_sync(page, a)
+        else:
+            _wheel_raw_sync(page, a, b)
+    return None
+
+
+async def async_human_read_scroll(
+    page: Any,
+    *,
+    distance: float = 600.0,
+    duration_scale: float = 1.0,
+    pause_prob: float = 0.35,
+    min_pause_ms: float = 450.0,
+    max_pause_ms: float = 1600.0,
+    os: Optional[str] = None,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> None:
+    """Async variant of ``human_read_scroll``."""
+    u = _helper_rng(seed, rng)
+    for kind, a, b in _plan_read_scroll(
+        page, distance, duration_scale, pause_prob, min_pause_ms, max_pause_ms, os, u
+    ):
+        if kind == 'sleep':
+            await _sleep_async(page, a)
+        else:
+            await _wheel_raw_async(page, a, b)
+    return None
+
+
+def _choose_paste_or_type(
+    text: str,
+    paste_threshold: int,
+    paste_prob: float,
+    mode: str,
+    u: Callable[[], float],
+) -> bool:
+    if mode not in ('auto', 'type', 'paste'):
+        raise ValueError(f'mode must be "auto", "type", or "paste", got {mode!r}')
+    if mode == 'paste':
+        return True
+    if mode == 'type':
+        return False
+    return len(text) >= int(paste_threshold) and u() < float(paste_prob)
+
+
+def _sample_paste_reaction_ms(u: Callable[[], float]) -> float:
+    from .neuromotor import _gauss
+
+    return round(max(80.0, min(260.0, math.exp(_gauss(u, math.log(145.0), 0.28)))), 3)
+
+
+def human_paste_or_type(
+    page: Any,
+    text: str,
+    *,
+    paste_threshold: int = 80,
+    paste_prob: float = 0.7,
+    mode: str = 'auto',
+    wpm: float = 68.0,
+    typo_prob: float = 0.015,
+    layout: Optional[str] = None,
+    os: Optional[str] = None,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> Any:
+    """Realistically either paste (via reaction pause + ``insert_text``) or
+    neuromotor-type ``text``, returning ``"paste"`` or ``"type"``.
+
+    Auto-dispatches to ``async_human_paste_or_type`` when given an async page.
+    """
+    if _is_async_page(page):
+        return async_human_paste_or_type(
+            page,
+            text,
+            paste_threshold=paste_threshold,
+            paste_prob=paste_prob,
+            mode=mode,
+            wpm=wpm,
+            typo_prob=typo_prob,
+            layout=layout,
+            os=os,
+            seed=seed,
+            rng=rng,
+        )
+    from .neuromotor import generate_typing_events
+
+    u = _helper_rng(seed, rng)
+    use_paste = _choose_paste_or_type(text, paste_threshold, paste_prob, mode, u)
+    if use_paste:
+        _sleep_sync(page, _sample_paste_reaction_ms(u))
+        if text:
+            _key_event_raw_sync(page, 'text', text)
+        return 'paste'
+    events = generate_typing_events(text, wpm=wpm, typo_prob=typo_prob, rng=u, layout=layout)
+    prev_t = 0.0
+    for ev in events:
+        dt = ev.t_ms - prev_t
+        if dt > 0.0:
+            _sleep_sync(page, dt)
+        _key_event_raw_sync(page, ev.action, ev.key)
+        prev_t = ev.t_ms
+    return 'type'
+
+
+async def async_human_paste_or_type(
+    page: Any,
+    text: str,
+    *,
+    paste_threshold: int = 80,
+    paste_prob: float = 0.7,
+    mode: str = 'auto',
+    wpm: float = 68.0,
+    typo_prob: float = 0.015,
+    layout: Optional[str] = None,
+    os: Optional[str] = None,
+    seed: Optional[int] = None,
+    rng: Optional[Any] = None,
+) -> str:
+    """Async variant of ``human_paste_or_type``."""
+    from .neuromotor import generate_typing_events
+
+    u = _helper_rng(seed, rng)
+    use_paste = _choose_paste_or_type(text, paste_threshold, paste_prob, mode, u)
+    if use_paste:
+        await _sleep_async(page, _sample_paste_reaction_ms(u))
+        if text:
+            await _key_event_raw_async(page, 'text', text)
+        return 'paste'
+    events = generate_typing_events(text, wpm=wpm, typo_prob=typo_prob, rng=u, layout=layout)
+    prev_t = 0.0
+    for ev in events:
+        dt = ev.t_ms - prev_t
+        if dt > 0.0:
+            await _sleep_async(page, dt)
+        await _key_event_raw_async(page, ev.action, ev.key)
+        prev_t = ev.t_ms
+    return 'type'
 
 
 _IN_BROWSER = (

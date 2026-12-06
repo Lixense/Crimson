@@ -165,9 +165,10 @@ third_party/blink/renderer/modules/battery/battery_dispatcher.cc
 # --- speech synthesis engine -----------------------------------------------
 content/browser/speech/tts_linux.cc
 
-# --- protocol input (wheel ticks, drag buttons, pointer/mouse fidelity) ------
+# --- protocol input (wheel ticks, drag buttons, pointer/mouse/key fidelity) --
 content/browser/devtools/protocol/input_handler.h
 content/browser/devtools/protocol/input_handler.cc
+content/browser/devtools/protocol/native_input_event_builder_mac.mm
 
 # --- trusted events from the automation world --------------------------------
 third_party/blink/renderer/core/dom/events/event_target.cc
@@ -255,3 +256,13 @@ components/language_detection/content/browser/content_language_detection_driver.
 # --- Network license runtime (GN-flag-gated Ed25519 + AES-256-GCM sealing) ----
 chrome/app/chrome_main_delegate.cc
 content/browser/browser_main_loop.cc
+
+# --- Dedicated worker context headers, headless notifications, window chrome --
+content/browser/worker_host/dedicated_worker_host.cc
+content/browser/notifications/blink_notification_service_impl.cc
+third_party/blink/renderer/core/frame/local_dom_window.cc
+
+# --- Win/Mac per-context identity & cross-OS font-access / timezone / TTS ----
+content/browser/child_process_launcher_helper.cc
+content/browser/font_access/font_access_manager.cc
+services/device/time_zone_monitor/time_zone_monitor.cc

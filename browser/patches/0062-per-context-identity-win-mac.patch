@@ -1,0 +1,176 @@
+diff --git a/content/browser/child_process_launcher_helper.cc b/content/browser/child_process_launcher_helper.cc
+--- a/content/browser/child_process_launcher_helper.cc
++++ b/content/browser/child_process_launcher_helper.cc
+@@ -46,10 +46,42 @@
+ #include "base/files/scoped_temp_dir.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include <map>
++#include <string>
++
++#include "base/containers/span.h"
++#include "base/crimson_config.h"  // CRIMSON
++#include "base/memory/read_only_shared_memory_region.h"
++#include "base/synchronization/lock.h"
++#include "content/public/browser/render_process_host.h"
++#endif
++
+ namespace content {
+ namespace internal {
+ 
+ namespace {
++
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++// CRIMSON: keeps each renderer's per-context identity ReadOnlySharedMemoryRegion
++// alive from UI-thread StartLaunchOnClientThread() across asynchronous process
++// launch on Windows/macOS without altering ChildProcessLauncherHelper's header.
++struct PendingIdentityRegions {
++  base::Lock lock;
++  std::map<const ChildProcessLauncherHelper*, base::ReadOnlySharedMemoryRegion>
++      by_helper;
++};
++
++PendingIdentityRegions& PendingIdentities() {
++  static base::NoDestructor<PendingIdentityRegions> instance;
++  return *instance;
++}
++
++void ErasePendingIdentity(const ChildProcessLauncherHelper* helper) {
++  base::AutoLock lock(PendingIdentities().lock);
++  PendingIdentities().by_helper.erase(helper);
++}
++#endif
+ 
+ void RecordHistogramsOnLauncherThread(base::TimeDelta launch_time) {
+   CHECK(CurrentlyOnProcessLauncherTaskRunner(), base::NotFatalUntil::M160);
+@@ -248,6 +280,9 @@
+ }
+ 
+ ChildProcessLauncherHelper::~ChildProcessLauncherHelper() {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  ErasePendingIdentity(this);
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (base::FeatureList::IsEnabled(features::kSchedQoSOnResourcedForChrome) &&
+       process_id_.has_value()) {
+@@ -263,6 +298,28 @@
+ void ChildProcessLauncherHelper::StartLaunchOnClientThread() {
+   CHECK(client_task_runner_->RunsTasksInCurrentSequence(),
+         base::NotFatalUntil::M160);
++
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  // CRIMSON: snapshot the context's identity JSON on the UI thread into an
++  // anonymous read-only shared memory region so LaunchOnLauncherThread() can
++  // pass it via SharedMemorySwitch (works under Windows AppContainer /
++  // SetFilterEnvironment(true) and macOS Seatbelt V2 with zero JSON in argv).
++  if (BrowserThread::CurrentlyOn(BrowserThread::UI)) {
++    if (RenderProcessHost* rph = RenderProcessHost::FromID(child_process_id_)) {
++      const std::string& identity =
++          base::CrimsonConfig::ForContext(rph->GetBrowserContext()).json();
++      if (!identity.empty()) {
++        base::MappedReadOnlyRegion mapped =
++            base::ReadOnlySharedMemoryRegion::Create(identity.size());
++        CHECK(mapped.IsValid());
++        mapped.mapping.GetMemoryAsSpan<uint8_t>().copy_from(
++            base::as_byte_span(identity));
++        base::AutoLock lock(PendingIdentities().lock);
++        PendingIdentities().by_helper[this] = std::move(mapped.region);
++      }
++    }
++  }
++#endif
+ 
+   BeforeLaunchOnClientThread();
+ 
+@@ -343,6 +400,18 @@
+       *command_line(), options_ptr, files_to_register.get());
+   PassPseudonymizationSaltSharedMemoryHandle(*command_line(), options_ptr,
+                                              files_to_register.get());
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (GetProcessType() == switches::kRendererProcess) {
++    base::AutoLock lock(PendingIdentities().lock);
++    auto it = PendingIdentities().by_helper.find(this);
++    if (it != PendingIdentities().by_helper.end() && it->second.IsValid()) {
++      base::shared_memory::SharedMemorySwitch shared_memory_switch(
++          "crimson-identity-handle", 'crmc', 0);
++      shared_memory_switch.AddToLaunchParameters(it->second, command_line(),
++                                                 options_ptr);
++    }
++  }
++#endif
+ 
+   auto track = GetChildProcessTracingTrack(child_process_id());
+   command_line_->AppendSwitchASCII(switches::kTraceProcessTrackUuid,
+@@ -381,6 +450,9 @@
+     DWORD last_error,
+ #endif
+     int launch_result) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  ErasePendingIdentity(this);
++#endif
+ #if BUILDFLAG(IS_WIN)
+   const bool launch_elevated = delegate_->ShouldLaunchElevated();
+ #else
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -94,6 +94,14 @@
+ #include "base/numerics/safe_conversions.h"  // CRIMSON
+ #endif
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "base/containers/span.h"  // CRIMSON
++#include "base/crimson_config.h"  // CRIMSON
++#include "base/memory/read_only_shared_memory_region.h"  // CRIMSON
++#include "base/memory/shared_memory_switch.h"  // CRIMSON
++#include "base/strings/string_view_util.h"  // CRIMSON
++#endif
++
+ #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
+ #include "mojo/public/cpp/bindings/lib/test_random_mojo_delays.h"
+ #endif
+@@ -149,6 +157,31 @@
+ }
+ #endif
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++// CRIMSON: adopt per-context identity passed via SharedMemorySwitch on Windows
++// and macOS before sandbox lockdown, Skia/Blink init, or any CrimsonConfig read.
++void AdoptContextIdentity(const base::CommandLine& command_line,
++                          base::i18n::DefaultIcuLocaleSetterKey key) {
++  if (!command_line.HasSwitch("crimson-identity-handle")) {
++    return;
++  }
++  auto region = base::shared_memory::ReadOnlySharedMemoryRegionFrom(
++      command_line.GetSwitchValueASCII("crimson-identity-handle"));
++  CHECK(region.has_value()) << "Failed to open context identity shm";
++  base::ReadOnlySharedMemoryMapping mapping = region->Map();
++  CHECK(mapping.IsValid()) << "Failed to map context identity shm";
++  base::CrimsonConfig::AdoptForProcess(
++      base::as_string_view(mapping.GetMemoryAsSpan<const uint8_t>()));
++  if (const std::optional<std::string> locale =
++          base::CrimsonConfig::Get().GetString("locale:intl")) {
++    if (std::optional<base::i18n::LanguageTag> tag =
++            base::i18n::GetLanguageTagFromString(*locale)) {
++      base::i18n::SetDefaultIcuLocale(key, *tag);
++    }
++  }
++}
++#endif
++
+ void LogTimeToStartRunLoop(const base::CommandLine& command_line,
+                            base::TimeTicks run_loop_start_time) {
+   startup_metric_utils::GetRenderer().RecordRunLoopStart(run_loop_start_time);
+@@ -195,6 +228,11 @@
+ #endif
+ 
+   const base::CommandLine& command_line = *parameters.command_line;
++
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  // CRIMSON
++  AdoptContextIdentity(command_line, base::i18n::DefaultIcuLocaleSetterKey());
++#endif
+ 
+ #if BUILDFLAG(IS_MAC)
+   base::apple::ScopedNSAutoreleasePool* pool = parameters.autorelease_pool;

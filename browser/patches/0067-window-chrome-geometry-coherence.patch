@@ -1,0 +1,97 @@
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -26,11 +26,14 @@
+ 
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ 
++#include <algorithm>
++#include <cmath>
+ #include <memory>
+ #include <optional>
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/crimson_config.h"  // CRIMSON
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_id_helper.h"
+@@ -199,6 +202,60 @@
+                                          FrameCallbackType::kWebExposed);
+ }
+ 
++// CRIMSON: clamp outerWidth/outerHeight when an emulated viewport or Xvfb
++// window creates an anomalous outer-inner delta (> 160px, which trips
++// devtools-detect) or inner > outer. Reads main_frame->View()->Size() directly
++// (no re-entrant layout) and skips when page zoom != 100% or in OOPIFs where
++// the main frame is remote. Leaves valid 0..160px deltas untouched.
++int ClampOuterDimension(Page* page,
++                        ChromeClient& chrome_client,
++                        int outer_dim,
++                        bool is_height) {
++  constexpr int kMaxChromeDelta = 160;
++  auto* main_frame = DynamicTo<LocalFrame>(page->MainFrame());
++  if (!main_frame) {
++    return outer_dim;
++  }
++  LocalFrameView* view = main_frame->View();
++  if (!view || view->Size().IsEmpty()) {
++    return outer_dim;
++  }
++  const float dpr =
++      chrome_client.GetScreenInfo(*main_frame).device_scale_factor;
++  const float layout_zoom = main_frame->LayoutZoomFactor();
++  if (dpr <= 0.0f || layout_zoom <= 0.0f ||
++      std::fabs(layout_zoom - dpr) >= 0.01f) {
++    return outer_dim;
++  }
++  const int inner_dim = AdjustForAbsoluteZoom::AdjustInt(
++      is_height ? view->Size().height() : view->Size().width(), layout_zoom);
++  if (inner_dim <= 0 ||
++      (outer_dim >= inner_dim && outer_dim - inner_dim <= kMaxChromeDelta)) {
++    return outer_dim;
++  }
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
++  const auto platform = kcfg.GetString("navigator.platform");
++  int chrome_delta = 0;
++  if (is_height) {
++    if (platform && *platform == "Win32") {
++      chrome_delta = 88;
++    } else if (platform && *platform == "MacIntel") {
++      chrome_delta = 80;
++    } else {
++      chrome_delta = 87;
++    }
++  } else if (platform && *platform == "Win32") {
++    chrome_delta = 16;
++  }
++  int clamped = inner_dim + chrome_delta;
++  const auto screen_dim =
++      is_height ? kcfg.GetInt("screen.height") : kcfg.GetInt("screen.width");
++  if (screen_dim && *screen_dim >= inner_dim) {
++    clamped = std::min(clamped, *screen_dim);
++  }
++  return clamped;
++}
++
+ }  // namespace
+ 
+ class LocalDOMWindow::NetworkStateObserver final
+@@ -1721,7 +1778,7 @@
+     height = static_cast<int>(lroundf(
+         height * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
+-  return height;
++  return ClampOuterDimension(page, chrome_client, height, /*is_height=*/true);
+ }
+ 
+ int LocalDOMWindow::outerWidth() const {
+@@ -1753,7 +1810,7 @@
+     width = static_cast<int>(lroundf(
+         width * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
+-  return width;
++  return ClampOuterDimension(page, chrome_client, width, /*is_height=*/false);
+ }
+ 
+ gfx::Size LocalDOMWindow::GetViewportSize() const {

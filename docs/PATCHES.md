@@ -1361,3 +1361,167 @@ window focus:
      parallel background windows without redundant IPC.
    - Resets all seven mouse-pipeline state fields in `ClearInputState()` on
      renderer swaps and session disable.
+
+### 0060 — Protocol keyboard, wheel, and touch fidelity (`InputHandler`)
+
+`content/browser/devtools/protocol/input_handler.h`,
+`content/browser/devtools/protocol/input_handler.cc` (stacked after `0059`),
+and `content/browser/devtools/protocol/native_input_event_builder_mac.mm`.
+Zero-config parity for non-mouse CDP input streams:
+
+1. **Numpad `KeyboardEvent.location` parity (`GetEventModifiers`):**
+   - `DOM_KEY_LOCATION_NUMPAD` (`3`) is an enum value, not a bitmask. Upstream
+     checked `(location & 1)` and `(location & 2)`, setting `kIsLeft | kIsRight`
+     so Blink reported `KeyboardEvent.location === 1` (Left) instead of `3`
+     (Numpad) whenever `isKeypad` was omitted. Checking `location == 3` ->
+     `kIsKeyPad`, `1` -> `kIsLeft`, `2` -> `kIsRight` fixes numpad events.
+2. **Unified strictly-monotonic `TimeTicks` (`EnsureMonotonicTimestamp`):**
+   - Shares a single monotonic clock across `DispatchMouseEvent`,
+     `DispatchKeyEvent`, `DispatchWebTouchEvent`, and synthetic wheel
+     `kPhaseEnded` events so interleaved click/type/scroll/touch timestamps
+     never tie or step backwards.
+3. **Wheel synthetic `kPhaseEnded` callback race & phase flag (`InjectWheelEvent`):**
+   - Strips `kFromDebugger` on the synthetic `kPhaseEnded` follow-up so its ack
+     cannot prematurely resolve the next queued wheel tick's CDP callback in
+     `OnInputEventAck`, sets `has_synthetic_phase = true`, and keeps its
+     timestamp strictly monotonic.
+4. **Reduced `Focus()` IPC churn (`InjectWheelEvent`, `InjectKeyboardEvent`, `InjectTouchEvents`):**
+   - Calls `widget_host_->Focus()` only when `!widget_host_->is_focused()`,
+     matching `0059`'s hover-move guard and keeping `document.hasFocus()` true
+     in parallel background windows without redundant IPC.
+5. **macOS `isARepeat` propagation (`native_input_event_builder_mac.mm`):**
+   - Passes `(modifiers & blink::WebInputEvent::kIsAutoRepeat) ? YES : NO` to
+     `[NSEvent keyEventWithType:... isARepeat:...]` instead of hardcoding `NO`.
+
+### 0061 — Dedicated worker per-context headers (`DedicatedWorkerHost` / `WorkerScriptFetcher`)
+
+`content/browser/worker_host/dedicated_worker_host.cc` and
+`content/browser/worker_host/worker_script_fetcher.cc` (stacked after `0034`).
+
+Extends `0034`'s per-context identity propagation to dedicated worker script
+fetches and subresource loader factories:
+
+- Scopes `DedicatedWorkerHost::StartScriptLoad`,
+  `DedicatedWorkerHost::CreateNetworkFactoryForSubresources`, and
+  `WorkerScriptFetcher::CreateScriptLoader` with
+  `base::CrimsonConfig::ScopedIdentity` so URLLoaderFactory and throttle hooks
+  observe the context's identity.
+- Synchronously sets `User-Agent` in `AddAdditionalRequestHeaders` when missing
+  so worker script fetches never race the async `NetworkContext::SetUserAgent`
+  Mojo call.
+
+### 0062 — Per-context identity handoff on Windows and macOS (`ChildProcessLauncherHelper` / `RendererMain`)
+
+`content/browser/child_process_launcher_helper.cc` and
+`content/renderer/renderer_main.cc` (stacked after `0034`).
+
+`0034` passes per-context `NewContext()` identity JSON to renderer processes via
+Linux `memfd_create` + `FileDescriptorStore`, leaving Windows and macOS
+renderers on the launch identity. On Windows, `SetFilterEnvironment(true)` and
+`SandboxWin::StartSandboxedProcess` block environment-variable handoff. This
+patch uses Chromium's `base::shared_memory::SharedMemorySwitch` (the same
+sandbox-safe primitive used for field trials and tracing):
+
+- Snapshots the context's `CrimsonConfig` JSON on the UI thread in
+  `ChildProcessLauncherHelper::StartLaunchOnClientThread()` into a
+  `base::ReadOnlySharedMemoryRegion` kept alive until launch completes.
+- Passes the region in `LaunchOnLauncherThread()` via switch
+  `--crimson-identity-handle` (inherited `HANDLE` on Windows; Mach port
+  rendezvous key `'crmc'` on macOS — zero JSON in `argv`/`ps`), then releases
+  the browser handle in `PostLaunchOnLauncherThread()` / destructor.
+- Adopts the identity and `locale:intl` ICU default in `RendererMain()` before
+  sandbox lockdown, Skia/Blink initialization, or any `CrimsonConfig` read.
+
+### 0063 — WebGPU adapter developer metadata coherence (`GPUAdapterInfo`)
+
+`third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc` (stacked after
+`0008`).
+
+When `webGpu:vendor` is claimed, clears `driver_` and normalizes optional
+`WebGPUDeveloperFeatures` metadata (`backend_`, `type_`, `d3d_shader_model_`,
+`vk_driver_version_`) from `webGpu:vendor` and `navigator.platform` (`"D3D12"`
+/ `"metal"` / `"vulkan"`, `"discrete GPU"` / `"integrated GPU"`, D3D shader
+model `66u` on Windows) while preserving empty strings whenever upstream left
+those developer fields unpopulated.
+
+### 0064 — Headless `Notification.permission` coherence
+
+`content/browser/notifications/blink_notification_service_impl.cc`.
+
+Headless contexts return `nullptr` from `GetPlatformNotificationService()` while
+`HeadlessPermissionManager` answers `PermissionStatus::ASK` (`"prompt"`).
+Stock `BlinkNotificationServiceImpl::GetPermissionStatus` short-circuited to
+`DENIED` whenever `GetPlatformNotificationService()` was null, producing the
+classic headless mismatch `Notification.permission === "denied"` vs
+`navigator.permissions.query({name: "notifications"}).state === "prompt"`.
+Querying `CheckPermissionStatus()` whenever `browser_context_` is non-null
+restores `"default"` coherence while preserving explicit permission overrides
+and keeping all notification display/close null guards intact.
+
+### 0065 — CSS media color, HDR, gamut, and forced-colors coherence (`MediaValues`)
+
+`third_party/blink/renderer/core/css/media_values.cc` (stacked after `0004`).
+
+Keeps CSS media queries coherent with the claimed display and palette without
+overriding CDP `Emulation.setEmulatedMedia` overrides:
+
+- `CalculateDeviceSupportsHDR`: returns `false` when `screen.colorDepth <= 24`.
+- `CalculateColorBitsPerComponent`: aligns `(color: N)` with
+  `screen.colorDepth` (`24`/`32` -> `8`, `30` -> `10`).
+- `CalculateColorGamut`: maps `<= 24`-bit non-macOS identities to `SRGB`,
+  Retina macOS (`dpr >= 2.0`) and `>= 30`-bit displays to `P3`.
+- `CalculateForcedColors`: returns `ForcedColors::kNone` when `systemColors`
+  (`0020`) is configured so host high-contrast mode never contradicts the
+  claimed palette.
+
+### 0066 — CDP console preview & remote-object GC stealth (`V8ConsoleMessage`)
+
+`v8/src/inspector/v8-console-message.cc` (stacked after `0049`).
+
+- Disables deep `ObjectPreview` generation across all `console.*` methods
+  (`log`, `dir`, `dirxml`, `warn`, `error`, `table`) inside `wrapArguments` so
+  CDP `Runtime.enable` adds no preview traversal timing lag or custom formatter
+  side-channels while preserving `RemoteObject` metadata and Playwright
+  `page.on("console")` `msg.text`/`msg.args`.
+- Releases stale `"console"` remote-object handles (`releaseObjectGroup`) in
+  `V8ConsoleMessageStorage::addMessage` right before evicting old messages at
+  `maxConsoleMessageCount` or `maxConsoleMessageV8Size`, keeping incoming
+  message handles live while restoring native `WeakRef`/`FinalizationRegistry`
+  GC behavior.
+
+### 0067 — Window outer/inner chrome geometry coherence (`LocalDOMWindow`)
+
+`third_party/blink/renderer/core/frame/local_dom_window.cc`.
+
+Clamps `window.outerWidth` and `window.outerHeight` via a layout-free helper
+(`ClampOuterDimension`) only when `outer < inner` or `outer - inner > 160` px
+(which trips `devtools-detect` heuristics under mismatched viewport/window
+sizes), normalizing to realistic platform chrome deltas (`Win32`: `+16/+88`,
+`MacIntel`: `+0/+80`, Linux: `+0/+87`, capped at `screen.width`/`screen.height`).
+Normal `0..160` px deltas, non-100% zoom levels, and remote-main-frame OOPIFs
+pass through untouched.
+
+### 0068 — Cross-OS Local Font Access, host timezone guard, and Win/Mac silent TTS
+
+`content/browser/font_access/font_access_manager.cc`,
+`services/device/time_zone_monitor/time_zone_monitor.cc`, and
+`content/browser/speech/tts_controller_impl.cc` (stacked after `0034`).
+
+Closes three cross-OS leaks with zero new config keys:
+
+1. **Local Font Access (`queryLocalFonts()`):** Captures the calling context's
+   `fonts` allowlist (`0021`) synchronously on the UI thread in
+   `FontAccessManager::EnumerateLocalFonts` and filters the serialized
+   `blink::FontEnumerationTable` shared-memory table before returning to the
+   renderer, so `queryLocalFonts()` never exposes host fonts outside the
+   claimed persona.
+2. **Browser-process host timezone guard:** Short-circuits
+   `TimeZoneMonitor::UpdateIcuAndNotifyClients` when `timezone` (`0006`) is
+   configured, keeping browser ICU timezone pinned across host OS timezone/clock
+   notifications (such as Windows `WM_TIMECHANGE`).
+3. **Windows/macOS silent identity TTS engine:** Adds a `CrimsonIdentityTtsPlatform`
+   singleton (under `#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)`) in
+   `TtsControllerImpl::GetTtsPlatform()` when `voices` (`0012`) is configured,
+   mirroring `0032` (`tts_linux.cc`) with measured local/network start delays,
+   per-char pacing, and claimed-OS word/sentence boundary events without
+   touching SAPI/AVSpeech or playing audio on host speakers.

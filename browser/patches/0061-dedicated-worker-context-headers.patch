@@ -1,0 +1,56 @@
+diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
+--- a/content/browser/worker_host/dedicated_worker_host.cc
++++ b/content/browser/worker_host/dedicated_worker_host.cc
+@@ -11,6 +11,7 @@
+ #include <variant>
+ 
+ #include "base/command_line.h"
++#include "base/crimson_config.h"  // CRIMSON
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/safety_checks.h"
+@@ -412,6 +413,10 @@
+       nearest_ancestor_render_frame_host->GetSiteInstance()->GetPartitionDomain(
+           storage_partition_impl);
+ 
++  // CRIMSON: worker script fetch and loader factory setup use the context's
++  // identity.
++  base::CrimsonConfig::ScopedIdentity crimson_identity(
++      worker_process_host_->GetBrowserContext());
+   TRACE_EVENT_BEGIN(
+       "loading", "WorkerScriptFetcher CreateAndStart",
+       perfetto::NamedTrack::FromPointer("content::DedicatedWorkerHost", this));
+@@ -687,6 +692,10 @@
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+   CHECK(ancestor_render_frame_host, base::NotFatalUntil::M160);
+   CHECK(bypass_redirect_checks, base::NotFatalUntil::M160);
++
++  // CRIMSON: subresource loader factory hooks see the context's identity.
++  base::CrimsonConfig::ScopedIdentity crimson_identity(
++      worker_process_host_->GetBrowserContext());
+ 
+   mojo::PendingRemote<network::mojom::CrossOriginEmbedderPolicyReporter>
+       coep_reporter;
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -122,6 +122,9 @@
+ 
+   // CRIMSON: worker script fetches carry their context's identity.
+   base::CrimsonConfig::ScopedIdentity identity(browser_context);
++  resource_request->headers.SetHeaderIfMissing(
++      net::HttpRequestHeaders::kUserAgent,
++      GetContentClient()->browser()->GetUserAgent());
+   blink::RendererPreferences renderer_preferences;
+   UpdateRendererPreferencesForWorkerHelper(browser_context,
+                                            &renderer_preferences);
+@@ -477,6 +480,9 @@
+   CHECK(browser_context,
+         base::NotFatalUntil::M160);  // Checked in the Start method.
+ 
++  // CRIMSON: loader factory & throttle setup use the context's identity.
++  base::CrimsonConfig::ScopedIdentity crimson_identity(browser_context);
++
+   // Do not enforce COEP or Document-Isolation-Policy on the main script fetch.
+   client_security_state->cross_origin_embedder_policy =
+       network::CrossOriginEmbedderPolicy();

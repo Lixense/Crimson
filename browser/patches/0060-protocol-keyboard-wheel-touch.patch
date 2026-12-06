@@ -1,0 +1,168 @@
+diff --git a/content/browser/devtools/protocol/input_handler.h b/content/browser/devtools/protocol/input_handler.h
+--- a/content/browser/devtools/protocol/input_handler.h
++++ b/content/browser/devtools/protocol/input_handler.h
+@@ -343,6 +343,7 @@
+   void HandleMouseEvent(std::unique_ptr<blink::WebMouseEvent> event,
+                         std::unique_ptr<DispatchMouseEventCallback> callback);
+ 
++  base::TimeTicks EnsureMonotonicTimestamp(base::TimeTicks timestamp);
+   void ClearInputState();
+   bool PointIsWithinContents(gfx::PointF point) const;
+   InputInjector* EnsureInjector(RenderWidgetHostImpl* widget_host);
+diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
+--- a/content/browser/devtools/protocol/input_handler.cc
++++ b/content/browser/devtools/protocol/input_handler.cc
+@@ -114,10 +114,16 @@
+   if (modifiers & 8)
+     result |= blink::WebInputEvent::kShiftKey;
+ 
+-  if (location & 1)
++  // CRIMSON: DOM_KEY_LOCATION_NUMPAD (3) is an enum value, not a bitmask;
++  // checking (location & 1) | (location & 2) misreported numpad keys as
++  // KeyboardEvent.location === 1 (Left) instead of 3 (Numpad).
++  if (location == 3) {
++    result |= blink::WebInputEvent::kIsKeyPad;
++  } else if (location == 1) {
+     result |= blink::WebInputEvent::kIsLeft;
+-  if (location & 2)
++  } else if (location == 2) {
+     result |= blink::WebInputEvent::kIsRight;
++  }
+ 
+   if (buttons & 1)
+     result |= blink::WebMouseEvent::kLeftButtonDown;
+@@ -782,7 +788,10 @@
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    // CRIMSON: Avoid redundant Focus() IPC churn when already focused.
++    if (!widget_host_->is_focused()) {
++      widget_host_->Focus();
++    }
+     input_queued_ = false;
+     pending_mouse_callbacks_.push_back(std::move(callback));
+     // This may destroy the injector if the events get discarded.
+@@ -800,11 +809,20 @@
+     }
+ 
+     // Send a synthetic wheel event with phaseEnded to finish scrolling.
++    // CRIMSON: Strip kFromDebugger so this synthetic phaseEnded ack cannot
++    // prematurely resolve a queued wheel tick's CDP callback, mark
++    // has_synthetic_phase, and keep timestamps strictly monotonic.
++    wheel_event->SetModifiers(
++        wheel_event->GetModifiers() &
++        ~static_cast<int>(blink::WebInputEvent::kFromDebugger));
++    wheel_event->SetTimeStamp(
++        owner_->EnsureMonotonicTimestamp(wheel_event->TimeStamp()));
+     wheel_event->delta_x = 0;
+     wheel_event->delta_y = 0;
+     wheel_event->wheel_ticks_x = 0;
+     wheel_event->wheel_ticks_y = 0;
+     wheel_event->phase = blink::WebMouseWheelEvent::kPhaseEnded;
++    wheel_event->has_synthetic_phase = true;
+     wheel_event->dispatch_type =
+         blink::WebInputEvent::DispatchType::kEventNonBlocking;
+     widget_host_->ForwardWheelEvent(*wheel_event);
+@@ -852,7 +870,11 @@
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    // CRIMSON: Avoid redundant Focus() IPC churn on every keystroke when
++    // already focused.
++    if (!widget_host_->is_focused()) {
++      widget_host_->Focus();
++    }
+     input_queued_ = false;
+     pending_key_callbacks_.push_back(std::move(callback));
+     ui::LatencyInfo latency;
+@@ -883,7 +905,11 @@
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    // CRIMSON: Avoid redundant Focus() IPC churn on touchmove when already
++    // focused.
++    if (!widget_host_->is_focused()) {
++      widget_host_->Focus();
++    }
+     widget_host_->GetTouchEmulator(/*create_if_necessary=*/true)
+         ->Enable(input::TouchEmulator::Mode::kInjectingTouchEvents,
+                  ui::GestureProviderConfigType::CURRENT_PLATFORM);
+@@ -1313,7 +1339,7 @@
+       GetEventModifiers(modifiers.value_or(blink::WebInputEvent::kNoModifiers),
+                         auto_repeat.value_or(false), is_keypad.value_or(false),
+                         location.value_or(0), 0),
+-      GetEventTimeTicks(timestamp));
++      EnsureMonotonicTimestamp(GetEventTimeTicks(timestamp)));
+ 
+   if (!SetKeyboardEventText(event.text, std::move(text))) {
+     callback->sendFailure(Response::InvalidParams("Invalid 'text' parameter"));
+@@ -1484,16 +1510,10 @@
+ 
+   std::unique_ptr<blink::WebMouseEvent> event = std::move(maybe_event).value();
+ 
+-  // CRIMSON: Guarantee strictly monotonic event timestamps even when callers
+-  // pass wall-clock timestamps across clock slew or burst sub-microsecond
+-  // events, matching OS input queues.
+-  base::TimeTicks ts = event->TimeStamp();
+-  if (!last_mouse_event_timestamp_.is_null() &&
+-      ts <= last_mouse_event_timestamp_) {
+-    ts = last_mouse_event_timestamp_ + base::Microseconds(1);
+-    event->SetTimeStamp(ts);
+-  }
+-  last_mouse_event_timestamp_ = ts;
++  // CRIMSON: Guarantee strictly monotonic event timestamps across mouse,
++  // wheel, keyboard, and touch streams.
++  const base::TimeTicks ts = EnsureMonotonicTimestamp(event->TimeStamp());
++  event->SetTimeStamp(ts);
+ 
+   // CRIMSON: Synthesize OS-matching click_count (500ms / 4 DIP radius) when
+   // CDP omits clickCount, while respecting explicit clickCount verbatim.
+@@ -1925,6 +1945,13 @@
+     return;
+   }
+ 
++  // CRIMSON: Keep touch event timestamps strictly monotonic with mouse and
++  // keyboard streams.
++  for (auto& touch_event : events) {
++    touch_event.SetTimeStamp(
++        EnsureMonotonicTimestamp(touch_event.TimeStamp()));
++  }
++
+   RenderWidgetHostImpl* widget_host =
+       host_ ? host_->GetRenderWidgetHost() : nullptr;
+   if (!widget_host || !widget_host->delegate() ||
+@@ -2526,6 +2553,16 @@
+   }
+ }
+ 
++base::TimeTicks InputHandler::EnsureMonotonicTimestamp(
++    base::TimeTicks timestamp) {
++  if (!last_mouse_event_timestamp_.is_null() &&
++      timestamp <= last_mouse_event_timestamp_) {
++    timestamp = last_mouse_event_timestamp_ + base::Microseconds(1);
++  }
++  last_mouse_event_timestamp_ = timestamp;
++  return timestamp;
++}
++
+ void InputHandler::ClearInputState() {
+   while (!injectors_.empty())
+     (*injectors_.begin())->Cleanup();
+diff --git a/content/browser/devtools/protocol/native_input_event_builder_mac.mm b/content/browser/devtools/protocol/native_input_event_builder_mac.mm
+--- a/content/browser/devtools/protocol/native_input_event_builder_mac.mm
++++ b/content/browser/devtools/protocol/native_input_event_builder_mac.mm
+@@ -51,7 +51,10 @@
+                           context:nil
+                        characters:character
+       charactersIgnoringModifiers:character
+-                        isARepeat:NO
++                        isARepeat:(modifiers &
++                                   blink::WebInputEvent::kIsAutoRepeat)
++                                      ? YES
++                                      : NO
+                           keyCode:event.native_key_code]);
+ }
+ 

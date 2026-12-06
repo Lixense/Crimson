@@ -1,0 +1,42 @@
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter_info.cc
+@@ -55,6 +55,38 @@
+     // Hide software-fallback bit and host GPU description when claiming hardware.
+     is_fallback_adapter_ = false;
+     description_ = String();
++    // CRIMSON: keep optional developer-feature metadata (driver, backend, type,
++    // D3D shader model, Vulkan driver version) coherent with the claimed GPU/OS
++    // while leaving fields empty when upstream did not populate them.
++    driver_ = String();
++    const auto platform = kcfg.GetString("navigator.platform");
++    const bool is_win = platform && *platform == "Win32";
++    const bool is_mac = platform && *platform == "MacIntel";
++    if (!backend_.empty()) {
++      backend_ = String::FromUtf8(is_win ? "D3D12"
++                                         : (is_mac ? "metal" : "vulkan"));
++    }
++    if (!type_.empty()) {
++      const bool is_discrete = (*v == "nvidia" || *v == "amd");
++      const bool is_integrated =
++          (*v == "intel" || *v == "apple" || *v == "qualcomm" || *v == "arm");
++      if (is_discrete) {
++        type_ = String::FromUtf8("discrete GPU");
++      } else if (is_integrated || type_ == "CPU" || type_ == "unknown") {
++        type_ = String::FromUtf8("integrated GPU");
++      }
++    }
++    if (is_win) {
++      vk_driver_version_.reset();
++      if (!d3d_shader_model_.has_value() && !backend_.empty()) {
++        d3d_shader_model_ = 66u;
++      }
++    } else if (is_mac) {
++      d3d_shader_model_.reset();
++      vk_driver_version_.reset();
++    } else {
++      d3d_shader_model_.reset();
++    }
+   }
+   if (const auto v = kcfg.GetString("webGpu:architecture")) {
+     architecture_ = String::FromUtf8(*v);

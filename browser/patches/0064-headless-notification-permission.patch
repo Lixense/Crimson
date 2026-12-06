@@ -1,0 +1,17 @@
+diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
+--- a/content/browser/notifications/blink_notification_service_impl.cc
++++ b/content/browser/notifications/blink_notification_service_impl.cc
+@@ -126,8 +126,11 @@
+ void BlinkNotificationServiceImpl::GetPermissionStatus(
+     GetPermissionStatusCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+-  if (!browser_context_ ||
+-      !browser_context_->GetPlatformNotificationService()) {
++  // CRIMSON: query the permission controller even when the embedder provides
++  // no PlatformNotificationService (e.g. headless), so Notification.permission
++  // reports "default" coherently with navigator.permissions.query() while
++  // still honoring explicit permission overrides and opaque/insecure denials.
++  if (!browser_context_) {
+     std::move(callback).Run(blink::mojom::PermissionStatus::DENIED);
+     return;
+   }

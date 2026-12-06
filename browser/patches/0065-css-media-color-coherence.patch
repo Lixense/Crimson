@@ -1,0 +1,79 @@
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -210,6 +210,12 @@
+ bool MediaValues::CalculateDeviceSupportsHDR(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetPage());
++  // CRIMSON: a claimed 24-bit SDR display cannot report dynamic-range: high.
++  if (const auto depth =
++          base::CrimsonConfig::Get().GetUint32("screen.colorDepth");
++      depth && *depth <= 24u) {
++    return false;
++  }
+   return frame->GetPage()
+       ->GetChromeClient()
+       .GetScreenInfo(*frame)
+@@ -219,6 +225,12 @@
+ int MediaValues::CalculateColorBitsPerComponent(LocalFrame* frame) {
+   DCHECK(frame);
+   DCHECK(frame->GetPage());
++  // CRIMSON: align CSS (color: N) with screen.colorDepth (24/32 -> 8, 30 -> 10).
++  if (const auto depth =
++          base::CrimsonConfig::Get().GetUint32("screen.colorDepth");
++      depth && *depth >= 3u) {
++    return *depth == 32u ? 8 : static_cast<int>(*depth / 3u);
++  }
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+   if (screen_info.is_monochrome) {
+@@ -400,8 +412,29 @@
+       frame->GetPage()->GetMediaFeatureOverrides();
+   std::optional<ColorSpaceGamut> override_value =
+       overrides ? overrides->GetColorGamut() : std::nullopt;
+-  return override_value.value_or(color_space_utilities::GetColorSpaceGamut(
+-      frame->GetPage()->GetChromeClient().GetScreenInfo(*frame)));
++  if (override_value.has_value()) {
++    return override_value.value();
++  }
++  // CRIMSON: keep (color-gamut) coherent with claimed screen/OS so a host
++  // P3/rec2020 display does not leak on a 24-bit Windows/Linux identity.
++  const base::CrimsonConfig& kcfg = base::CrimsonConfig::Get();
++  if (const auto depth = kcfg.GetUint32("screen.colorDepth")) {
++    if (*depth <= 24u) {
++      const auto platform = kcfg.GetString("navigator.platform");
++      const bool is_mac = platform && *platform == "MacIntel";
++      if (!is_mac) {
++        return ColorSpaceGamut::SRGB;
++      }
++      const auto dpr = kcfg.GetDouble("window.devicePixelRatio");
++      return (dpr && *dpr >= 2.0) ? ColorSpaceGamut::P3
++                                  : ColorSpaceGamut::SRGB;
++    }
++    if (*depth >= 30u) {
++      return ColorSpaceGamut::P3;
++    }
++  }
++  return color_space_utilities::GetColorSpaceGamut(
++      frame->GetPage()->GetChromeClient().GetScreenInfo(*frame));
+ }
+ 
+ mojom::blink::PreferredColorScheme MediaValues::CalculatePreferredColorScheme(
+@@ -517,8 +550,15 @@
+       frame->GetPage()->GetMediaFeatureOverrides();
+   std::optional<ForcedColors> override_value =
+       overrides ? overrides->GetForcedColors() : std::nullopt;
+-  return override_value.value_or(
+-      frame->GetDocument()->GetStyleEngine().GetForcedColors());
++  if (override_value.has_value()) {
++    return override_value.value();
++  }
++  // CRIMSON: systemColors carries a non-high-contrast palette (0020); prevent
++  // host high-contrast mode from reporting forced-colors: active.
++  if (base::CrimsonConfig::Get().Has("systemColors")) {
++    return ForcedColors::kNone;
++  }
++  return frame->GetDocument()->GetStyleEngine().GetForcedColors();
+ }
+ 
+ NavigationControls MediaValues::CalculateNavigationControls(LocalFrame* frame) {

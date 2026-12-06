@@ -273,3 +273,62 @@
 # movement_x/movement_y, emits OOPIF leave/ancestor-move transitions, and avoids
 # redundant Focus() IPC churn on already-focused hover moves.
 0059-native-mouse-pipeline.patch
+
+# --- Protocol keyboard, wheel & touch fidelity (stacked after 0059) -----------
+# Fixes DOM_KEY_LOCATION_NUMPAD (location == 3) mapping to kIsKeyPad instead of
+# kIsLeft|kIsRight, unifies strict monotonic timestamps across mouse/wheel/
+# keyboard/touch, strips kFromDebugger + marks has_synthetic_phase on synthetic
+# wheel kPhaseEnded, avoids redundant Focus() IPC on already-focused key/wheel/
+# touch events, and propagates kIsAutoRepeat to macOS NSEvent isARepeat.
+0060-protocol-keyboard-wheel-touch.patch
+
+# --- Dedicated worker per-context headers & loader factories ------------------
+# Wraps DedicatedWorkerHost script/subresource factory creation and
+# WorkerScriptFetcher::CreateScriptLoader in CrimsonConfig::ScopedIdentity, and
+# sets User-Agent synchronously on worker script requests to eliminate async
+# NetworkContext::SetUserAgent races.
+0061-dedicated-worker-context-headers.patch
+
+# --- Per-context identity handoff on Windows and macOS ------------------------
+# Extends 0034's Linux-only memfd_create/FileDescriptorStore renderer handoff to
+# Windows and macOS using Chromium's SharedMemorySwitch (inherited HANDLE under
+# AppContainer/SetFilterEnvironment(true) on Windows; Mach rendezvous 'crmc'
+# under Seatbelt V2 on macOS), with zero JSON ever exposed in argv.
+0062-per-context-identity-win-mac.patch
+
+# --- WebGPU adapter developer-feature metadata coherence ----------------------
+# Extends 0008 in GPUAdapterInfo so optional developer-feature metadata
+# (driver, backend, type, d3dShaderModel, vkDriverVersion) matches the claimed
+# GPU vendor and OS platform without populating fields upstream left empty.
+0063-webgpu-adapter-metadata.patch
+
+# --- Headless Notification.permission coherence -------------------------------
+# Queries the browser permission controller in BlinkNotificationServiceImpl even
+# when PlatformNotificationService is null (headless), keeping
+# Notification.permission ("default") coherent with permissions.query("notifications").
+0064-headless-notification-permission.patch
+
+# --- CSS media color, HDR, gamut & forced-colors coherence --------------------
+# Extends 0004 in MediaValues so (dynamic-range), (color), (color-gamut), and
+# (forced-colors) agree with screen.colorDepth, navigator.platform, DPR, and
+# systemColors while preserving CDP Emulation.setEmulatedMedia overrides.
+0065-css-media-color-coherence.patch
+
+# --- CDP console preview & remote-object GC stealth ---------------------------
+# Extends 0049 in v8-console-message.cc to disable deep ObjectPreview building
+# across all console.* methods and release stale "console" object-group handles
+# on storage eviction so WeakRef/FinalizationRegistry probes see native GC.
+0066-cdp-console-preview-gc-stealth.patch
+
+# --- Window outerWidth/outerHeight chrome geometry coherence ------------------
+# Clamps anomalous outer-inner deltas (> 160px or inner > outer) in
+# LocalDOMWindow::outerWidth/outerHeight to realistic platform chrome dimensions
+# while leaving normal 0..160px windows and zoomed/remote frames untouched.
+0067-window-chrome-geometry-coherence.patch
+
+# --- Local Font Access filtering, host TZ guard & Win/Mac silent TTS ----------
+# Filters queryLocalFonts() against the context's configured `fonts` list (0021),
+# pins TimeZoneMonitor::UpdateIcuAndNotifyClients across host OS clock/timezone
+# changes (e.g. Windows WM_TIMECHANGE) when `timezone` is configured (0006), and
+# runs a silent identity-paced TtsPlatform on Windows/macOS (mirroring 0032).
+0068-font-access-tts-tz-cross-os.patch

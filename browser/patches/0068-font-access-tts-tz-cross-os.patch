@@ -1,0 +1,422 @@
+diff --git a/content/browser/font_access/font_access_manager.cc b/content/browser/font_access/font_access_manager.cc
+--- a/content/browser/font_access/font_access_manager.cc
++++ b/content/browser/font_access/font_access_manager.cc
+@@ -6,12 +6,18 @@
+ 
+ #include <limits>
+ #include <memory>
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
++#include "base/containers/flat_set.h"
++#include "base/containers/span.h"
++#include "base/crimson_config.h"  // CRIMSON
+ #include "base/functional/bind.h"
+ #include "base/memory/read_only_shared_memory_region.h"
+ #include "base/sequence_checker.h"
++#include "base/strings/string_util.h"
++#include "base/strings/string_view_util.h"
+ #include "base/task/thread_pool.h"
+ #include "base/types/pass_key.h"
+ #include "content/browser/font_access/font_enumeration_cache.h"
+@@ -36,6 +42,59 @@
+ 
+ namespace content {
+ 
++namespace {
++
++// CRIMSON: filter queryLocalFonts() enumeration results against the identity's
++// configured `fonts` subset (0021) so Local Font Access cannot expose host
++// fonts outside the claimed persona.
++void FilterLocalFontsCallback(
++    base::flat_set<std::string> allowed,
++    FontAccessManager::EnumerateLocalFontsCallback callback,
++    blink::mojom::FontEnumerationStatus status,
++    base::ReadOnlySharedMemoryRegion font_data) {
++  if (status != blink::mojom::FontEnumerationStatus::kOk ||
++      !font_data.IsValid()) {
++    std::move(callback).Run(status, std::move(font_data));
++    return;
++  }
++  base::ReadOnlySharedMemoryMapping mapping = font_data.Map();
++  if (!mapping.IsValid()) {
++    std::move(callback).Run(status, std::move(font_data));
++    return;
++  }
++  blink::FontEnumerationTable table;
++  if (!table.ParseFromString(
++          base::as_string_view(mapping.GetMemoryAsSpan<const uint8_t>()))) {
++    std::move(callback).Run(status, std::move(font_data));
++    return;
++  }
++  blink::FontEnumerationTable filtered;
++  for (const auto& font : table.fonts()) {
++    if (allowed.contains(base::ToLowerASCII(font.family())) ||
++        allowed.contains(base::ToLowerASCII(font.full_name()))) {
++      *filtered.add_fonts() = font;
++    }
++  }
++  const size_t size = filtered.ByteSizeLong();
++  if (size == 0 ||
++      size > static_cast<size_t>(std::numeric_limits<int>::max())) {
++    std::move(callback).Run(status, base::ReadOnlySharedMemoryRegion());
++    return;
++  }
++  base::MappedReadOnlyRegion out =
++      base::ReadOnlySharedMemoryRegion::Create(size);
++  if (!out.IsValid() ||
++      !filtered.SerializeToArray(out.mapping.data(), static_cast<int>(size))) {
++    std::move(callback).Run(
++        blink::mojom::FontEnumerationStatus::kUnexpectedError,
++        base::ReadOnlySharedMemoryRegion());
++    return;
++  }
++  std::move(callback).Run(status, std::move(out.region));
++}
++
++}  // namespace
++
+ // static
+ std::unique_ptr<FontAccessManager> FontAccessManager::Create() {
+   return std::make_unique<FontAccessManager>(
+@@ -93,6 +152,19 @@
+         blink::mojom::FontEnumerationStatus::kUnexpectedError,
+         base::ReadOnlySharedMemoryRegion());
+     return;
++  }
++
++  // CRIMSON: capture the context's allowed font subset synchronously on the UI
++  // thread before any async permission prompt.
++  const base::CrimsonConfig& cfg =
++      base::CrimsonConfig::ForContext(rfh->GetBrowserContext());
++  if (cfg.Has("fonts")) {
++    const std::vector<std::string> lower_fonts =
++        cfg.GetStringListLower("fonts");
++    base::flat_set<std::string> allowed(lower_fonts.begin(),
++                                        lower_fonts.end());
++    callback = base::BindOnce(&FilterLocalFontsCallback, std::move(allowed),
++                              std::move(callback));
+   }
+ 
+   // Page Visibility is required for the API to function at all.
+diff --git a/services/device/time_zone_monitor/time_zone_monitor.cc b/services/device/time_zone_monitor/time_zone_monitor.cc
+--- a/services/device/time_zone_monitor/time_zone_monitor.cc
++++ b/services/device/time_zone_monitor/time_zone_monitor.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "services/device/time_zone_monitor/time_zone_monitor.h"
+ 
++#include "base/crimson_config.h"  // CRIMSON
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/trace_event/trace_event.h"
+@@ -38,6 +39,12 @@
+     std::unique_ptr<icu::TimeZone> new_zone) {
+   DCHECK(thread_checker_.CalledOnValidThread());
+   TRACE_EVENT0("device", "TimeZoneMonitor::UpdateIcuAndNotifyClients");
++
++  // CRIMSON: keep browser ICU default timezone pinned across host OS events
++  // (e.g. Windows WM_TIMECHANGE from clock syncs) when timezone is configured.
++  if (base::CrimsonConfig::Get().Has("timezone")) {
++    return;
++  }
+ 
+   // Do not notify clients if the timezone didn't change.
+   if (*timezone_ == *new_zone) {
+diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
+--- a/content/browser/speech/tts_controller_impl.cc
++++ b/content/browser/speech/tts_controller_impl.cc
+@@ -38,6 +38,17 @@
+ #include "content/public/browser/tts_controller_delegate_chromeos.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#include "base/location.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_split.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "content/browser/speech/tts_platform_impl.h"
++#include "content/public/browser/browser_thread.h"
++#endif
++
+ namespace content {
+ namespace {
+ // A value to be used to indicate that there is no char index available.
+@@ -45,6 +56,255 @@
+ 
+ // A value to be used to indicate that there is no length available.
+ const int kInvalidLength = -1;
++
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++// CRIMSON: silent identity-paced TtsPlatform for Windows and macOS when
++// `voices` is configured, mirroring 0032 (tts_linux.cc) so speechSynthesis.speak
++// reports realistic start/boundary/end timing for any claimed OS voice without
++// emitting host speaker audio or touching SAPI/AVSpeech hardware.
++struct ScheduledTtsEvent {
++  base::TimeDelta at;
++  TtsEventType type;
++  int char_index;
++  int length;
++};
++
++constexpr base::TimeDelta kLocalStartDelay = base::Milliseconds(4);
++constexpr base::TimeDelta kNetworkStartDelay = base::Milliseconds(409);
++constexpr base::TimeDelta kLeadBeforeFirstWord = base::Milliseconds(110);
++constexpr base::TimeDelta kLocalPerChar = base::Milliseconds(57);
++constexpr base::TimeDelta kNetworkPerChar = base::Milliseconds(80);
++constexpr int kIdentityInvalidUtteranceId = -1;
++
++class CrimsonIdentityTtsPlatform final : public TtsPlatformImpl {
++ public:
++  static CrimsonIdentityTtsPlatform* GetInstance() {
++    static base::NoDestructor<CrimsonIdentityTtsPlatform> instance;
++    return instance.get();
++  }
++
++  CrimsonIdentityTtsPlatform(const CrimsonIdentityTtsPlatform&) = delete;
++  CrimsonIdentityTtsPlatform& operator=(const CrimsonIdentityTtsPlatform&) =
++      delete;
++
++  bool PlatformImplSupported() override { return true; }
++  bool PlatformImplInitialized() override { return true; }
++
++  void Speak(int utterance_id,
++             const std::string& utterance,
++             const std::string& /*lang*/,
++             const VoiceData& voice,
++             const UtteranceContinuousParameters& params,
++             base::OnceCallback<void(bool)> on_speak_finished) override {
++    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
++          base::NotFatalUntil::M159);
++    identity_timer_.Stop();
++    identity_schedule_.clear();
++    identity_next_ = 0;
++    paused_ = false;
++    is_speaking_ = true;
++    utterance_id_ = utterance_id;
++
++    TtsController::GetInstance()->StripSSML(
++        utterance,
++        base::BindOnce(&CrimsonIdentityTtsPlatform::ProcessSpeech,
++                       base::Unretained(this), utterance_id, voice, params.rate,
++                       std::move(on_speak_finished)));
++  }
++
++  bool StopSpeaking() override {
++    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
++          base::NotFatalUntil::M159);
++    identity_timer_.Stop();
++    identity_schedule_.clear();
++    identity_next_ = 0;
++    paused_ = false;
++    is_speaking_ = false;
++    utterance_id_ = kIdentityInvalidUtteranceId;
++    return true;
++  }
++
++  bool IsSpeaking() override { return is_speaking_; }
++
++  void GetVoices(std::vector<VoiceData>* out_voices) override {
++    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
++          base::NotFatalUntil::M159);
++    for (const std::string& packed :
++         base::CrimsonConfig::Get().GetStringList("voices")) {
++      std::vector<std::string> parts = base::SplitString(
++          packed, "|", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++      if (parts.size() < 3) {
++        continue;
++      }
++      const bool local = parts.size() > 3 && parts[3] == "1";
++      VoiceData& voice = out_voices->emplace_back();
++      voice.native = true;
++      voice.remote = !local;
++      voice.name = parts[0];
++      voice.lang = parts[1];
++      voice.events = {TTS_EVENT_START, TTS_EVENT_END, TTS_EVENT_PAUSE,
++                      TTS_EVENT_RESUME};
++      if (local && identity_words_) {
++        voice.events.insert(TTS_EVENT_WORD);
++      }
++      if (local && identity_sentences_) {
++        voice.events.insert(TTS_EVENT_SENTENCE);
++      }
++    }
++  }
++
++  void Pause() override {
++    if (paused_ || !is_speaking_) {
++      return;
++    }
++    identity_timer_.Stop();
++    identity_paused_at_ = base::TimeTicks::Now() - identity_started_;
++    paused_ = true;
++    TtsController::GetInstance()->OnTtsEvent(
++        utterance_id_, TTS_EVENT_PAUSE, CurrentCharIndex(), -1, std::string());
++  }
++
++  void Resume() override {
++    if (!paused_ || !is_speaking_) {
++      return;
++    }
++    paused_ = false;
++    identity_started_ = base::TimeTicks::Now() - identity_paused_at_;
++    TtsController::GetInstance()->OnTtsEvent(
++        utterance_id_, TTS_EVENT_RESUME, CurrentCharIndex(), -1, std::string());
++    ArmIdentityTimer();
++  }
++
++  void Shutdown() override {
++    identity_timer_.Stop();
++    identity_schedule_.clear();
++    identity_next_ = 0;
++    is_speaking_ = false;
++    paused_ = false;
++  }
++
++ private:
++  friend class base::NoDestructor<CrimsonIdentityTtsPlatform>;
++
++  CrimsonIdentityTtsPlatform() {
++    const std::string platform =
++        base::CrimsonConfig::Get().GetString("navigator.platform").value_or("");
++    identity_words_ = platform == "Win32" || platform == "MacIntel";
++    identity_sentences_ = platform == "Win32";
++  }
++
++  ~CrimsonIdentityTtsPlatform() override = default;
++
++  void ProcessSpeech(int utterance_id,
++                     const VoiceData& voice,
++                     double rate,
++                     base::OnceCallback<void(bool)> on_speak_finished,
++                     const std::string& parsed_utterance) {
++    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
++          base::NotFatalUntil::M159);
++    if (!is_speaking_ || utterance_id_ != utterance_id) {
++      std::move(on_speak_finished).Run(false);
++      return;
++    }
++    SpeakAsIdentity(utterance_id, voice, rate, parsed_utterance);
++    std::move(on_speak_finished).Run(true);
++  }
++
++  void SpeakAsIdentity(int utterance_id,
++                       const VoiceData& voice,
++                       double rate,
++                       const std::string& parsed_utterance) {
++    const bool local = !voice.remote && !voice.events.empty();
++    const double pace = 1.0 / std::clamp(rate, 0.1, 10.0);
++    const base::TimeDelta start = local ? kLocalStartDelay : kNetworkStartDelay;
++    const base::TimeDelta per_char = local ? kLocalPerChar : kNetworkPerChar;
++    const std::u16string text = base::UTF8ToUTF16(parsed_utterance);
++    auto at = [&](size_t index) {
++      return start + (kLeadBeforeFirstWord + per_char * index) * pace;
++    };
++
++    identity_schedule_.clear();
++    identity_schedule_.push_back({start, TTS_EVENT_START, 0, -1});
++    bool sentence_start = true;
++    for (size_t i = 0; i < text.size();) {
++      if (base::IsUnicodeWhitespace(text[i])) {
++        ++i;
++        continue;
++      }
++      size_t end = i;
++      while (end < text.size() && !base::IsUnicodeWhitespace(text[end])) {
++        ++end;
++      }
++      if (local && identity_sentences_ && sentence_start) {
++        identity_schedule_.push_back(
++            {at(i), TTS_EVENT_SENTENCE, static_cast<int>(i), -1});
++      }
++      if (local && identity_words_) {
++        identity_schedule_.push_back({at(i), TTS_EVENT_WORD,
++                                      static_cast<int>(i),
++                                      static_cast<int>(end - i)});
++      }
++      const char16_t last = text[end - 1];
++      sentence_start = last == u'.' || last == u'!' || last == u'?';
++      i = end;
++    }
++    identity_schedule_.push_back({at(text.size()), TTS_EVENT_END,
++                                  static_cast<int>(text.size()), 0});
++
++    utterance_id_ = utterance_id;
++    identity_next_ = 0;
++    identity_started_ = base::TimeTicks::Now();
++    identity_paused_at_ = base::TimeDelta();
++    ArmIdentityTimer();
++  }
++
++  void ArmIdentityTimer() {
++    if (paused_ || identity_next_ >= identity_schedule_.size()) {
++      return;
++    }
++    const base::TimeDelta elapsed = base::TimeTicks::Now() - identity_started_;
++    identity_timer_.Start(
++        FROM_HERE,
++        std::max(base::TimeDelta(),
++                 identity_schedule_[identity_next_].at - elapsed),
++        base::BindOnce(&CrimsonIdentityTtsPlatform::OnIdentityEvent,
++                       base::Unretained(this)));
++  }
++
++  int CurrentCharIndex() const {
++    return (identity_next_ > 0 && identity_next_ <= identity_schedule_.size())
++               ? identity_schedule_[identity_next_ - 1].char_index
++               : 0;
++  }
++
++  void OnIdentityEvent() {
++    const ScheduledTtsEvent event = identity_schedule_[identity_next_++];
++    const int utterance_id = utterance_id_;
++    if (event.type == TTS_EVENT_END) {
++      is_speaking_ = false;
++      utterance_id_ = kIdentityInvalidUtteranceId;
++      identity_schedule_.clear();
++      identity_next_ = 0;
++    } else {
++      ArmIdentityTimer();
++    }
++    TtsController::GetInstance()->OnTtsEvent(utterance_id, event.type,
++                                             event.char_index, event.length,
++                                             std::string());
++  }
++
++  bool identity_words_ = false;
++  bool identity_sentences_ = false;
++  bool is_speaking_ = false;
++  bool paused_ = false;
++  int utterance_id_ = kIdentityInvalidUtteranceId;
++  std::vector<ScheduledTtsEvent> identity_schedule_;
++  size_t identity_next_ = 0;
++  base::TimeTicks identity_started_;
++  base::TimeDelta identity_paused_at_;
++  base::OneShotTimer identity_timer_;
++};
++#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ bool VoiceIdMatches(
+@@ -626,8 +886,17 @@
+ }
+ 
+ TtsPlatform* TtsControllerImpl::GetTtsPlatform() {
+-  if (!tts_platform_)
++  if (!tts_platform_) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++    if (base::CrimsonConfig::Get().Has("voices")) {
++      tts_platform_ = CrimsonIdentityTtsPlatform::GetInstance();
++    } else {
++      tts_platform_ = TtsPlatform::GetInstance();
++    }
++#else
+     tts_platform_ = TtsPlatform::GetInstance();
++#endif
++  }
+   CHECK(tts_platform_, base::NotFatalUntil::M159);
+   return tts_platform_;
+ }

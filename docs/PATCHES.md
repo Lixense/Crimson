@@ -1316,3 +1316,48 @@ When enabled (`CRIMSON_ENABLE_LICENSING=1`):
   (salt `...01`), `BrowserMainLoop::PreMainMessageLoopRun` (salt `...02`), and
   `CrimsonConfig` initialization/reads (salt `...03`, failing closed to an empty
   inert config without modifying `crimson_config.h`).
+
+### 0059 — Native mouse pipeline parity (`InputHandler`)
+
+`content/browser/devtools/protocol/input_handler.h` and
+`content/browser/devtools/protocol/input_handler.cc` (stacked after `0038`,
+`0039`, and `0052`). Zero-config protocol parity that brings in-browser CDP
+mouse input (`Input.dispatchMouseEvent`) into full behavioral alignment with
+Chromium's OS mouse builders without moving the host OS cursor or stealing OS
+window focus:
+
+1. **Button/modifier normalization on press, release, and drag (`CreateWebMouseEvent`):**
+   - Calls `WebMouseEvent::UpdateEventModifiersToMatchButton()` on `kMouseDown`
+     and `kMouseUp` (matching `ui/events/blink/web_input_event.cc`). Stock
+     `CreateWebMouseEvent` unconditionally ORed `button_modifiers` even on
+     `mouseReleased`, leaving `kLeftButtonDown` set so Blink's
+     `PointerEventFactory::Create` downgraded `pointerup` to `pointermove`
+     (`buttons == 1`, `pressure == 0.5`) and prevented pointer/mouse capture
+     release. `DragController::EndDraggingWithRenderWidgetHostAtPoint` preserves
+     `kLeftButtonDown` on `DragTargetDrop` so `0039`'s `drop.buttons == 1`
+     invariant stays intact.
+   - Derives `WebMouseEvent::button` from held modifier bits (`kBack`,
+     `kForward`, `kLeft`, `kMiddle`, `kRight`) when `mouseMoved` arrives with
+     `button == kNoButton` and `buttons != 0`, matching OS drag events so Blink
+     retains drag and selection capture.
+2. **Monotonic timestamps and synthesized `click_count` (`DispatchMouseEvent`):**
+   - Enforces strictly increasing `base::TimeTicks` (`+1 us` floor) across rapid
+     bursts or caller-provided wall-clock timestamps across clock slew.
+   - Respects explicit CDP `clickCount` verbatim; when omitted, synthesizes OS
+     click counts (500 ms window, 4 DIP radius, same button, reset on move
+     beyond slop) so `detail` and `click`/`dblclick` fire normally.
+3. **Browser-side `movement_x`/`movement_y` and OOPIF transitions (`OnWidgetForDispatchMouseEvent`):**
+   - Computes `movement_x` and `movement_y` on `kMouseMove` from screen-space
+     `saturated_cast<int>` deltas (and zeroes them on down/up/wheel) while
+     keeping `is_raw_movement_event == false` so DOM `movementX`/`movementY`,
+     `screenX`/`screenY`, and `getCoalescedEvents()` stay coherent.
+   - Tracks `last_mouse_move_target_` and dispatches a synthetic non-debugger
+     (`~kFromDebugger`) `kMouseLeave` (or `kMouseMove` when descending from an
+     ancestor view into a child OOPIF) across widget boundaries so `:hover` and
+     `PointerEventFactory` state never go stale in cross-origin iframes.
+4. **Reduced `Focus()` IPC churn (`InputInjector::InjectMouseEvent`) & state cleanup (`ClearInputState`):**
+   - Calls `widget_host_->Focus()` on `kMouseDown` or when `!is_focused()`
+     rather than on every hover move, preserving page focus and `:hover` in
+     parallel background windows without redundant IPC.
+   - Resets all seven mouse-pipeline state fields in `ClearInputState()` on
+     renderer swaps and session disable.

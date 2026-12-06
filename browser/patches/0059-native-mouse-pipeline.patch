@@ -1,0 +1,289 @@
+diff --git a/content/browser/devtools/protocol/input_handler.h b/content/browser/devtools/protocol/input_handler.h
+--- a/content/browser/devtools/protocol/input_handler.h
++++ b/content/browser/devtools/protocol/input_handler.h
+@@ -6,6 +6,7 @@
+ #define CONTENT_BROWSER_DEVTOOLS_PROTOCOL_INPUT_HANDLER_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <vector>
+@@ -16,6 +17,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
+ #include "content/browser/devtools/protocol/devtools_domain_handler.h"
+ #include "content/browser/devtools/protocol/input.h"
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
+@@ -28,6 +30,7 @@
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "third_party/blink/public/mojom/page/widget.mojom.h"
++#include "ui/gfx/geometry/point_f.h"
+ 
+ namespace content {
+ class DevToolsAgentHostImpl;
+@@ -365,6 +368,16 @@
+   std::set<int> pointer_ids_;
+   std::unique_ptr<SyntheticPointerDriver> synthetic_pointer_driver_;
+   base::flat_map<blink::PointerId, blink::WebTouchPoint> touch_points_;
++  // CRIMSON: Browser-side mouse pipeline state for movement deltas, monotonic
++  // timestamps, synthesized click counts, and OOPIF leave/hover transitions.
++  std::optional<gfx::PointF> last_mouse_screen_position_;
++  base::WeakPtr<RenderWidgetHostViewBase> last_mouse_move_target_;
++  base::TimeTicks last_mouse_event_timestamp_;
++  int last_click_count_ = 0;
++  base::TimeTicks last_click_time_;
++  gfx::PointF last_click_position_;
++  blink::WebPointerProperties::Button last_click_button_ =
++      blink::WebPointerProperties::Button::kNoButton;
+   base::WeakPtrFactory<InputHandler> weak_factory_{this};
+ };
+ 
+diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
+--- a/content/browser/devtools/protocol/input_handler.cc
++++ b/content/browser/devtools/protocol/input_handler.cc
+@@ -5,6 +5,7 @@
+ #include "content/browser/devtools/protocol/input_handler.h"
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <cmath>
+ #include <limits>
+@@ -20,6 +21,7 @@
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -524,6 +526,29 @@
+   }
+ 
+   mouse_event->button = event_button;
++  // CRIMSON: Match OS mouse event construction (ui/events/blink/web_input_event.cc):
++  // clear the released button bit on mouseReleased (so Blink emits pointerup
++  // with buttons=0 and pressure=0 instead of converting it to pointermove) and
++  // derive WebMouseEvent::button from held button modifiers during drags.
++  if (type == blink::WebInputEvent::Type::kMouseDown ||
++      type == blink::WebInputEvent::Type::kMouseUp) {
++    mouse_event->UpdateEventModifiersToMatchButton();
++  } else if (type == blink::WebInputEvent::Type::kMouseMove &&
++             mouse_event->button ==
++                 blink::WebPointerProperties::Button::kNoButton) {
++    const int mods = mouse_event->GetModifiers();
++    if (mods & blink::WebInputEvent::kBackButtonDown) {
++      mouse_event->button = blink::WebPointerProperties::Button::kBack;
++    } else if (mods & blink::WebInputEvent::kForwardButtonDown) {
++      mouse_event->button = blink::WebPointerProperties::Button::kForward;
++    } else if (mods & blink::WebInputEvent::kLeftButtonDown) {
++      mouse_event->button = blink::WebPointerProperties::Button::kLeft;
++    } else if (mods & blink::WebInputEvent::kMiddleButtonDown) {
++      mouse_event->button = blink::WebPointerProperties::Button::kMiddle;
++    } else if (mods & blink::WebInputEvent::kRightButtonDown) {
++      mouse_event->button = blink::WebPointerProperties::Button::kRight;
++    }
++  }
+   mouse_event->click_count = click_count.value_or(0);
+   mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));
+   // CRIMSON: WebPointerProperties initialises force to quiet_NaN(), which
+@@ -797,7 +822,12 @@
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    // CRIMSON: Avoid redundant Focus() IPC churn on hover moves when the
++    // widget is already focused; always focus on mousedown or when unfocused.
++    if (mouse_event.GetType() == blink::WebInputEvent::Type::kMouseDown ||
++        !widget_host_->is_focused()) {
++      widget_host_->Focus();
++    }
+     input_queued_ = false;
+     pending_mouse_callbacks_.push_back(std::move(callback));
+     // This may destroy the injector if the events get discarded.
+@@ -1183,8 +1213,13 @@
+   auto point = *maybe_point;
+   const gfx::PointF screen_point = ConvertWidgetPointToScreenPoint(*view, point);
+ 
+-  host->DragTargetDrop(drag_state_->data, point, screen_point,
+-                       event->GetModifiers(), base::DoNothing());
++  // CRIMSON: MouseUp clears kLeftButtonDown in CreateWebMouseEvent to match OS
++  // mouseReleased; preserve the held left button bit on DragTargetDrop (0039)
++  // while DragSourceEndedAt reports buttons == 0.
++  host->DragTargetDrop(
++      drag_state_->data, point, screen_point,
++      event->GetModifiers() | blink::WebInputEvent::kLeftButtonDown,
++      base::DoNothing());
+   host->DragSourceEndedAt(
+       point, screen_point, drag_state_->data.operation,
+       base::BindOnce(&FailSafe<DispatchMouseEventCallback>::sendSuccess,
+@@ -1433,6 +1468,7 @@
+     std::optional<double> delta_y,
+     std::optional<std::string> pointer_type,
+     std::unique_ptr<DispatchMouseEventCallback> callback) {
++  const bool has_explicit_click_count = click_count.has_value();
+   base::expected<std::unique_ptr<blink::WebMouseEvent>, protocol::Response>
+       maybe_event = CreateWebMouseEvent(
+           event_type, x, y, ScaleFactor(), std::move(modifiers),
+@@ -1446,7 +1482,63 @@
+     return;
+   }
+ 
+-  HandleMouseEvent(std::move(maybe_event).value(), std::move(callback));
++  std::unique_ptr<blink::WebMouseEvent> event = std::move(maybe_event).value();
++
++  // CRIMSON: Guarantee strictly monotonic event timestamps even when callers
++  // pass wall-clock timestamps across clock slew or burst sub-microsecond
++  // events, matching OS input queues.
++  base::TimeTicks ts = event->TimeStamp();
++  if (!last_mouse_event_timestamp_.is_null() &&
++      ts <= last_mouse_event_timestamp_) {
++    ts = last_mouse_event_timestamp_ + base::Microseconds(1);
++    event->SetTimeStamp(ts);
++  }
++  last_mouse_event_timestamp_ = ts;
++
++  // CRIMSON: Synthesize OS-matching click_count (500ms / 4 DIP radius) when
++  // CDP omits clickCount, while respecting explicit clickCount verbatim.
++  const blink::WebInputEvent::Type ev_type = event->GetType();
++  constexpr base::TimeDelta kDoubleClickTime = base::Milliseconds(500);
++  constexpr float kDoubleClickSlop = 4.0f;
++  if (ev_type == blink::WebInputEvent::Type::kMouseDown) {
++    if (has_explicit_click_count) {
++      last_click_count_ = event->click_count;
++    } else {
++      const bool within_time =
++          !last_click_time_.is_null() &&
++          (ts - last_click_time_) <= kDoubleClickTime;
++      const gfx::PointF pos = event->PositionInWidget();
++      const bool within_slop =
++          std::abs(pos.x() - last_click_position_.x()) <= kDoubleClickSlop &&
++          std::abs(pos.y() - last_click_position_.y()) <= kDoubleClickSlop;
++      if (last_click_count_ > 0 && event->button == last_click_button_ &&
++          within_time && within_slop) {
++        ++last_click_count_;
++      } else {
++        last_click_count_ = 1;
++      }
++      event->click_count = last_click_count_;
++    }
++    last_click_time_ = ts;
++    last_click_position_ = event->PositionInWidget();
++    last_click_button_ = event->button;
++  } else if (ev_type == blink::WebInputEvent::Type::kMouseUp) {
++    if (!has_explicit_click_count) {
++      event->click_count =
++          (event->button == last_click_button_ && last_click_count_ > 0)
++              ? last_click_count_
++              : 1;
++    }
++  } else if (ev_type == blink::WebInputEvent::Type::kMouseMove &&
++             last_click_count_ > 0) {
++    const gfx::PointF pos = event->PositionInWidget();
++    if (std::abs(pos.x() - last_click_position_.x()) > kDoubleClickSlop ||
++        std::abs(pos.y() - last_click_position_.y()) > kDoubleClickSlop) {
++      last_click_count_ = 0;
++    }
++  }
++
++  HandleMouseEvent(std::move(event), std::move(callback));
+ }
+ 
+ void InputHandler::HandleMouseEvent(
+@@ -1699,9 +1791,78 @@
+     callback->sendFailure(Response::InternalError());
+     return;
+   }
++  const gfx::PointF root_point = event->PositionInWidget();
+   event->SetPositionInWidget(*point);
+   event->SetPositionInScreen(
+       ConvertWidgetPointToScreenPoint(CHECK_DEREF(target.get()), *point));
++
++  // CRIMSON: Populate browser-side movement_x/movement_y (matching Blink's
++  // saturated_cast<int> screen-coordinate delta) and emit synthetic OOPIF
++  // MouseLeave / ancestor MouseMove events when crossing widget boundaries,
++  // matching RenderWidgetHostInputEventRouter.
++  const blink::WebInputEvent::Type ev_type = event->GetType();
++  if (ev_type == blink::WebInputEvent::Type::kMouseMove) {
++    if (last_mouse_screen_position_.has_value()) {
++      const gfx::PointF curr = event->PositionInScreen();
++      const gfx::PointF prev = *last_mouse_screen_position_;
++      event->movement_x = base::saturated_cast<int>(
++          static_cast<int64_t>(base::saturated_cast<int>(curr.x())) -
++          static_cast<int64_t>(base::saturated_cast<int>(prev.x())));
++      event->movement_y = base::saturated_cast<int>(
++          static_cast<int64_t>(base::saturated_cast<int>(curr.y())) -
++          static_cast<int64_t>(base::saturated_cast<int>(prev.y())));
++    } else {
++      event->movement_x = 0;
++      event->movement_y = 0;
++    }
++    last_mouse_screen_position_ = event->PositionInScreen();
++
++    if (last_mouse_move_target_ &&
++        last_mouse_move_target_.get() != target.get()) {
++      RenderWidgetHostViewBase* prev_view = last_mouse_move_target_.get();
++      if (RenderWidgetHost* prev_rwh = prev_view->GetRenderWidgetHost()) {
++        const bool leaving_to_descendant =
++            RenderWidgetHostViewBase::IsAncestorView(target.get(), prev_view);
++        blink::WebMouseEvent transition_event(*event);
++        transition_event.SetType(
++            leaving_to_descendant
++                ? blink::WebInputEvent::Type::kMouseMove
++                : blink::WebInputEvent::Type::kMouseLeave);
++        // Clear kFromDebugger so InputInjector::OnInputEventAck does not
++        // consume a pending CDP callback for this synthetic transition event.
++        transition_event.SetModifiers(
++            event->GetModifiers() &
++            ~static_cast<int>(blink::WebInputEvent::kFromDebugger));
++        transition_event.movement_x = 0;
++        transition_event.movement_y = 0;
++        gfx::PointF prev_point;
++        RenderWidgetHostViewBase* root_view = GetRootView();
++        if (root_view && prev_view == root_view) {
++          prev_point = root_point;
++        } else if (!root_view ||
++                   !root_view->TransformPointToCoordSpaceForView(
++                       root_point, prev_view, &prev_point)) {
++          prev_point = gfx::PointF();
++        }
++        transition_event.SetPositionInWidget(prev_point);
++        RenderWidgetHostImpl::From(prev_rwh)->ForwardMouseEvent(
++            transition_event);
++        if (!target) {
++          callback->sendFailure(Response::InternalError());
++          return;
++        }
++      }
++    }
++    last_mouse_move_target_ = target;
++  } else if (ev_type == blink::WebInputEvent::Type::kMouseDown ||
++             ev_type == blink::WebInputEvent::Type::kMouseUp) {
++    event->movement_x = 0;
++    event->movement_y = 0;
++    last_mouse_screen_position_ = event->PositionInScreen();
++  } else {
++    event->movement_x = 0;
++    event->movement_y = 0;
++  }
+ 
+   RenderWidgetHostImpl* widget_host =
+       RenderWidgetHostImpl::From(target->GetRenderWidgetHost());
+@@ -2370,6 +2531,13 @@
+     (*injectors_.begin())->Cleanup();
+   // TODO(dgozman): cleanup touch callbacks as well?
+   pointer_ids_.clear();
++  last_mouse_screen_position_.reset();
++  last_mouse_move_target_.reset();
++  last_mouse_event_timestamp_ = base::TimeTicks();
++  last_click_count_ = 0;
++  last_click_time_ = base::TimeTicks();
++  last_click_position_ = gfx::PointF();
++  last_click_button_ = blink::WebPointerProperties::Button::kNoButton;
+ }
+ 
+ bool InputHandler::PointIsWithinContents(gfx::PointF point) const {

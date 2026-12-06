@@ -263,3 +263,13 @@
 # crimson_config). Compiles as a zero-overhead no-op unless built with
 # crimson_enable_licensing = true (via CRIMSON_LICENSE_PUBKEY in gn-args.sh).
 0058-network-license-runtime.patch
+
+# --- Native mouse pipeline parity for CDP Input.dispatchMouseEvent ------------
+# Aligns CDP mouse events with Chromium's OS mouse pipeline without touching the
+# host cursor or stealing OS focus: clears the released button bit on mouseUp
+# (restoring pointerup/buttons=0/pressure=0 while keeping 0039 drop buttons=1),
+# derives button from held modifiers on drag moves, synthesizes OS click_count
+# when clickCount is omitted, enforces monotonic timestamps, populates browser
+# movement_x/movement_y, emits OOPIF leave/ancestor-move transitions, and avoids
+# redundant Focus() IPC churn on already-focused hover moves.
+0059-native-mouse-pipeline.patch

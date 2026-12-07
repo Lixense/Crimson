@@ -1,0 +1,82 @@
+{
+  "name": "crimsonbrowser",
+  "version": "0.2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "rimraf dist && tsc && pnpm copy-files",
+    "copy-files": "node scripts/copy-files.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "biome check",
+    "typecheck": "tsc --noEmit",
+    "prepare": "pnpm build",
+    "check:pack": "node scripts/check-pack.mjs",
+    "golden": "${CRIMSON_PYTHON:-$HOME/.cache/crimson-venv/bin/python} scripts/golden/launch_golden.py"
+  },
+  "bin": {
+    "crimson": "dist/__main__.js",
+    "crimsonbrowser": "dist/__main__.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "keywords": [
+    "crimson",
+    "chromium",
+    "playwright",
+    "puppeteer",
+    "fingerprint",
+    "anti-detect",
+    "scraping"
+  ],
+  "author": "JWriter20",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lixense/Crimson.git",
+    "directory": "typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/Lixense/Crimson/issues"
+  },
+  "engines": {
+    "node": ">= 22.15"
+  },
+  "license": "MIT",
+  "description": "Anti-detect Chromium launcher and SDK for Playwright and Puppeteer.",
+  "//playwright-core": "Range mirrors python/pyproject.toml's `playwright = \"<1.63\"`: src/switches.ts restates the --disable-features list of Playwright's Chromium launch, so the ceiling is bumped deliberately, checking chromiumSwitches against PLAYWRIGHT_DISABLED_FEATURES. The dev pin (1.62.0) is the version the Python venv resolves, so the goldens compare like with like.",
+  "//@jwriter20/myuri": "Pinned to the release python/pyproject.toml pins, so a humanize seed plans the same input in both launchers.",
+  "packageManager": "pnpm@10.33.4",
+  "dependencies": {
+    "@jwriter20/myuri": "4.0.0",
+    "camoucore": "^0.2.0",
+    "commander": "^14.0.0",
+    "fpgen-js": "1.3.0",
+    "python-random": "1.0.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.10",
+    "@types/node": "^24.0.0",
+    "playwright-core": "1.62.0",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.8.3",
+    "vitest": "^4.0.0"
+  },
+  "peerDependencies": {
+    "playwright-core": "<1.63"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "10.33.4",
+      "onFail": "warn"
+    }
+  },
+  "//engines": "22.15 for node:zlib zstd, which the fpgen model archive needs.",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

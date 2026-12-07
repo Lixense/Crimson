@@ -1,0 +1,70 @@
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+name = "crimsonbrowser"
+version = "0.2.0"
+description = "Anti-detect Chromium launcher and SDK for Playwright and Selenium"
+# Crimson's launcher is derived from the Camoufox Python launcher (MIT, daijro
+# and the Camoufox contributors); see LICENSE.
+authors = ["JWriter20", "daijro <daijro.dev@gmail.com>"]
+license = "MIT"
+repository = "https://github.com/Lixense/Crimson"
+readme = "README.md"
+packages = [
+    { include = "crimson", from = "src" },
+    { include = "crimsonbrowser", from = "src" },
+]
+keywords = [
+    "client",
+    "fingerprint",
+    "browser",
+    "scraping",
+    "injector",
+    "chromium",
+    "playwright",
+]
+classifiers = [
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[tool.poetry.dependencies]
+# 3.11: myuri (humanize) and its cursory need it, and 3.10 reached end of life
+# in October 2026.
+python = "^3.11"
+# The launcher core shared with Camoufox, from PyPI.
+camoucore = "^0.2.0"
+rich-click = "*"
+rich = "*"
+requests = "*"
+orjson = "*"
+fpgen = "^1.3.0"
+# Keep a ceiling. crimson.switches restates the --disable-features list of
+# Playwright's Chromium launch (Chromium reads only the last one), and
+# crimson.server imports playwright._impl._driver, a private API with no
+# compat guarantee. Bump deliberately, checking chromiumSwitches against
+# switches.PLAYWRIGHT_DISABLED_FEATURES.
+playwright = "<1.63"
+typing_extensions = "*"
+# requests needs it to look up the exit IP through a socks proxy (geoip=True).
+pysocks = "*"
+inquirer = "*"
+# humanize's default engine. Pinned: a seed must plan the same input in Python and
+# TypeScript, and in every install of one crimson release.
+myuri = "4.0.0"
+# camoucore reads the GeoIP database with it.
+maxminddb = {version = "*", optional = true}
+
+[tool.poetry.extras]
+geoip = ["maxminddb"]
+
+[tool.poetry.scripts]
+crimson = "crimson.__main__:cli"
+crimsonbrowser = "crimsonbrowser.__main__:cli"
+
+[tool.pytest.ini_options]
+# Test the in-tree package, whatever crimson is installed.
+pythonpath = ["src"]

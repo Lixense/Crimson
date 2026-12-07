@@ -1,0 +1,82 @@
+name: Publish SDKs (PyPI & npm)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_pypi:
+        description: "Publish crimsonbrowser to PyPI (OIDC trusted publishing)"
+        required: true
+        default: true
+        type: boolean
+      publish_npm:
+        description: "Publish crimsonbrowser to npm (OIDC trusted publishing)"
+        required: true
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "sdk-v*"
+
+permissions: {}
+
+jobs:
+  build-python:
+    if: github.event_name == 'push' || inputs.publish_pypi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip build twine -q
+          python -m build ./python
+          twine check ./python/dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: python/dist/*
+
+  publish-pypi:
+    needs: build-python
+    if: github.repository == 'Lixense/Crimson'
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-npm:
+    if: github.repository == 'Lixense/Crimson' && (github.event_name == 'push' || inputs.publish_npm)
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.15"
+          registry-url: "https://registry.npmjs.org"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+      - run: |
+          cd typescript
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm typecheck
+          pnpm build
+          pnpm check:pack
+          npm publish --provenance --access public

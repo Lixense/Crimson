@@ -267,6 +267,7 @@ def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
             }
 
     ticks = iter([10.0, 10.420])  # 420ms proxy GeoIP round-trip -> ~189ms RTT (4G)
+    monkeypatch.setattr(utils, 'geoip_allowed', lambda: None)
     monkeypatch.setattr(utils.time, 'monotonic', lambda: next(ticks, 10.420))
     monkeypatch.setattr(utils, 'public_ip', lambda proxy=None: '93.184.216.34')
     monkeypatch.setattr(utils, 'get_geolocation', lambda ip, geoip_db=None: _FakeGeo())

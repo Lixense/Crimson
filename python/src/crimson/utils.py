@@ -9,6 +9,7 @@ import platform
 import re
 import secrets
 import subprocess  # nosec
+import time
 import warnings
 from functools import partial, wraps
 from os import environ
@@ -298,6 +299,10 @@ def validate_config(config_map: Dict[str, Any], path: Optional[Union[str, Path]]
         if key == 'systemColors':
             if not all(isinstance(v, int) and not isinstance(v, bool) for v in value.values()):
                 raise InvalidPropertyType('Invalid systemColors: every value must be an 0xRRGGBB integer.')
+        if key == 'connection.effectiveType' and value not in ('slow-2g', '2g', '3g', '4g'):
+            raise InvalidPropertyType(
+                "Invalid connection.effectiveType: expected one of 'slow-2g', '2g', '3g', '4g'."
+            )
 
 
 def validate_webgl_parameters(key: str, parameters: Dict[str, Any]) -> None:
@@ -947,6 +952,60 @@ def launch_full_version(from_options: Dict[str, Any]) -> str:
 BROWSER_KEYS = ('network:ipv4Only', 'allowAddonNewtab', 'instantAnimations', 'showcursor')
 
 
+NETWORK_PROFILE_PRESETS: Dict[str, Tuple[int, float, str]] = {
+    'wifi': (40, 10.0, '4g'),
+    'broadband': (25, 10.0, '4g'),
+    '5g': (50, 10.0, '4g'),
+    '4g': (110, 8.5, '4g'),
+    '3g': (300, 1.4, '3g'),
+    '2g': (850, 0.25, '2g'),
+    'slow-2g': (1800, 0.05, 'slow-2g'),
+}
+
+
+def apply_network_profile_or_rtt(
+    config: Dict[str, Any],
+    *,
+    network_profile: Optional[str],
+    measured_rtt_ms: Optional[int],
+) -> None:
+    """Populate `connection.rtt`, `connection.downlink`, and `connection.effectiveType`
+    from an explicit `network_profile` or a piggybacked proxy GeoIP RTT measurement."""
+    if network_profile is not None:
+        key = str(network_profile).strip().lower()
+        if key != 'auto':
+            preset = NETWORK_PROFILE_PRESETS.get(key)
+            if preset is None:
+                raise ValueError(
+                    f"network_profile={network_profile!r}: expected 'auto' or one of "
+                    f"{', '.join(sorted(NETWORK_PROFILE_PRESETS))}"
+                )
+            rtt_ms, downlink_mbps, ect = preset
+            config.setdefault('connection.rtt', rtt_ms)
+            config.setdefault('connection.downlink', downlink_mbps)
+            config.setdefault('connection.effectiveType', ect)
+            return
+
+    if measured_rtt_ms is None:
+        return
+    # `public_ip` through a proxy performs TCP + TLS + HTTP request/response (~2-3 RTTs);
+    # clamp to realistic HTTP RTT bounds so unit-test mocks (~0ms) never under-report.
+    est_rtt = max(50, min(2000, int(round(measured_rtt_ms * 0.45))))
+    if est_rtt >= 1400:
+        dl, ect = 0.05, 'slow-2g'
+    elif est_rtt >= 450:
+        dl, ect = 0.25, '2g'
+    elif est_rtt >= 270:
+        dl, ect = 1.4, '3g'
+    elif est_rtt >= 130:
+        dl, ect = 5.5, '4g'
+    else:
+        dl, ect = 10.0, '4g'
+    config.setdefault('connection.rtt', est_rtt)
+    config.setdefault('connection.downlink', dl)
+    config.setdefault('connection.effectiveType', ect)
+
+
 def context_identity(
     from_options: Dict[str, Any],
     *,
@@ -956,6 +1015,7 @@ def context_identity(
     config: Optional[Dict[str, Any]] = None,
     webgl_config: Optional[Tuple[str, str]] = None,
     webrtc_ip: Optional[str] = None,
+    network_profile: Optional[str] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -988,7 +1048,7 @@ def context_identity(
         config['timezone'] = timezone_id
     if not normalized_proxy:
         for key, value in launch.items():
-            if key == 'timezone' or key.startswith(('geolocation:', 'webrtc:')):
+            if key == 'timezone' or key.startswith(('geolocation:', 'webrtc:', 'connection.')):
                 config.setdefault(key, value)
         locale = locale or launch_languages(from_options)
     canvas_noise = 'canvas:farblingToken' in launch
@@ -1004,6 +1064,7 @@ def context_identity(
         proxy=normalized_proxy,
         block_webrtc=WEBRTC_BLOCK_SWITCH in (from_options.get('args') or []),
         webrtc_ip=webrtc_ip,
+        network_profile=network_profile,
         locale=locale,
         fingerprint=fingerprint,
         screen=None,
@@ -1536,6 +1597,7 @@ def draw_identity(
     host_canvas: Optional[Callable[[], Optional[Tuple[str, str]]]] = None,
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
+    network_profile: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Optional[List[str]], str]:
     """A whole identity: the config, its language list, and its OS.
 
@@ -1556,10 +1618,15 @@ def draw_identity(
     # ---- place: geoip, locale ---------------------------------------------
     locale_config: Dict[str, Any] = {}
     resolved_ip: Optional[str] = None
+    measured_rtt_ms: Optional[int] = None
     if geoip:
         geoip_allowed()  # Assert that geoip is allowed
         if geoip is True:
+            t_ip = time.monotonic()
             geoip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
+            elapsed_ms = int(round((time.monotonic() - t_ip) * 1000))
+            if proxy and elapsed_ms >= 20:
+                measured_rtt_ms = elapsed_ms
         reject_non_public_geoip(geoip, via_proxy=bool(proxy))
         resolved_ip = geoip
         try:
@@ -1618,6 +1685,12 @@ def draw_identity(
                 config.setdefault('webrtc:ipv4' if valid_ipv4(auto_ip) else 'webrtc:ipv6', auto_ip)
         else:
             config['webrtc:ipv4' if valid_ipv4(webrtc_ip) else 'webrtc:ipv6'] = webrtc_ip
+
+    apply_network_profile_or_rtt(
+        config,
+        network_profile=network_profile,
+        measured_rtt_ms=measured_rtt_ms,
+    )
 
     if locale:
         locale_config = {}
@@ -1842,6 +1915,7 @@ def launch_options(
     proxy: Optional[ProxyInput] = None,
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
+    network_profile: Optional[str] = None,
     license_key: Optional[str] = None,
     license_url: Optional[str] = None,
     lease: Optional[str] = None,
@@ -2179,6 +2253,7 @@ def launch_options(
         block_webrtc=block_webrtc,
         webrtc_ip=webrtc_ip,
         native_gpu=native_gpu,
+        network_profile=network_profile,
         locale=locale,
         fingerprint=fingerprint,
         screen=screen,

@@ -254,6 +254,54 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 			buildLaunchOptions(baseOpts({ nativeGpu: true })),
 		).rejects.toThrow(ValueError);
 	});
+
+	it("applies networkProfile presets and piggybacked proxy GeoIP RTT coherence", async () => {
+		const opt4g = await buildLaunchOptions(
+			baseOpts({
+				networkProfile: "4g",
+			}),
+		);
+		const cfg4g = launchConfig(opt4g);
+		expect(cfg4g["connection.rtt"]).toBe(110);
+		expect(cfg4g["connection.downlink"]).toBe(8.5);
+		expect(cfg4g["connection.effectiveType"]).toBe("4g");
+
+		const opt3g = await buildLaunchOptions(
+			baseOpts({
+				networkProfile: "3g",
+			}),
+		);
+		const cfg3g = launchConfig(opt3g);
+		expect(cfg3g["connection.rtt"]).toBe(300);
+		expect(cfg3g["connection.downlink"]).toBe(1.4);
+		expect(cfg3g["connection.effectiveType"]).toBe("3g");
+
+		await expect(
+			buildLaunchOptions(
+				baseOpts({
+					networkProfile: "invalid-net",
+				}),
+			),
+		).rejects.toThrow(/network_profile/);
+
+		utilsDeps.geoipAllowed = () => {};
+		utilsDeps.publicIp = async () => {
+			await new Promise((r) => setTimeout(r, 80));
+			return "198.51.100.4";
+		};
+		utilsDeps.getGeolocation = async () =>
+			new Geolocation(new Locale("en", "US"), -74.0, 40.7, "America/New_York");
+		const optAuto = await buildLaunchOptions(
+			baseOpts({
+				geoip: true,
+				proxy: "socks5://user:pass@198.51.100.1:1080",
+			}),
+		);
+		const cfgAuto = launchConfig(optAuto);
+		expect(cfgAuto["connection.rtt"]).toBeGreaterThanOrEqual(50);
+		expect(cfgAuto["connection.downlink"]).toBe(10);
+		expect(cfgAuto["connection.effectiveType"]).toBe("4g");
+	});
 });
 
 describe("Puppeteer integration", () => {

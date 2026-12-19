@@ -252,6 +252,7 @@ async def AsyncNewContext(
     config: Optional[Dict[str, Any]] = None,
     webgl_config: Optional[Tuple[str, str]] = None,
     webrtc_ip: Optional[str] = None,
+    network_profile: Optional[str] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -268,8 +269,8 @@ async def AsyncNewContext(
         None,
         partial(
             context_identity, launch_options_of(browser), proxy=proxy, os=os, fingerprint=fingerprint,
-            config=config, webgl_config=webgl_config, webrtc_ip=webrtc_ip, fonts=fonts,
-            custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
+            config=config, webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
+            fonts=fonts, custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
             i_know_what_im_doing=i_know_what_im_doing,
         ),
     )

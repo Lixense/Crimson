@@ -496,6 +496,17 @@ export function validateConfig(
 				);
 			}
 		}
+		if (
+			key === "connection.effectiveType" &&
+			value !== "slow-2g" &&
+			value !== "2g" &&
+			value !== "3g" &&
+			value !== "4g"
+		) {
+			throw new InvalidPropertyType(
+				"Invalid connection.effectiveType: expected one of 'slow-2g', '2g', '3g', '4g'.",
+			);
+		}
 	}
 }
 
@@ -1332,6 +1343,8 @@ export interface ContextIdentityOptions {
 	webglConfig?: [string, string] | null;
 	webrtc_ip?: string | null;
 	webrtcIp?: string | null;
+	network_profile?: string | null;
+	networkProfile?: string | null;
 	fonts?: string[] | null;
 	custom_fonts_only?: boolean | null;
 	customFontsOnly?: boolean | null;
@@ -1362,6 +1375,73 @@ export const BROWSER_KEYS = [
  * where the proxy exits, looked up through it; any other leaves from the
  * browser's address and so keeps the launch's place and languages.
  */
+export const NETWORK_PROFILE_PRESETS: Record<
+	string,
+	readonly [number, PyFloat, string]
+> = {
+	wifi: [40, new PyFloat(10.0), "4g"],
+	broadband: [25, new PyFloat(10.0), "4g"],
+	"5g": [50, new PyFloat(10.0), "4g"],
+	"4g": [110, new PyFloat(8.5), "4g"],
+	"3g": [300, new PyFloat(1.4), "3g"],
+	"2g": [850, new PyFloat(0.25), "2g"],
+	"slow-2g": [1800, new PyFloat(0.05), "slow-2g"],
+};
+
+export function applyNetworkProfileOrRtt(
+	config: Config,
+	{
+		network_profile,
+		measuredRttMs,
+	}: {
+		network_profile?: string | null;
+		measuredRttMs?: number | null;
+	},
+): void {
+	if (network_profile !== undefined && network_profile !== null) {
+		const key = String(network_profile).trim().toLowerCase();
+		if (key !== "auto") {
+			const preset = Object.hasOwn(NETWORK_PROFILE_PRESETS, key)
+				? NETWORK_PROFILE_PRESETS[key]
+				: undefined;
+			if (!preset) {
+				throw new ValueError(
+					`network_profile=${pyRepr(network_profile)}: expected 'auto' or one of ` +
+						`${Object.keys(NETWORK_PROFILE_PRESETS).sort(comparePyStr).join(", ")}`,
+				);
+			}
+			const [rttMs, dlMbps, ect] = preset;
+			setDefault(config, "connection.rtt", rttMs);
+			setDefault(config, "connection.downlink", dlMbps);
+			setDefault(config, "connection.effectiveType", ect);
+			return;
+		}
+	}
+	if (measuredRttMs === undefined || measuredRttMs === null) return;
+	const estRtt = Math.max(50, Math.min(2000, Math.round(measuredRttMs * 0.45)));
+	let dl: PyFloat;
+	let ect: string;
+	if (estRtt >= 1400) {
+		dl = new PyFloat(0.05);
+		ect = "slow-2g";
+	} else if (estRtt >= 450) {
+		dl = new PyFloat(0.25);
+		ect = "2g";
+	} else if (estRtt >= 270) {
+		dl = new PyFloat(1.4);
+		ect = "3g";
+	} else if (estRtt >= 130) {
+		dl = new PyFloat(5.5);
+		ect = "4g";
+	} else {
+		dl = new PyFloat(10.0);
+		ect = "4g";
+	}
+	setDefault(config, "connection.rtt", estRtt);
+	setDefault(config, "connection.downlink", dl);
+	setDefault(config, "connection.effectiveType", ect);
+}
+
 export async function contextIdentity(
 	fromOptions: Config,
 	{
@@ -1373,6 +1453,8 @@ export async function contextIdentity(
 		webglConfig,
 		webrtc_ip,
 		webrtcIp,
+		network_profile,
+		networkProfile,
 		fonts,
 		custom_fonts_only,
 		customFontsOnly,
@@ -1398,6 +1480,7 @@ export async function contextIdentity(
 	}
 	const resolvedWebglConfig = webgl_config ?? webglConfig;
 	const resolvedWebrtcIp = webrtc_ip ?? webrtcIp;
+	const resolvedNetworkProfile = network_profile ?? networkProfile;
 	const resolvedCustomFontsOnly = custom_fonts_only ?? customFontsOnly;
 	const resolvedTimezoneId = timezoneId ?? timezone_id;
 	const resolvedIKnow = i_know_what_im_doing ?? iKnowWhatImDoing;
@@ -1412,7 +1495,8 @@ export async function contextIdentity(
 			if (
 				key === "timezone" ||
 				key.startsWith("geolocation:") ||
-				key.startsWith("webrtc:")
+				key.startsWith("webrtc:") ||
+				key.startsWith("connection.")
 			) {
 				setDefault(config, key, value);
 			}
@@ -1433,6 +1517,7 @@ export async function contextIdentity(
 		proxy: normalizedProxy,
 		block_webrtc: (fromOptions.args ?? []).includes(WEBRTC_BLOCK_SWITCH),
 		webrtc_ip: resolvedWebrtcIp,
+		network_profile: resolvedNetworkProfile,
 		locale: contextLocale,
 		fingerprint,
 		screen: null,
@@ -2238,6 +2323,10 @@ export interface LaunchOptions {
 	native_gpu?: boolean;
 	/** CamelCase alias of `native_gpu`. */
 	nativeGpu?: boolean;
+	/** Network profile preset (`"4g"`, `"5g"`, `"wifi"`, `"broadband"`, `"3g"`, `"2g"`, `"slow-2g"`, or `"auto"`). */
+	network_profile?: string;
+	/** CamelCase alias of `network_profile`. */
+	networkProfile?: string;
 	/** License key forwarded to the browser via `CRIMSON_LICENSE_KEY`. */
 	license_key?: string;
 	/** CamelCase alias of `license_key`. */
@@ -2338,6 +2427,7 @@ export interface DrawIdentityOptions {
 	hostCanvas?: HostCanvas | null;
 	webrtc_ip?: string | null;
 	native_gpu?: boolean | null;
+	network_profile?: string | null;
 }
 
 /** Reads the (vendor, renderer) this host's canvas renders on. */
@@ -2383,6 +2473,7 @@ export async function drawIdentity(
 		hostCanvas,
 		webrtc_ip,
 		native_gpu,
+		network_profile,
 	}: DrawIdentityOptions,
 ): Promise<{ languages: string[] | null; targetOs: clienthints.OsKey }> {
 	const callerKeys = new Set(Object.keys(config));
@@ -2392,13 +2483,19 @@ export async function drawIdentity(
 	// ---- place: geoip, locale ---------------------------------------------
 	let localeConfig: Config = {};
 	let resolvedIp: string | null = null;
+	let measuredRttMs: number | null = null;
 	if (pyTruthy(geoip)) {
 		utilsDeps.geoipAllowed(); // Assert that geoip is allowed
 		let ip = geoip as string | true;
 		if (ip === true) {
+			const tIp = performance.now();
 			ip = await utilsDeps.publicIp(
 				proxy ? ProxyHelper.asString(proxy) : undefined,
 			);
+			const elapsedMs = Math.round(performance.now() - tIp);
+			if (proxy && elapsedMs >= 20) {
+				measuredRttMs = elapsedMs;
+			}
 		}
 		rejectNonPublicGeoip(ip, Boolean(proxy));
 		resolvedIp = ip;
@@ -2472,6 +2569,11 @@ export async function drawIdentity(
 			config[validIPv4(webrtc_ip) ? "webrtc:ipv4" : "webrtc:ipv6"] = webrtc_ip;
 		}
 	}
+
+	applyNetworkProfileOrRtt(config, {
+		network_profile,
+		measuredRttMs,
+	});
 
 	if (pyTruthy(locale)) {
 		localeConfig = {};
@@ -2763,6 +2865,7 @@ const CAMEL_TO_SNAKE_LAUNCH_KEYS: Readonly<Record<string, string>> = {
 	firefoxUserPrefs: "firefox_user_prefs",
 	webrtcIp: "webrtc_ip",
 	nativeGpu: "native_gpu",
+	networkProfile: "network_profile",
 	licenseKey: "license_key",
 	licenseUrl: "license_url",
 	leaseFile: "lease_file",
@@ -2840,6 +2943,7 @@ export async function launchOptions(
 		proxy,
 		webrtc_ip,
 		native_gpu,
+		network_profile,
 		license_key,
 		license_url,
 		lease,
@@ -3087,6 +3191,7 @@ export async function launchOptions(
 		block_webrtc,
 		webrtc_ip,
 		native_gpu,
+		network_profile,
 		locale,
 		fingerprint,
 		screen: screen ? toScreen(screen) : null,

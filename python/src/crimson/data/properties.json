@@ -192,6 +192,10 @@
     "type": "double"
   },
   {
+    "property": "connection.effectiveType",
+    "type": "str"
+  },
+  {
     "property": "network:ipv4Only",
     "type": "bool"
   },

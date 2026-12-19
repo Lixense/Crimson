@@ -230,6 +230,58 @@ def test_license_key_sets_crimson_license_key_env(options):
     assert launch['env']['CRIMSON_LICENSE_KEY'] == 'test-key-123'
 
 
+def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
+    import orjson
+
+    from crimson import utils
+
+    def cfg_of(opt):
+        raw = ''.join(opt['env'][k] for k in sorted(opt['env'], key=lambda k: int(k.split('_')[-1]) if k.startswith('CRIMSON_CONFIG_') else 0) if k.startswith('CRIMSON_CONFIG_'))
+        return orjson.loads(raw)
+
+    # 1. Explicit 4G network profile
+    opt_4g = options(os='windows', network_profile='4g')
+    c_4g = cfg_of(opt_4g)
+    assert c_4g['connection.rtt'] == 110
+    assert c_4g['connection.downlink'] == 8.5
+    assert c_4g['connection.effectiveType'] == '4g'
+
+    # 2. Explicit 3G network profile
+    opt_3g = options(os='windows', network_profile='3g')
+    c_3g = cfg_of(opt_3g)
+    assert c_3g['connection.rtt'] == 300
+    assert c_3g['connection.downlink'] == 1.4
+    assert c_3g['connection.effectiveType'] == '3g'
+
+    # 3. Unknown profile raises ValueError
+    with pytest.raises(ValueError, match='network_profile'):
+        options(os='windows', network_profile='invalid-net')
+
+    # 4. Piggybacked proxy GeoIP RTT measurement sets coherent connection.* keys
+    class _FakeGeo:
+        def as_config(self):
+            return {
+                'timezone': 'America/New_York',
+                'locale:language': 'en',
+                'locale:region': 'US',
+            }
+
+    ticks = iter([10.0, 10.420])  # 420ms proxy GeoIP round-trip -> ~189ms RTT (4G)
+    monkeypatch.setattr(utils.time, 'monotonic', lambda: next(ticks, 10.420))
+    monkeypatch.setattr(utils, 'public_ip', lambda proxy=None: '93.184.216.34')
+    monkeypatch.setattr(utils, 'get_geolocation', lambda ip, geoip_db=None: _FakeGeo())
+    opt_auto = options(
+        os='windows',
+        geoip=True,
+        proxy='socks5://user:pass@198.51.100.1:1080',
+        i_know_what_im_doing=True,
+    )
+    c_auto = cfg_of(opt_auto)
+    assert c_auto['connection.rtt'] == 189
+    assert c_auto['connection.downlink'] == 5.5
+    assert c_auto['connection.effectiveType'] == '4g'
+
+
 # ---- humanize actionability + per-call human_config ------------------------
 
 

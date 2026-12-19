@@ -283,6 +283,43 @@ def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
     assert c_auto['connection.effectiveType'] == '4g'
 
 
+def test_rotate_identity_and_gpu_vendor_family_rotation(options, monkeypatch):
+    import orjson
+
+    from crimson import utils
+
+    def cfg_of(opt):
+        raw = ''.join(
+            opt['env'][k]
+            for k in sorted(
+                opt['env'],
+                key=lambda k: int(k.split('_')[-1]) if k.startswith('CRIMSON_CONFIG_') else 0,
+            )
+            if k.startswith('CRIMSON_CONFIG_')
+        )
+        return orjson.loads(raw)
+
+    # rotate_identity=True skips host_gpu pinning and populates all 4 diversity tokens + cpu:pinCores
+    monkeypatch.setattr(utils, 'host_gpu', lambda *a, **kw: pytest.fail('host_gpu must not be probed'))
+    opt_rot = options(os='windows', rotate_identity=True)
+    c_rot = cfg_of(opt_rot)
+    assert len(c_rot['canvas:farblingToken']) == 32
+    assert len(c_rot['webGl:farblingToken']) == 32
+    assert len(c_rot['AudioContext:profileToken']) == 32
+    assert len(c_rot['fonts:metricToken']) == 32
+    assert c_rot['cpu:pinCores'] is True
+
+    # webgl_config="nvidia" draws an NVIDIA GPU and activates multi-identity tokens
+    opt_nv = options(os='windows', webgl_config='nvidia')
+    c_nv = cfg_of(opt_nv)
+    assert 'nvidia' in f"{c_nv['webGl:vendor']} {c_nv['webGl:renderer']}".lower()
+    assert len(c_nv['webGl:farblingToken']) == 32
+
+    # Invalid string preset raises ValueError
+    with pytest.raises(ValueError, match='webgl_config'):
+        options(os='windows', webgl_config='voodoo3dfx')
+
+
 # ---- humanize actionability + per-call human_config ------------------------
 
 

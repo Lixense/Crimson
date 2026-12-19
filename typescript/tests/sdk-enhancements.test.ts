@@ -302,6 +302,40 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 		expect(cfgAuto["connection.downlink"]).toBe(10);
 		expect(cfgAuto["connection.effectiveType"]).toBe("4g");
 	});
+
+	it("supports rotateIdentity and webglConfig vendor/random presets", async () => {
+		let tokSeq = 0;
+		utilsDeps.farblingToken = () => (++tokSeq).toString(16).padStart(32, "0");
+		utilsDeps.hostGpu = async () => {
+			throw new Error("hostGpu should not be called when rotateIdentity=true");
+		};
+		const optRot = await buildLaunchOptions(
+			baseOpts({
+				rotateIdentity: true,
+			}),
+		);
+		const cfgRot = launchConfig(optRot);
+		expect(cfgRot["canvas:farblingToken"]).toMatch(/^[0-9a-f]{32}$/);
+		expect(cfgRot["webGl:farblingToken"]).toMatch(/^[0-9a-f]{32}$/);
+		expect(cfgRot["AudioContext:profileToken"]).toMatch(/^[0-9a-f]{32}$/);
+		expect(cfgRot["fonts:metricToken"]).toMatch(/^[0-9a-f]{32}$/);
+		expect(cfgRot["cpu:pinCores"]).toBe(true);
+
+		const optNv = await buildLaunchOptions(
+			baseOpts({
+				webglConfig: "nvidia",
+			}),
+		);
+		const cfgNv = launchConfig(optNv);
+		expect(
+			`${cfgNv["webGl:vendor"]} ${cfgNv["webGl:renderer"]}`.toLowerCase(),
+		).toContain("nvidia");
+		expect(cfgNv["webGl:farblingToken"]).toMatch(/^[0-9a-f]{32}$/);
+
+		await expect(
+			buildLaunchOptions(baseOpts({ webglConfig: "voodoo3dfx" })),
+		).rejects.toThrow(/webgl_config/);
+	});
 });
 
 describe("Puppeteer integration", () => {

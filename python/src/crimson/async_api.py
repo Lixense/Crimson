@@ -155,7 +155,10 @@ async def _new_browser(
     """The browser (or persistent context), and its identity's OS."""
     if not from_options:
         # Opt-in; see the note in sync_api._launch.
-        kwargs.setdefault('pin_cpu_cores', False)
+        kwargs.setdefault(
+            'pin_cpu_cores',
+            bool(kwargs.get('rotate_identity')) or isinstance(kwargs.get('webgl_config'), str),
+        )
         from_options = await asyncio.get_running_loop().run_in_executor(
             None,
             partial(launch_options, headless=headless, debug=debug, **kwargs),
@@ -250,9 +253,10 @@ async def AsyncNewContext(
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
     config: Optional[Dict[str, Any]] = None,
-    webgl_config: Optional[Tuple[str, str]] = None,
+    webgl_config: Optional[Union[Tuple[str, str], str]] = None,
     webrtc_ip: Optional[str] = None,
     network_profile: Optional[str] = None,
+    rotate_identity: Optional[bool] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -270,7 +274,7 @@ async def AsyncNewContext(
         partial(
             context_identity, launch_options_of(browser), proxy=proxy, os=os, fingerprint=fingerprint,
             config=config, webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
-            fonts=fonts, custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
+            rotate_identity=rotate_identity, fonts=fonts, custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
             i_know_what_im_doing=i_know_what_im_doing,
         ),
     )

@@ -1333,18 +1333,22 @@ export function launchFullVersion(fromOptions: Config): string {
 	return fullVersion;
 }
 
+export type WebglConfigInput = [string, string] | string;
+
 /** What NewContext draws a context's identity from. */
 export interface ContextIdentityOptions {
 	proxy?: ProxyInput | null;
 	os?: string | null;
 	fingerprint?: Record<string, any> | null;
 	config?: Config | null;
-	webgl_config?: [string, string] | null;
-	webglConfig?: [string, string] | null;
+	webgl_config?: WebglConfigInput | null;
+	webglConfig?: WebglConfigInput | null;
 	webrtc_ip?: string | null;
 	webrtcIp?: string | null;
 	network_profile?: string | null;
 	networkProfile?: string | null;
+	rotate_identity?: boolean | null;
+	rotateIdentity?: boolean | null;
 	fonts?: string[] | null;
 	custom_fonts_only?: boolean | null;
 	customFontsOnly?: boolean | null;
@@ -1455,6 +1459,8 @@ export async function contextIdentity(
 		webrtcIp,
 		network_profile,
 		networkProfile,
+		rotate_identity,
+		rotateIdentity,
 		fonts,
 		custom_fonts_only,
 		customFontsOnly,
@@ -1481,6 +1487,7 @@ export async function contextIdentity(
 	const resolvedWebglConfig = webgl_config ?? webglConfig;
 	const resolvedWebrtcIp = webrtc_ip ?? webrtcIp;
 	const resolvedNetworkProfile = network_profile ?? networkProfile;
+	const resolvedRotateIdentity = rotate_identity ?? rotateIdentity;
 	const resolvedCustomFontsOnly = custom_fonts_only ?? customFontsOnly;
 	const resolvedTimezoneId = timezoneId ?? timezone_id;
 	const resolvedIKnow = i_know_what_im_doing ?? iKnowWhatImDoing;
@@ -1504,8 +1511,13 @@ export async function contextIdentity(
 		contextLocale = pyTruthy(locale) ? locale : launchLanguages(fromOptions);
 	}
 	const canvasNoise = "canvas:farblingToken" in launch;
+	const launchRotated = "webGl:farblingToken" in launch;
+	const effectiveRotate =
+		resolvedRotateIdentity !== undefined && resolvedRotateIdentity !== null
+			? Boolean(resolvedRotateIdentity)
+			: launchRotated || typeof resolvedWebglConfig === "string";
 	// An unfarbled canvas is the host's, so a context claims the launch's GPU
-	// (the host's, where fpgen has it) as a launch claims the host's.
+	// (the host's, where fpgen has it) unless multi-identity rotation is active.
 	const launchGpu: [string, string] = [
 		launch["webGl:vendor"],
 		launch["webGl:renderer"],
@@ -1518,6 +1530,7 @@ export async function contextIdentity(
 		block_webrtc: (fromOptions.args ?? []).includes(WEBRTC_BLOCK_SWITCH),
 		webrtc_ip: resolvedWebrtcIp,
 		network_profile: resolvedNetworkProfile,
+		rotate_identity: effectiveRotate,
 		locale: contextLocale,
 		fingerprint,
 		screen: null,
@@ -1529,8 +1542,8 @@ export async function contextIdentity(
 		i_know_what_im_doing: Boolean(resolvedIKnow),
 		browserBinary: fromOptions.executablePath,
 		launch,
-		canvas_noise: canvasNoise,
-		hostCanvas: canvasNoise ? null : async () => launchGpu,
+		canvas_noise: effectiveRotate ? true : canvasNoise,
+		hostCanvas: canvasNoise || effectiveRotate ? null : async () => launchGpu,
 	});
 	for (const key of BROWSER_KEYS) {
 		if (key in launch) config[key] = launch[key];
@@ -2042,6 +2055,55 @@ function noRecordedMachine(err: unknown): boolean {
  * constraints, so the canvas is the claimed machine's and needs no farbling
  * (drawIdentity).
  */
+const GPU_VENDOR_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
+	nvidia: ["nvidia"],
+	amd: ["amd", "radeon"],
+	intel: ["intel"],
+	apple: ["apple"],
+};
+const GPU_RANDOM_KEYWORDS = new Set(["random", "any", "rotate"]);
+
+function parseWebglConfigInput(
+	webglConfig: WebglConfigInput | null | undefined,
+): {
+	pair: [string, string] | null;
+	gpuVendor: string | null;
+	impliesRotate: boolean;
+} {
+	if (webglConfig === undefined || webglConfig === null) {
+		return { pair: null, gpuVendor: null, impliesRotate: false };
+	}
+	if (typeof webglConfig === "string") {
+		const key = webglConfig.trim().toLowerCase();
+		if (GPU_RANDOM_KEYWORDS.has(key)) {
+			return { pair: null, gpuVendor: null, impliesRotate: true };
+		}
+		if (Object.hasOwn(GPU_VENDOR_KEYWORDS, key)) {
+			return { pair: null, gpuVendor: key, impliesRotate: true };
+		}
+		throw new ValueError(
+			`webgl_config=${pyRepr(webglConfig)}: expected (vendor, renderer) tuple or one of ` +
+				`'random', 'nvidia', 'amd', 'intel', 'apple'`,
+		);
+	}
+	return {
+		pair: [webglConfig[0], webglConfig[1]],
+		gpuVendor: null,
+		impliesRotate: false,
+	};
+}
+
+function gpuMatchesVendorFamily(
+	vendor: string,
+	renderer: string,
+	family: string,
+): boolean {
+	const haystack = `${vendor} ${renderer}`.toLowerCase();
+	return (GPU_VENDOR_KEYWORDS[family] ?? []).some((tok) =>
+		haystack.includes(tok),
+	);
+}
+
 export async function drawFingerprint(
 	os: ListOrString | null | undefined,
 	screen: Screen | null | undefined,
@@ -2050,8 +2112,9 @@ export async function drawFingerprint(
 	language?: string,
 	cpu?: Record<string, string> | null,
 	hostCanvas?: HostCanvas | null,
+	gpuVendor?: string | null,
 ): Promise<Config> {
-	if (hostCanvas && !webglConfig?.length) {
+	if (hostCanvas && !webglConfig?.length && !gpuVendor) {
 		const fingerprint = await drawFingerprint(
 			os,
 			screen,
@@ -2107,6 +2170,27 @@ export async function drawFingerprint(
 			isPlainObject(value) &&
 			pyStr(value.vendor ?? null).toLowerCase() === wantedVendor &&
 			pyStr(value.renderer ?? null).toLowerCase() === wantedRenderer;
+	} else if (gpuVendor) {
+		if (
+			names.length &&
+			!names.some((name) =>
+				utilsDeps
+					.chromeGpus(name)
+					.some(([v, r]) => gpuMatchesVendorFamily(v, r, gpuVendor)),
+			)
+		) {
+			throw new ValueError(
+				`No recorded Chrome GPU matching vendor family ${pyRepr(gpuVendor)} on ${names.join(", ")}`,
+			);
+		}
+		gpu = (value) =>
+			usableGpu(value) &&
+			isPlainObject(value) &&
+			gpuMatchesVendorFamily(
+				String(value.vendor ?? ""),
+				String(value.renderer ?? ""),
+				gpuVendor,
+			);
 	} else {
 		gpu = (value) => usableGpu(value);
 	}
@@ -2236,10 +2320,11 @@ export interface LaunchOptions {
 	 * ripple at each mouse or pointer press, painted in the overlay a page
 	 * cannot read. Screenshots and a watched window show it. */
 	show_cursor?: boolean;
-	/** Use a specific WebGL vendor/renderer pair. It must be one fpgen has
-	 * recorded from Chrome on `os` (chromeGpus); the whole identity is then
-	 * drawn from a machine with that GPU. */
-	webgl_config?: [string, string];
+	/** Use a specific WebGL vendor/renderer pair, `"random"`, or a GPU vendor
+	 * family (`"nvidia"`, `"amd"`, `"intel"`, `"apple"`). */
+	webgl_config?: WebglConfigInput;
+	/** CamelCase alias of `webgl_config`. */
+	webglConfig?: WebglConfigInput;
 	/** The CPU the identity claims: {arch: "x86" | "arm", manufacturer}, either
 	 * key optional (a manufacturer implies its arch). It is Sec-CH-UA-Arch, and
 	 * the GPU is drawn from machines with that CPU. Manufacturers: windows x86
@@ -2327,6 +2412,10 @@ export interface LaunchOptions {
 	network_profile?: string;
 	/** CamelCase alias of `network_profile`. */
 	networkProfile?: string;
+	/** Rotate GPU, CPU core affinity, Canvas, WebGL readPixels, WebAudio, and TextMetrics profiles per launch. */
+	rotate_identity?: boolean;
+	/** CamelCase alias of `rotate_identity`. */
+	rotateIdentity?: boolean;
 	/** License key forwarded to the browser via `CRIMSON_LICENSE_KEY`. */
 	license_key?: string;
 	/** CamelCase alias of `license_key`. */
@@ -2399,7 +2488,7 @@ function isLaunchGeometry(key: string): boolean {
 /** What drawIdentity draws an identity from. */
 export interface DrawIdentityOptions {
 	os?: ListOrString | null;
-	webgl_config?: [string, string] | null;
+	webgl_config?: WebglConfigInput | null;
 	geoip?: string | boolean | null;
 	geoip_db?: string;
 	proxy?: ProxyConfig | null;
@@ -2428,6 +2517,7 @@ export interface DrawIdentityOptions {
 	webrtc_ip?: string | null;
 	native_gpu?: boolean | null;
 	network_profile?: string | null;
+	rotate_identity?: boolean | null;
 }
 
 /** Reads the (vendor, renderer) this host's canvas renders on. */
@@ -2474,6 +2564,7 @@ export async function drawIdentity(
 		webrtc_ip,
 		native_gpu,
 		network_profile,
+		rotate_identity,
 	}: DrawIdentityOptions,
 ): Promise<{ languages: string[] | null; targetOs: clienthints.OsKey }> {
 	const callerKeys = new Set(Object.keys(config));
@@ -2586,6 +2677,22 @@ export async function drawIdentity(
 		? config["navigator.languages"]
 		: languagesFor(localeConfig);
 
+	const {
+		pair: webglPair,
+		gpuVendor,
+		impliesRotate,
+	} = parseWebglConfigInput(webgl_config);
+	const effectiveRotate =
+		rotate_identity !== undefined && rotate_identity !== null
+			? Boolean(rotate_identity)
+			: impliesRotate;
+	if (effectiveRotate) {
+		hostCanvas = null;
+		if (!launch && (pin_cpu_cores === undefined || pin_cpu_cores === null)) {
+			pin_cpu_cores = true;
+		}
+	}
+
 	if (launch) {
 		// The window, and so the screen it sits on, is the browser's: a
 		// context's machine is drawn with the launch's screen where fpgen has
@@ -2611,10 +2718,11 @@ export async function drawIdentity(
 				osOption,
 				bound,
 				window,
-				webgl_config,
+				webglPair,
 				languages?.[0],
 				cpu,
 				hostCanvas,
+				gpuVendor,
 			);
 		try {
 			fingerprint = await draw(screen ?? displayBound);
@@ -2742,12 +2850,24 @@ export async function drawIdentity(
 	// the tell a page can see (ci/tribal-rules.yml: no-readback-noise).
 	let farble = canvas_noise;
 	if (farble === undefined || farble === null) {
-		farble = targetOs !== utilsDeps.osName();
-		if (farble)
-			LeakWarning.warn(loadWarnings().canvas_noise, i_know_what_im_doing);
+		if (effectiveRotate) {
+			farble = true;
+		} else {
+			farble = targetOs !== utilsDeps.osName();
+			if (farble)
+				LeakWarning.warn(loadWarnings().canvas_noise, i_know_what_im_doing);
+		}
 	}
 	if (farble)
 		setDefault(config, "canvas:farblingToken", utilsDeps.farblingToken());
+	if (effectiveRotate) {
+		setDefault(config, "webGl:farblingToken", utilsDeps.farblingToken());
+		setDefault(config, "AudioContext:profileToken", utilsDeps.farblingToken());
+		setDefault(config, "fonts:metricToken", utilsDeps.farblingToken());
+		if (!launch && pin_cpu_cores) {
+			setDefault(config, "cpu:pinCores", true);
+		}
+	}
 
 	// ---- geometry ----------------------------------------------------------
 	if (launch) {
@@ -2866,6 +2986,7 @@ const CAMEL_TO_SNAKE_LAUNCH_KEYS: Readonly<Record<string, string>> = {
 	webrtcIp: "webrtc_ip",
 	nativeGpu: "native_gpu",
 	networkProfile: "network_profile",
+	rotateIdentity: "rotate_identity",
 	licenseKey: "license_key",
 	licenseUrl: "license_url",
 	leaseFile: "lease_file",
@@ -2944,6 +3065,7 @@ export async function launchOptions(
 		webrtc_ip,
 		native_gpu,
 		network_profile,
+		rotate_identity,
 		license_key,
 		license_url,
 		lease,
@@ -3112,7 +3234,7 @@ export async function launchOptions(
 			typeof osOption === "string" ? [osOption] : [...(osOption as string[])],
 			allow_os_mismatch,
 		);
-	} else if (pyTruthy(webgl_config)) {
+	} else if (pyTruthy(webgl_config) && typeof webgl_config !== "string") {
 		throw new ValueError("OS must be set when using webgl_config");
 	} else if (!allow_os_mismatch) {
 		osOption = [...ALLOWED_OS_TARGETS[utilsDeps.osName()]];
@@ -3192,6 +3314,7 @@ export async function launchOptions(
 		webrtc_ip,
 		native_gpu,
 		network_profile,
+		rotate_identity,
 		locale,
 		fingerprint,
 		screen: screen ? toScreen(screen) : null,
@@ -3213,7 +3336,9 @@ export async function launchOptions(
 		hostCanvas:
 			(canvas_noise !== undefined && canvas_noise !== null) ||
 			ownedDisplay ||
-			native_gpu
+			native_gpu ||
+			rotate_identity ||
+			typeof webgl_config === "string"
 				? null
 				: () => utilsDeps.hostGpu(browserBinary, headless === true, env, args),
 	});

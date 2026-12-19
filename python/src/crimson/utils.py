@@ -1013,9 +1013,10 @@ def context_identity(
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
     config: Optional[Dict[str, Any]] = None,
-    webgl_config: Optional[Tuple[str, str]] = None,
+    webgl_config: Optional[Union[Tuple[str, str], str]] = None,
     webrtc_ip: Optional[str] = None,
     network_profile: Optional[str] = None,
+    rotate_identity: Optional[bool] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -1052,8 +1053,10 @@ def context_identity(
                 config.setdefault(key, value)
         locale = locale or launch_languages(from_options)
     canvas_noise = 'canvas:farblingToken' in launch
+    launch_rotated = 'webGl:farblingToken' in launch
+    effective_rotate = bool(rotate_identity) if rotate_identity is not None else (launch_rotated or isinstance(webgl_config, str))
     # An unfarbled canvas is the host's, so a context claims the launch's GPU
-    # (the host's, where fpgen has it) as a launch claims the host's.
+    # (the host's, where fpgen has it) unless multi-identity rotation is active.
     launch_gpu = (launch.get('webGl:vendor'), launch.get('webGl:renderer'))
     identity, languages, _ = draw_identity(
         config,
@@ -1065,6 +1068,7 @@ def context_identity(
         block_webrtc=WEBRTC_BLOCK_SWITCH in (from_options.get('args') or []),
         webrtc_ip=webrtc_ip,
         network_profile=network_profile,
+        rotate_identity=effective_rotate,
         locale=locale,
         fingerprint=fingerprint,
         screen=None,
@@ -1078,8 +1082,8 @@ def context_identity(
         i_know_what_im_doing=i_know_what_im_doing,
         browser_binary=from_options['executable_path'],
         launch=launch,
-        canvas_noise=canvas_noise,
-        host_canvas=None if canvas_noise else (lambda: launch_gpu),
+        canvas_noise=True if effective_rotate else canvas_noise,
+        host_canvas=None if (canvas_noise or effective_rotate) else (lambda: launch_gpu),
     )
     identity.update({k: launch[k] for k in BROWSER_KEYS if k in launch})
     if socks5_credentials:
@@ -1445,6 +1449,38 @@ def speaks(language: str) -> Callable[[Any], bool]:
 # What fpgen raises when no recorded machine fits the constraints.
 NO_RECORDED_MACHINE = (ValueError, RuntimeError)
 
+_GPU_VENDOR_KEYWORDS: Dict[str, Tuple[str, ...]] = {
+    'nvidia': ('nvidia',),
+    'amd': ('amd', 'radeon'),
+    'intel': ('intel',),
+    'apple': ('apple',),
+}
+_GPU_RANDOM_KEYWORDS = frozenset({'random', 'any', 'rotate'})
+
+
+def _parse_webgl_config_input(
+    webgl_config: Optional[Union[Tuple[str, str], str]],
+) -> Tuple[Optional[Tuple[str, str]], Optional[str], bool]:
+    """Normalize webgl_config into (pair, vendor_family, implies_rotate)."""
+    if webgl_config is None:
+        return None, None, False
+    if isinstance(webgl_config, str):
+        key = webgl_config.strip().lower()
+        if key in _GPU_RANDOM_KEYWORDS:
+            return None, None, True
+        if key in _GPU_VENDOR_KEYWORDS:
+            return None, key, True
+        raise ValueError(
+            f'webgl_config={webgl_config!r}: expected (vendor, renderer) tuple or one of '
+            "'random', 'nvidia', 'amd', 'intel', 'apple'"
+        )
+    return (webgl_config[0], webgl_config[1]), None, False
+
+
+def _gpu_matches_vendor_family(vendor: str, renderer: str, family: str) -> bool:
+    haystack = f'{vendor} {renderer}'.lower()
+    return any(tok in haystack for tok in _GPU_VENDOR_KEYWORDS[family])
+
 
 def draw_fingerprint(
     os: Optional[ListOrString],
@@ -1454,6 +1490,7 @@ def draw_fingerprint(
     language: Optional[str] = None,
     cpu: Optional[Dict[str, str]] = None,
     host_canvas: Optional[Callable[[], Optional[Tuple[str, str]]]] = None,
+    gpu_vendor: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Draw an fpgen Chrome fingerprint whose GPU the identity may claim.
 
@@ -1471,7 +1508,7 @@ def draw_fingerprint(
     constraints, so the canvas is the claimed machine's and needs no farbling
     (draw_identity).
     """
-    if host_canvas and not webgl_config:
+    if host_canvas and not webgl_config and not gpu_vendor:
         fingerprint = draw_fingerprint(os, screen, window, None, language, cpu)
         host = host_canvas() if fingerprint_os(fingerprint) == OS_NAME else None
         if host not in chrome_gpus(OS_NAMES[OS_NAME]):
@@ -1499,6 +1536,21 @@ def draw_fingerprint(
             return isinstance(value, dict) and (
                 str(value.get('vendor')).lower(), str(value.get('renderer')).lower()
             ) == wanted
+
+    elif gpu_vendor:
+        if names and not any(
+            _gpu_matches_vendor_family(v, r, gpu_vendor)
+            for name in names
+            for (v, r) in chrome_gpus(name)
+        ):
+            raise ValueError(
+                f'No recorded Chrome GPU matching vendor family {gpu_vendor!r} on {", ".join(names)}'
+            )
+
+        def gpu(value: Any) -> bool:
+            return usable_gpu(value) and isinstance(value, dict) and _gpu_matches_vendor_family(
+                str(value.get('vendor') or ''), str(value.get('renderer') or ''), gpu_vendor
+            )
 
     else:
         gpu = usable_gpu
@@ -1572,7 +1624,7 @@ def draw_identity(
     config: Dict[str, Any],
     *,
     os: Optional[ListOrString],
-    webgl_config: Optional[Tuple[str, str]],
+    webgl_config: Optional[Union[Tuple[str, str], str]],
     geoip: Optional[Union[str, bool]],
     geoip_db: Optional[str],
     proxy: Optional[Dict[str, str]],
@@ -1598,6 +1650,7 @@ def draw_identity(
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
     network_profile: Optional[str] = None,
+    rotate_identity: Optional[bool] = None,
 ) -> Tuple[Dict[str, Any], Optional[List[str]], str]:
     """A whole identity: the config, its language list, and its OS.
 
@@ -1700,6 +1753,13 @@ def draw_identity(
     # context swaps the pref's list, and a pinned copy would then disagree.
     languages = config.get('navigator.languages') or languages_for(locale_config)
 
+    webgl_pair, gpu_vendor, implies_rotate = _parse_webgl_config_input(webgl_config)
+    effective_rotate = bool(rotate_identity) if rotate_identity is not None else implies_rotate
+    if effective_rotate:
+        host_canvas = None
+        if launch is None and pin_cpu_cores is None:
+            pin_cpu_cores = True
+
     # A caller who names the user agent themselves has pinned the identity.
     if launch is not None:
         # The window, and so the screen it sits on, is the browser's: a
@@ -1713,8 +1773,9 @@ def draw_identity(
         window = None
     if fingerprint is None and 'navigator.userAgent' not in config:
         draw = partial(
-            draw_fingerprint, os, window=window, webgl_config=webgl_config,
+            draw_fingerprint, os, window=window, webgl_config=webgl_pair,
             language=languages[0] if languages else None, cpu=cpu, host_canvas=host_canvas,
+            gpu_vendor=gpu_vendor,
         )
         try:
             fingerprint = draw(screen or display_bound)
@@ -1805,16 +1866,26 @@ def draw_identity(
     if colors:
         config.setdefault('systemColors', dict(colors))
 
-    # ---- canvas ------------------------------------------------------------
+    # ---- canvas & multi-identity profiles ----------------------------------
     # Canvas pixels are the host's rendering. On another OS Brave's farbling
     # (patch 0047) hides the host's hash; on the host's OS farbling is itself
-    # the tell a page can see (ci/tribal-rules.yml: no-readback-noise).
+    # the tell a page can see (ci/tribal-rules.yml: no-readback-noise) unless
+    # the caller explicitly opted into multi-identity rotation.
     if canvas_noise is None:
-        canvas_noise = target_os != OS_NAME
-        if canvas_noise:
-            LeakWarning.warn(WARNINGS_DATA['canvas_noise'], i_know_what_im_doing)
+        if effective_rotate:
+            canvas_noise = True
+        else:
+            canvas_noise = target_os != OS_NAME
+            if canvas_noise:
+                LeakWarning.warn(WARNINGS_DATA['canvas_noise'], i_know_what_im_doing)
     if canvas_noise:
         config.setdefault('canvas:farblingToken', secrets.token_hex(16))
+    if effective_rotate:
+        config.setdefault('webGl:farblingToken', secrets.token_hex(16))
+        config.setdefault('AudioContext:profileToken', secrets.token_hex(16))
+        config.setdefault('fonts:metricToken', secrets.token_hex(16))
+        if launch is None and pin_cpu_cores:
+            config.setdefault('cpu:pinCores', True)
 
     # ---- geometry ----------------------------------------------------------
     if launch is not None:
@@ -1888,7 +1959,7 @@ def launch_options(
     disable_coop: Optional[bool] = None,
     instant_animations: Optional[bool] = None,
     show_cursor: Optional[bool] = None,
-    webgl_config: Optional[Tuple[str, str]] = None,
+    webgl_config: Optional[Union[Tuple[str, str], str]] = None,
     cpu: Optional[Dict[str, str]] = None,
     geoip: Optional[Union[str, bool]] = None,
     geoip_db: Optional[str] = None,
@@ -1916,6 +1987,7 @@ def launch_options(
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
     network_profile: Optional[str] = None,
+    rotate_identity: Optional[bool] = None,
     license_key: Optional[str] = None,
     license_url: Optional[str] = None,
     lease: Optional[str] = None,
@@ -2195,7 +2267,7 @@ def launch_options(
     if os:
         check_valid_os(os)
         check_os_policy([os] if isinstance(os, str) else list(os), allow_os_mismatch)
-    elif webgl_config:
+    elif webgl_config and not isinstance(webgl_config, str):
         raise ValueError('OS must be set when using webgl_config')
     elif not allow_os_mismatch:
         os = list(ALLOWED_OS_TARGETS[OS_NAME])
@@ -2254,6 +2326,7 @@ def launch_options(
         webrtc_ip=webrtc_ip,
         native_gpu=native_gpu,
         network_profile=network_profile,
+        rotate_identity=rotate_identity,
         locale=locale,
         fingerprint=fingerprint,
         screen=screen,
@@ -2272,7 +2345,7 @@ def launch_options(
         canvas_noise=canvas_noise,
         # A display the launcher owns is sized to the identity, so it cannot
         # render the probe before the draw. Native GPU passthrough needs no probe.
-        host_canvas=None if canvas_noise is not None or owned_display or native_gpu else (
+        host_canvas=None if canvas_noise is not None or owned_display or native_gpu or rotate_identity or isinstance(webgl_config, str) else (
             lambda: host_gpu(browser_binary, headless is True, env, args)
         ),
     )

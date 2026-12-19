@@ -151,7 +151,13 @@ export async function NewBrowser(
 			// and does nothing on macOS. Off, the host's own snapped count is
 			// reported, so reported and measurable still agree.
 			const pinSetting = kwargs.pin_cpu_cores ?? kwargs.pinCpuCores;
-			if (pinSetting === undefined) kwargs.pin_cpu_cores = false;
+			if (pinSetting === undefined) {
+				kwargs.pin_cpu_cores = Boolean(
+					kwargs.rotate_identity ??
+						kwargs.rotateIdentity ??
+						typeof (kwargs.webgl_config ?? kwargs.webglConfig) === "string",
+				);
+			}
 			fromOptions = await launchOptions({
 				...kwargs,
 				headless: headlessBool,
@@ -326,6 +332,8 @@ export async function NewContext(
 		webrtcIp,
 		network_profile,
 		networkProfile,
+		rotate_identity,
+		rotateIdentity,
 		fonts,
 		custom_fonts_only,
 		customFontsOnly,
@@ -348,6 +356,7 @@ export async function NewContext(
 			webgl_config: webgl_config ?? webglConfig,
 			webrtc_ip: webrtc_ip ?? webrtcIp,
 			network_profile: network_profile ?? networkProfile,
+			rotate_identity: rotate_identity ?? rotateIdentity,
 			fonts,
 			custom_fonts_only: custom_fonts_only ?? customFontsOnly,
 			locale,

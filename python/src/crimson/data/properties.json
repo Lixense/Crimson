@@ -168,12 +168,24 @@
     "type": "str"
   },
   {
+    "property": "webGl:farblingToken",
+    "type": "str"
+  },
+  {
     "property": "cpu:identity",
     "type": "str"
   },
   {
+    "property": "cpu:pinCores",
+    "type": "bool"
+  },
+  {
     "property": "AudioContext:sampleRate",
     "type": "uint"
+  },
+  {
+    "property": "AudioContext:profileToken",
+    "type": "str"
   },
   {
     "property": "AudioContext:outputLatency",
@@ -246,6 +258,10 @@
   {
     "property": "fonts",
     "type": "array"
+  },
+  {
+    "property": "fonts:metricToken",
+    "type": "str"
   },
   {
     "property": "timezone",

@@ -74,7 +74,7 @@ from .licensing import (
     seal_config_chunks,
     write_lease_file_atomic,
 )
-from camoucore.ip import Proxy, public_ip, public_ipv6, valid_ipv4
+from camoucore.ip import Proxy, public_ip, public_ipv6, valid_ipv4, valid_ipv6
 from camoucore.locales import handle_locales
 from .product import PRODUCT
 from .pkgman import (
@@ -1459,6 +1459,20 @@ _GPU_VENDOR_KEYWORDS: Dict[str, Tuple[str, ...]] = {
 _GPU_RANDOM_KEYWORDS = frozenset({'random', 'any', 'rotate'})
 
 
+def _is_loopback_proxy(server: str) -> bool:
+    raw = str(server or '').strip()
+    if not raw:
+        return False
+    parsed = urlsplit(raw if '://' in raw else f'http://{raw}')
+    host = (parsed.hostname or '').strip().lower()
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _parse_webgl_config_input(
     webgl_config: Optional[Union[Tuple[str, str], str]],
 ) -> Tuple[Optional[Tuple[str, str]], Optional[str], bool]:
@@ -1474,6 +1488,16 @@ def _parse_webgl_config_input(
         raise ValueError(
             f'webgl_config={webgl_config!r}: expected (vendor, renderer) tuple or one of '
             "'random', 'nvidia', 'amd', 'intel', 'apple'"
+        )
+    if (
+        isinstance(webgl_config, (bytes, bytearray))
+        or not isinstance(webgl_config, Sequence)
+        or len(webgl_config) != 2
+        or not all(isinstance(part, str) and part.strip() for part in webgl_config)
+    ):
+        raise ValueError(
+            f'webgl_config={webgl_config!r}: expected a 2-tuple of non-empty (vendor, renderer) strings '
+            "or one of 'random', 'nvidia', 'amd', 'intel', 'apple'"
         )
     return (webgl_config[0], webgl_config[1]), None, False
 
@@ -1549,8 +1573,13 @@ def draw_fingerprint(
             )
 
         def gpu(value: Any) -> bool:
-            return usable_gpu(value) and isinstance(value, dict) and _gpu_matches_vendor_family(
-                str(value.get('vendor') or ''), str(value.get('renderer') or ''), gpu_vendor
+            return (
+                usable_gpu(value)
+                and (not names or any(usable_gpu(value, name) for name in names))
+                and isinstance(value, dict)
+                and _gpu_matches_vendor_family(
+                    str(value.get('vendor') or ''), str(value.get('renderer') or ''), gpu_vendor
+                )
             )
 
     else:
@@ -1723,8 +1752,7 @@ def draw_identity(
             config.setdefault('webrtc:ipv4' if valid_ipv4(geoip) else 'webrtc:ipv6', geoip)
     elif (
         proxy
-        and 'localhost' not in proxy.get('server', '')
-        and '127.0.0.1' not in proxy.get('server', '')
+        and not _is_loopback_proxy(proxy.get('server', ''))
         and not is_domain_set(config, 'geolocation:')
     ):
         # This is a very bad idea; the warning cannot be silenced.
@@ -1736,8 +1764,11 @@ def draw_identity(
                 auto_ip = resolved_ip
                 if auto_ip is None:
                     auto_ip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
+                reject_non_public_geoip(auto_ip, via_proxy=bool(proxy))
                 config.setdefault('webrtc:ipv4' if valid_ipv4(auto_ip) else 'webrtc:ipv6', auto_ip)
         else:
+            if not (isinstance(webrtc_ip, str) and (valid_ipv4(webrtc_ip) or valid_ipv6(webrtc_ip))):
+                raise ValueError(f'webrtc_ip must be a valid IPv4/IPv6 address or "auto", got {webrtc_ip!r}')
             config['webrtc:ipv4' if valid_ipv4(webrtc_ip) else 'webrtc:ipv6'] = webrtc_ip
 
     apply_network_profile_or_rtt(

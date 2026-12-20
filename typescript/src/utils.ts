@@ -20,6 +20,7 @@ import {
 	publicIP,
 	publicIPv6,
 	validIPv4,
+	validIPv6,
 } from "camoucore/ip.js";
 import { handleLocales } from "camoucore/locales.js";
 import { VirtualDisplay } from "camoucore/virtdisplay.js";
@@ -90,6 +91,7 @@ import {
 import { PRODUCT } from "./product.js";
 import {
 	comparePyStr,
+	isDangerousObjectKey,
 	isPlainObject,
 	num,
 	orjsonDumps,
@@ -99,6 +101,7 @@ import {
 	pyStrRepr,
 	pyTruthy,
 	pyTypeName,
+	stripDangerousKeys,
 } from "./pycompat.js";
 import {
 	auditSwitches,
@@ -846,14 +849,17 @@ export function writeChromiumPrefs(userDataDir: string, prefs: Config): string {
 	}
 	const merge = (target: Config, source: Config): void => {
 		for (const [key, value] of Object.entries(source)) {
+			if (isDangerousObjectKey(key)) continue;
 			if (isPlainObject(value) && isPlainObject(target[key]))
 				merge(target[key], value);
-			else target[key] = value;
+			else target[key] = stripDangerousKeys(value);
 		}
 	};
 	for (const [key, value] of Object.entries(prefs)) {
+		const parts = key.split(".");
+		if (parts.some((part) => isDangerousObjectKey(part))) continue;
 		let nested: any = value;
-		for (const part of key.split(".").reverse()) nested = { [part]: nested };
+		for (const part of parts.reverse()) nested = { [part]: nested };
 		merge(current, nested);
 	}
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -2064,6 +2070,25 @@ const GPU_VENDOR_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
 };
 const GPU_RANDOM_KEYWORDS = new Set(["random", "any", "rotate"]);
 
+function isLoopbackProxy(server: string): boolean {
+	const raw = String(server ?? "").trim();
+	if (!raw) return false;
+	try {
+		const parsed = new URL(raw.includes("://") ? raw : `http://${raw}`);
+		const host = parsed.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+		if (host === "localhost" || host === "::1") return true;
+		if (net.isIP(host) === 4) {
+			return host.startsWith("127.");
+		}
+		if (net.isIP(host) === 6) {
+			return /^(?:0{1,4}:){7}0{0,3}1$/.test(host) || /^::0*1$/.test(host);
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 export function parseWebglConfigInput(
 	webglConfig: WebglConfigInput | null | undefined,
 ): {
@@ -2085,6 +2110,19 @@ export function parseWebglConfigInput(
 		throw new ValueError(
 			`webgl_config=${pyRepr(webglConfig)}: expected (vendor, renderer) tuple or one of ` +
 				`'random', 'nvidia', 'amd', 'intel', 'apple'`,
+		);
+	}
+	if (
+		!Array.isArray(webglConfig) ||
+		webglConfig.length !== 2 ||
+		typeof webglConfig[0] !== "string" ||
+		!webglConfig[0].trim() ||
+		typeof webglConfig[1] !== "string" ||
+		!webglConfig[1].trim()
+	) {
+		throw new ValueError(
+			`webgl_config=${pyRepr(webglConfig)}: expected a 2-tuple of non-empty (vendor, renderer) strings ` +
+				`or one of 'random', 'nvidia', 'amd', 'intel', 'apple'`,
 		);
 	}
 	return {
@@ -2186,6 +2224,7 @@ export async function drawFingerprint(
 		}
 		gpu = (value) =>
 			usableGpu(value) &&
+			(names.length === 0 || names.some((name) => usableGpu(value, name))) &&
 			isPlainObject(value) &&
 			gpuMatchesVendorFamily(
 				String(value.vendor ?? ""),
@@ -2635,8 +2674,7 @@ export async function drawIdentity(
 			setDefault(config, validIPv4(ip) ? "webrtc:ipv4" : "webrtc:ipv6", ip);
 	} else if (
 		pyTruthy(proxy) &&
-		!String(proxy?.server ?? "").includes("localhost") &&
-		!String(proxy?.server ?? "").includes("127.0.0.1") &&
+		!isLoopbackProxy(String(proxy?.server ?? "")) &&
 		!isDomainSet(config, "geolocation:")
 	) {
 		// This is a very bad idea; the warning cannot be silenced.
@@ -2651,6 +2689,7 @@ export async function drawIdentity(
 					(await utilsDeps.publicIp(
 						proxy ? ProxyHelper.asString(proxy) : undefined,
 					));
+				rejectNonPublicGeoip(autoIp, Boolean(proxy));
 				setDefault(
 					config,
 					validIPv4(autoIp) ? "webrtc:ipv4" : "webrtc:ipv6",
@@ -2658,6 +2697,14 @@ export async function drawIdentity(
 				);
 			}
 		} else {
+			if (
+				typeof webrtc_ip !== "string" ||
+				(!validIPv4(webrtc_ip) && !validIPv6(webrtc_ip))
+			) {
+				throw new ValueError(
+					`webrtc_ip must be a valid IPv4/IPv6 address or "auto", got ${pyRepr(webrtc_ip)}`,
+				);
+			}
 			config[validIPv4(webrtc_ip) ? "webrtc:ipv4" : "webrtc:ipv6"] = webrtc_ip;
 		}
 	}

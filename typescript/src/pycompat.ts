@@ -160,6 +160,32 @@ export function isPlainObject(value: unknown): value is Record<string, any> {
 	return proto === Object.prototype || proto === null;
 }
 
+const DANGEROUS_OBJECT_KEYS = new Set([
+	"__proto__",
+	"constructor",
+	"prototype",
+]);
+
+/** Return whether `key` can mutate object prototypes when assigned. */
+export function isDangerousObjectKey(key: string): boolean {
+	return DANGEROUS_OBJECT_KEYS.has(key);
+}
+
+/** Recursively copy a JSON-like value, dropping prototype-pollution keys. */
+export function stripDangerousKeys<T>(value: T): T {
+	if (Array.isArray(value)) {
+		return value.map((item) => stripDangerousKeys(item)) as unknown as T;
+	}
+	if (!isPlainObject(value)) return value;
+	const out: Record<string, any> = {};
+	for (const [k, v] of Object.entries(value)) {
+		if (!DANGEROUS_OBJECT_KEYS.has(k)) {
+			out[k] = stripDangerousKeys(v);
+		}
+	}
+	return out as T;
+}
+
 /** Python truthiness of a JSON-like value. */
 export function pyTruthy(value: unknown): boolean {
 	if (value === null || value === undefined) return false;

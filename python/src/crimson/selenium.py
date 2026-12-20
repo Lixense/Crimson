@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+import warnings
 
 from .licensing import (
     discard_lease_heartbeat_plan,
@@ -103,6 +104,14 @@ def build_selenium_spec(
         arguments.append(f"--proxy-server={proxy['server']}")
         if proxy.get('bypass'):
             arguments.append(f"--proxy-bypass-list={proxy['bypass']}")
+        if (proxy.get('username') or proxy.get('password')) and not str(proxy['server']).lower().startswith('socks5'):
+            warnings.warn(
+                'HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium '
+                'and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via '
+                'CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     resolved_user_data_dir = built.get('user_data_dir')
     if resolved_user_data_dir and not any(a.startswith('--user-data-dir=') for a in arguments):

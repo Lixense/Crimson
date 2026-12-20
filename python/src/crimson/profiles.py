@@ -830,6 +830,14 @@ class CrimsonProfile:
             opts.setdefault('i_know_what_im_doing', True)
 
         merged_config.update(copy.deepcopy(self.config))
+        override_os = kwargs.get('os')
+        os_changed = bool(
+            override_os is not None
+            and self.os is not None
+            and OS_KEYS.get(str(override_os).lower()) != OS_KEYS.get(self.os.lower())
+        )
+        if has_webgl_override or os_changed:
+            _strip_stale_config_keys(merged_config, strip_gpu=True, strip_os=os_changed)
         saved_cfg_ua = merged_config.get('navigator.userAgent')
         if isinstance(saved_cfg_ua, str) and non_chrome_ua_token(saved_cfg_ua):
             merged_config['navigator.userAgent'] = retarget_user_agent(saved_cfg_ua)
@@ -986,10 +994,51 @@ def _copy_user_data(src: Path, dst: Path) -> None:
             shutil.copy2(src_file, target_root / filename)
 
 
+_MAX_ARCHIVE_JSON_BYTES = 16 * 1024 * 1024
+_MAX_ZIP_ENTRIES = 10_000
+_MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
+_MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024
+_MAX_ZIP_PROFILE_JSON_BYTES = 16 * 1024 * 1024
+_MAX_ZIP_COMPRESSION_RATIO = 100
+_GPU_CONFIG_PREFIXES = ('webGl:', 'webGl2:', 'webGpu:')
+_OS_CONFIG_KEYS = frozenset({'navigator.userAgent', 'navigator.platform', 'fonts', 'voices'})
+
+
+def _strip_stale_config_keys(cfg: Dict[str, Any], *, strip_gpu: bool, strip_os: bool) -> None:
+    if not strip_gpu and not strip_os:
+        return
+    for key in list(cfg):
+        if strip_gpu and key.startswith(_GPU_CONFIG_PREFIXES):
+            del cfg[key]
+        elif strip_os and (key in _OS_CONFIG_KEYS or key.startswith('userAgentData.')):
+            del cfg[key]
+
+
+def _swap_dir_atomic(staging_dir: Path, target_dir: Path) -> None:
+    backup_dir: Optional[Path] = None
+    if target_dir.exists() or target_dir.is_symlink():
+        if target_dir.is_symlink():
+            raise ValueError(f'Refusing to overwrite symlink profile directory: {target_dir}')
+        backup_dir = target_dir.parent / f'.backup-{target_dir.name}-{secrets.token_hex(4)}'
+        os.replace(str(target_dir), str(backup_dir))
+    try:
+        os.replace(str(staging_dir), str(target_dir))
+    except BaseException:
+        if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+            os.replace(str(backup_dir), str(target_dir))
+        raise
+    if backup_dir is not None:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def _validate_archive_member(member: zipfile.ZipInfo) -> Optional[Path]:
     raw_name = member.filename.replace('\\', '/')
+    if '\x00' in raw_name or ':' in raw_name:
+        raise ValueError(f'Unsafe archive entry path: {member.filename!r}')
     if raw_name.startswith('/') or re.match(r'^[A-Za-z]:', raw_name):
         raise ValueError(f'Unsafe archive entry path: {member.filename!r}')
+    if member.flag_bits & 0x1:
+        raise ValueError(f'Encrypted entry not permitted in profile archive: {member.filename!r}')
     # Reject symlinks stored inside zip archives (Unix mode S_IFLNK = 0o120000).
     if (member.external_attr >> 16) & 0o170000 == 0o120000:
         raise ValueError(f'Symlink entry not permitted in profile archive: {member.filename!r}')
@@ -1103,13 +1152,26 @@ class ProfileManager:
 
             if identity is not None:
                 imported = import_identity(identity)
-                resolved_os = os or str(imported['os'])
+                imported_os = str(imported['os'])
+                if os is not None and OS_KEYS.get(os.lower()) != OS_KEYS.get(imported_os.lower()):
+                    raise ValueError(
+                        f"Profile os={os!r} conflicts with imported identity os={imported_os!r}"
+                    )
+                resolved_os = os or imported_os
                 check_valid_os(resolved_os)
                 effective_rotate = effective_rotate or bool(imported.get('rotate_identity'))
                 pinned_fp = copy.deepcopy(fingerprint) if fingerprint is not None else None
                 base_id_cfg = dict(imported['config'])
                 if config:
                     base_id_cfg.update(copy.deepcopy(config))
+                fatal_violations = [
+                    v for v in coherence.validate(base_id_cfg, OS_KEYS[resolved_os])
+                    if v.rule in coherence.FATAL_RULES
+                ]
+                if fatal_violations:
+                    raise ValueError(
+                        f"Imported identity violates coherence for os={resolved_os!r}: {fatal_violations[0].detail}"
+                    )
                 pinned_identity = export_identity(base_id_cfg)
                 pinned_identity['os'] = resolved_os
                 if effective_rotate:
@@ -1229,7 +1291,7 @@ class ProfileManager:
         needle = search.strip().lower() if isinstance(search, str) and search.strip() else None
         profiles: List[CrimsonProfile] = []
         for entry in sorted(self.profiles_dir.iterdir(), key=lambda p: p.name):
-            if not entry.is_dir():
+            if entry.is_symlink() or not entry.is_dir():
                 continue
             metadata_path = entry / 'profile.json'
             if not metadata_path.is_file():
@@ -1262,8 +1324,10 @@ class ProfileManager:
     def delete(self, profile_id: str, *, force: bool = False) -> bool:
         """Delete a profile directory. Refuses if locked unless ``force=True``."""
         profile_dir = _resolve_profile_dir(self.profiles_dir, profile_id)
-        if not profile_dir.exists():
+        if not profile_dir.exists() and not profile_dir.is_symlink():
             return False
+        if profile_dir.is_symlink():
+            raise ValueError(f'Refusing to delete symlink profile directory: {profile_dir}')
         lock: Optional[ProfileLock] = None
         if not force:
             lock = ProfileLock(profile_id, profile_dir / 'profile.lock').acquire()
@@ -1296,6 +1360,7 @@ class ProfileManager:
         with source.acquire_lock():
             cloned_config = copy.deepcopy(source.config)
             if regenerate_fingerprint:
+                _strip_stale_config_keys(cloned_config, strip_gpu=True, strip_os=False)
                 new_fp = self._draw_profile_fingerprint(
                     target_os=source.os or OS_NAMES[OS_NAME],
                     screen=_deserialize_screen(source.screen),
@@ -1465,9 +1530,7 @@ class ProfileManager:
             meta['profile_id'] = resolved_id
             imported = CrimsonProfile.from_dict(meta, staging_dir)
             imported.save()
-            if target_dir.exists():
-                shutil.rmtree(target_dir)
-            os.replace(str(staging_dir), str(target_dir))
+            _swap_dir_atomic(staging_dir, target_dir)
             imported.profile_dir = target_dir
             return imported
         except BaseException:
@@ -1499,8 +1562,11 @@ class ProfileManager:
         if not src.is_file():
             raise FileNotFoundError(f'Profile archive not found: {src}')
 
-        head = src.read_bytes()[:4]
+        with open(src, 'rb') as fh:
+            head = fh.read(4)
         if head != b'PK\x03\x04' and head != b'PK\x05\x06':
+            if src.stat().st_size > _MAX_ARCHIVE_JSON_BYTES:
+                raise ValueError(f'JSON profile archive exceeds {_MAX_ARCHIVE_JSON_BYTES} bytes')
             raw_json = json.loads(src.read_text(encoding='utf-8'))
             if not isinstance(raw_json, Mapping):
                 raise ValueError('JSON profile archive must contain a JSON object')
@@ -1511,9 +1577,16 @@ class ProfileManager:
                 passphrase=passphrase,
             )
 
+        if src.stat().st_size > _MAX_ZIP_TOTAL_BYTES:
+            raise ValueError(f'Profile archive exceeds maximum size ({_MAX_ZIP_TOTAL_BYTES} bytes)')
+
         with zipfile.ZipFile(src, 'r') as zf:
             members = zf.infolist()
+            if len(members) > _MAX_ZIP_ENTRIES:
+                raise ValueError(f'Profile archive exceeds maximum entry count ({_MAX_ZIP_ENTRIES})')
             validated: List[Tuple[zipfile.ZipInfo, Path]] = []
+            seen_paths: set[str] = set()
+            total_declared_bytes = 0
             meta_info: Optional[zipfile.ZipInfo] = None
             for info in members:
                 if info.is_dir():
@@ -1523,16 +1596,36 @@ class ProfileManager:
                 rel = _validate_archive_member(info)
                 if rel is None:
                     continue
+                rel_key = rel.as_posix().lower()
+                if rel_key in seen_paths:
+                    raise ValueError(f'Duplicate entry in profile archive: {info.filename!r}')
+                seen_paths.add(rel_key)
+                if info.file_size < 0 or info.file_size > _MAX_ZIP_ENTRY_BYTES:
+                    raise ValueError(f'Archive entry exceeds size limit: {info.filename!r}')
+                if info.file_size > 1024 * 1024:
+                    if info.compress_size <= 0 or info.file_size > info.compress_size * _MAX_ZIP_COMPRESSION_RATIO:
+                        raise ValueError(f'Archive entry exceeds compression ratio limit: {info.filename!r}')
+                total_declared_bytes += info.file_size
+                if total_declared_bytes > _MAX_ZIP_TOTAL_BYTES:
+                    raise ValueError(f'Profile archive exceeds maximum extracted size ({_MAX_ZIP_TOTAL_BYTES} bytes)')
                 if rel == Path('profile.json'):
+                    if info.file_size > _MAX_ZIP_PROFILE_JSON_BYTES:
+                        raise ValueError(f'profile.json exceeds {_MAX_ZIP_PROFILE_JSON_BYTES} bytes')
                     meta_info = info
                 validated.append((info, rel))
 
             if meta_info is None:
                 raise ValueError('Profile archive is missing profile.json')
-            raw_meta = json.loads(zf.read(meta_info).decode('utf-8'))
+            with zf.open(meta_info, 'r') as meta_fh:
+                meta_bytes = meta_fh.read(_MAX_ZIP_PROFILE_JSON_BYTES + 1)
+            if len(meta_bytes) > _MAX_ZIP_PROFILE_JSON_BYTES:
+                raise ValueError(f'profile.json exceeds {_MAX_ZIP_PROFILE_JSON_BYTES} bytes')
+            raw_meta = json.loads(meta_bytes.decode('utf-8'))
             if not isinstance(raw_meta, dict):
                 raise ValueError('profile.json in archive must be a JSON object')
 
+            if isinstance(raw_meta.get('identity'), Mapping):
+                import_identity(raw_meta['identity'])
             if isinstance(raw_meta.get('session_state'), Mapping):
                 sess = raw_meta['session_state']
                 if (sess.get('encrypted') or sess.get('format') == ENCRYPTED_SESSION_FORMAT) and passphrase is not None:
@@ -1553,21 +1646,29 @@ class ProfileManager:
             try:
                 (staging_dir / 'user_data').mkdir(parents=True, exist_ok=True)
                 staging_root = staging_dir.resolve()
+                total_extracted = 0
                 for info, rel in validated:
                     dest_file = (staging_root / rel).resolve()
                     if not dest_file.is_relative_to(staging_root):
                         raise ValueError(f'Unsafe archive entry path: {info.filename!r}')
                     dest_file.parent.mkdir(parents=True, exist_ok=True)
+                    entry_written = 0
                     with zf.open(info, 'r') as src_fh, open(dest_file, 'wb') as dst_fh:
-                        shutil.copyfileobj(src_fh, dst_fh)
+                        while True:
+                            chunk = src_fh.read(65536)
+                            if not chunk:
+                                break
+                            entry_written += len(chunk)
+                            total_extracted += len(chunk)
+                            if entry_written > _MAX_ZIP_ENTRY_BYTES or total_extracted > _MAX_ZIP_TOTAL_BYTES:
+                                raise ValueError(f'Profile archive exceeded extracted size limit on {info.filename!r}')
+                            dst_fh.write(chunk)
 
                 raw_meta['profile_id'] = resolved_id
                 imported = CrimsonProfile.from_dict(raw_meta, staging_dir)
                 imported.save()
 
-                if target_dir.exists():
-                    shutil.rmtree(target_dir)
-                os.replace(str(staging_dir), str(target_dir))
+                _swap_dir_atomic(staging_dir, target_dir)
                 imported.profile_dir = target_dir
                 return imported
             except BaseException:

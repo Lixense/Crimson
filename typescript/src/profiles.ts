@@ -35,7 +35,7 @@ import {
 	type ScreenBounds,
 } from "./fingerprints.js";
 import { INSTALL_DIR, OS_NAME } from "./paths.js";
-import { isPlainObject } from "./pycompat.js";
+import { isPlainObject, stripDangerousKeys } from "./pycompat.js";
 import {
 	decryptSessionState,
 	ENCRYPTED_SESSION_FORMAT,
@@ -370,6 +370,72 @@ function isLockStale(
 	return !isPidAlive(meta.pid);
 }
 
+const MAX_ARCHIVE_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 10_000;
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
+const MAX_ZIP_PROFILE_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO = 100;
+const GPU_CONFIG_PREFIXES = ["webGl:", "webGl2:", "webGpu:"];
+const OS_CONFIG_KEYS = new Set([
+	"navigator.userAgent",
+	"navigator.platform",
+	"fonts",
+	"voices",
+]);
+
+function stripStaleConfigKeys(
+	cfg: Record<string, any>,
+	stripGpu: boolean,
+	stripOs: boolean,
+): void {
+	if (!stripGpu && !stripOs) return;
+	for (const key of Object.keys(cfg)) {
+		if (stripGpu && GPU_CONFIG_PREFIXES.some((p) => key.startsWith(p))) {
+			delete cfg[key];
+		} else if (
+			stripOs &&
+			(OS_CONFIG_KEYS.has(key) || key.startsWith("userAgentData."))
+		) {
+			delete cfg[key];
+		}
+	}
+}
+
+function swapDirAtomic(stagingDir: string, targetDir: string): void {
+	let backupDir: string | null = null;
+	let targetExists = false;
+	try {
+		const st = fs.lstatSync(targetDir);
+		if (st.isSymbolicLink()) {
+			throw new ValueError(
+				`Refusing to overwrite symlink profile directory: ${targetDir}`,
+			);
+		}
+		targetExists = true;
+	} catch (err) {
+		if (err instanceof ValueError) throw err;
+	}
+	if (targetExists) {
+		backupDir = path.join(
+			path.dirname(targetDir),
+			`.backup-${path.basename(targetDir)}-${randomBytes(4).toString("hex")}`,
+		);
+		fs.renameSync(targetDir, backupDir);
+	}
+	try {
+		fs.renameSync(stagingDir, targetDir);
+	} catch (err) {
+		if (backupDir && fs.existsSync(backupDir) && !fs.existsSync(targetDir)) {
+			fs.renameSync(backupDir, targetDir);
+		}
+		throw err;
+	}
+	if (backupDir) {
+		fs.rmSync(backupDir, { recursive: true, force: true });
+	}
+}
+
 function atomicWriteJson(filePath: string, payload: unknown): void {
 	const dir = path.dirname(filePath);
 	fs.mkdirSync(dir, { recursive: true });
@@ -378,7 +444,10 @@ function atomicWriteJson(filePath: string, payload: unknown): void {
 		`.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
 	);
 	try {
-		fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+		fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+			encoding: "utf8",
+			mode: 0o600,
+		});
 		fs.renameSync(tmpPath, filePath);
 	} catch (error) {
 		try {
@@ -688,28 +757,69 @@ function readZipBuffer(buf: Buffer): ZipEntryDecoded[] {
 		);
 	}
 
+	const diskNo = buf.readUInt16LE(eocdOffset + 4);
+	const centralDisk = buf.readUInt16LE(eocdOffset + 6);
+	const entriesOnDisk = buf.readUInt16LE(eocdOffset + 8);
 	const entryCount = buf.readUInt16LE(eocdOffset + 10);
 	const centralOffset = buf.readUInt32LE(eocdOffset + 16);
+	if (diskNo !== 0 || centralDisk !== 0 || entriesOnDisk !== entryCount) {
+		throw new ValueError(
+			"Invalid zip archive: multi-disk archives are not supported",
+		);
+	}
+	if (entryCount === 0xffff || centralOffset === 0xffffffff) {
+		throw new ValueError(
+			"Invalid zip archive: Zip64 archives are not supported",
+		);
+	}
+	if (entryCount > MAX_ZIP_ENTRIES) {
+		throw new ValueError(
+			`Profile archive exceeds maximum entry count (${MAX_ZIP_ENTRIES})`,
+		);
+	}
 	const entries: ZipEntryDecoded[] = [];
 	let cursor = centralOffset;
+	let totalExtracted = 0;
 
 	for (let i = 0; i < entryCount; i++) {
 		if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) {
 			throw new ValueError("Invalid zip archive: corrupt central directory");
 		}
+		const flagBits = buf.readUInt16LE(cursor + 8);
 		const method = buf.readUInt16LE(cursor + 10);
 		const expectedCrc = buf.readUInt32LE(cursor + 16);
 		const compressedSize = buf.readUInt32LE(cursor + 20);
+		const uncompressedSize = buf.readUInt32LE(cursor + 24);
 		const nameLen = buf.readUInt16LE(cursor + 28);
 		const extraLen = buf.readUInt16LE(cursor + 30);
 		const commentLen = buf.readUInt16LE(cursor + 32);
 		const externalAttr = buf.readUInt32LE(cursor + 38);
 		const localOffset = buf.readUInt32LE(cursor + 42);
 
+		if (cursor + 46 + nameLen + extraLen + commentLen > buf.length) {
+			throw new ValueError(
+				"Invalid zip archive: truncated central directory entry",
+			);
+		}
 		const name = buf
 			.subarray(cursor + 46, cursor + 46 + nameLen)
 			.toString("utf8");
 		cursor += 46 + nameLen + extraLen + commentLen;
+
+		if (flagBits & 0x1) {
+			throw new ValueError(
+				`Encrypted entry not permitted in profile archive: '${name}'`,
+			);
+		}
+		if (
+			compressedSize === 0xffffffff ||
+			uncompressedSize === 0xffffffff ||
+			localOffset === 0xffffffff
+		) {
+			throw new ValueError(
+				`Invalid zip archive: Zip64 entry not supported ('${name}')`,
+			);
+		}
 
 		const isSymlink = ((externalAttr >>> 16) & 0o170000) === 0o120000;
 		const isDirectory = name.endsWith("/");
@@ -723,6 +833,23 @@ function readZipBuffer(buf: Buffer): ZipEntryDecoded[] {
 			});
 			continue;
 		}
+		if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
+			throw new ValueError(`Archive entry exceeds size limit: '${name}'`);
+		}
+		if (
+			uncompressedSize > 1024 * 1024 &&
+			(compressedSize === 0 ||
+				uncompressedSize > compressedSize * MAX_ZIP_COMPRESSION_RATIO)
+		) {
+			throw new ValueError(
+				`Archive entry exceeds compression ratio limit: '${name}'`,
+			);
+		}
+		if (totalExtracted + uncompressedSize > MAX_ZIP_TOTAL_BYTES) {
+			throw new ValueError(
+				`Profile archive exceeds maximum extracted size (${MAX_ZIP_TOTAL_BYTES} bytes)`,
+			);
+		}
 
 		if (
 			localOffset + 30 > buf.length ||
@@ -735,18 +862,40 @@ function readZipBuffer(buf: Buffer): ZipEntryDecoded[] {
 		const localNameLen = buf.readUInt16LE(localOffset + 26);
 		const localExtraLen = buf.readUInt16LE(localOffset + 28);
 		const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+		if (dataStart > buf.length || dataStart + compressedSize > buf.length) {
+			throw new ValueError(
+				`Invalid zip archive: truncated entry data for '${name}'`,
+			);
+		}
 		const compressed = buf.subarray(dataStart, dataStart + compressedSize);
+		const remainingBudget = MAX_ZIP_TOTAL_BYTES - totalExtracted;
+		const maxOutputLength = Math.min(MAX_ZIP_ENTRY_BYTES, remainingBudget);
 
 		let data: Buffer;
 		if (method === 0) {
+			if (compressed.length > maxOutputLength) {
+				throw new ValueError(`Archive entry exceeds size limit: '${name}'`);
+			}
 			data = Buffer.from(compressed);
 		} else if (method === 8) {
-			data = inflateRawSync(compressed);
+			try {
+				data = inflateRawSync(compressed, { maxOutputLength });
+			} catch {
+				throw new ValueError(
+					`Archive entry failed decompression or exceeded size limit: '${name}'`,
+				);
+			}
 		} else {
 			throw new ValueError(
 				`Unsupported zip compression method ${method} for '${name}'`,
 			);
 		}
+		if (data.length !== uncompressedSize) {
+			throw new ValueError(
+				`Uncompressed size mismatch for archive entry '${name}'`,
+			);
+		}
+		totalExtracted += data.length;
 
 		if (crc32(data) !== expectedCrc) {
 			throw new ValueError(`CRC mismatch for archive entry '${name}'`);
@@ -758,6 +907,9 @@ function readZipBuffer(buf: Buffer): ZipEntryDecoded[] {
 
 function validateArchiveMember(entry: ZipEntryDecoded): string | null {
 	const rawName = entry.name.replaceAll("\\", "/");
+	if (rawName.includes("\0") || rawName.includes(":")) {
+		throw new ValueError(`Unsafe archive entry path: '${entry.name}'`);
+	}
 	if (rawName.startsWith("/") || /^[A-Za-z]:/.test(rawName)) {
 		throw new ValueError(`Unsafe archive entry path: '${entry.name}'`);
 	}
@@ -1374,6 +1526,16 @@ export class CrimsonProfile {
 		}
 
 		Object.assign(mergedConfig, deepClone(this.config));
+		const overrideOs = result.os;
+		const osChanged = Boolean(
+			overrideOs !== undefined &&
+				this.os !== null &&
+				OS_KEYS[String(overrideOs).toLowerCase()] !==
+					OS_KEYS[this.os.toLowerCase()],
+		);
+		if (hasWebglOverride || osChanged) {
+			stripStaleConfigKeys(mergedConfig, true, osChanged);
+		}
 		const savedCfgUa = mergedConfig["navigator.userAgent"];
 		if (
 			typeof savedCfgUa === "string" &&
@@ -1720,21 +1882,44 @@ export class ProfileManager {
 					string,
 					any
 				>;
-				resolvedOs = options.os || String(imported.os);
+				const importedOs = String(imported.os);
+				if (
+					options.os &&
+					OS_KEYS[options.os.toLowerCase()] !==
+						OS_KEYS[importedOs.toLowerCase()]
+				) {
+					throw new ValueError(
+						`Profile os='${options.os}' conflicts with imported identity os='${importedOs}'`,
+					);
+				}
+				resolvedOs = options.os || importedOs;
 				checkValidOs(resolvedOs);
 				effectiveRotate = effectiveRotate || Boolean(imported.rotate_identity);
 				pinnedFp =
 					options.fingerprint != null ? deepClone(options.fingerprint) : null;
 				const baseIdCfg: Record<string, any> = { ...imported.config };
 				if (options.config) {
-					Object.assign(baseIdCfg, deepClone(options.config));
+					Object.assign(
+						baseIdCfg,
+						deepClone(stripDangerousKeys(options.config)),
+					);
+				}
+				const fatalViolations = coherence
+					.validate(baseIdCfg, OS_KEYS[resolvedOs])
+					.filter((v) => coherence.FATAL_RULES.has(v.rule));
+				if (fatalViolations.length > 0) {
+					throw new ValueError(
+						`Imported identity violates coherence for os='${resolvedOs}': ${fatalViolations[0].detail}`,
+					);
 				}
 				pinnedIdentity = exportIdentity(baseIdCfg) as Record<string, any>;
 				pinnedIdentity.os = resolvedOs;
 				if (effectiveRotate) {
 					pinnedIdentity.rotate_identity = true;
 				}
-				pinnedConfig = options.config ? deepClone(options.config) : {};
+				pinnedConfig = options.config
+					? deepClone(stripDangerousKeys(options.config))
+					: {};
 			} else {
 				const targetOs = options.os || OS_NAMES[OS_NAME];
 				checkValidOs(targetOs);
@@ -1905,7 +2090,17 @@ export class ProfileManager {
 
 	delete(profileId: string, options: { force?: boolean } = {}): boolean {
 		const profileDir = resolveProfileDir(this.profilesDir, profileId);
-		if (!fs.existsSync(profileDir)) return false;
+		try {
+			const st = fs.lstatSync(profileDir);
+			if (st.isSymbolicLink()) {
+				throw new ValueError(
+					`Refusing to delete symlink profile directory: ${profileDir}`,
+				);
+			}
+		} catch (err) {
+			if (err instanceof ValueError) throw err;
+			return false;
+		}
 		let lock: ProfileLock | null = null;
 		if (!options.force) {
 			lock = new ProfileLock(
@@ -1946,6 +2141,7 @@ export class ProfileManager {
 			let fp: Record<string, any> | null;
 			let clonedIdentity: Record<string, any> | null;
 			if (regenerateFingerprint) {
+				stripStaleConfigKeys(clonedConfig, true, false);
 				fp = await this.drawProfileFingerprint({
 					targetOs: source.os || OS_NAMES[OS_NAME],
 					screen: deserializeScreen(source.screen),
@@ -2117,7 +2313,7 @@ export class ProfileManager {
 				`.profile-export-${process.pid}-${randomBytes(6).toString("hex")}.zip`,
 			);
 			try {
-				fs.writeFileSync(tmpPath, zipBuf);
+				fs.writeFileSync(tmpPath, zipBuf, { mode: 0o600 });
 				fs.renameSync(tmpPath, dest);
 			} catch (error) {
 				try {
@@ -2146,22 +2342,23 @@ export class ProfileManager {
 		rawObj: Record<string, any>,
 		options: ProfileImportOptions,
 	): CrimsonProfile {
+		const cleanRaw = stripDangerousKeys(rawObj);
 		let meta: Record<string, any>;
-		if (rawObj.format === PROFILE_ARCHIVE_FORMAT) {
-			if (!isPlainObject(rawObj.profile)) {
+		if (cleanRaw.format === PROFILE_ARCHIVE_FORMAT) {
+			if (!isPlainObject(cleanRaw.profile)) {
 				throw new ValueError(
 					"Portable profile archive is missing profile object",
 				);
 			}
-			meta = deepClone(rawObj.profile);
-			if (rawObj.identity != null && meta.identity == null) {
-				meta.identity = deepClone(rawObj.identity);
+			meta = deepClone(cleanRaw.profile);
+			if (cleanRaw.identity != null && meta.identity == null) {
+				meta.identity = deepClone(cleanRaw.identity);
 			}
-			if (rawObj.session_state != null) {
-				meta.session_state = deepClone(rawObj.session_state);
+			if (cleanRaw.session_state != null) {
+				meta.session_state = deepClone(cleanRaw.session_state);
 			}
 		} else {
-			meta = deepClone(rawObj);
+			meta = deepClone(cleanRaw);
 		}
 
 		const overrideId = options.profileId ?? options.profile_id;
@@ -2204,10 +2401,7 @@ export class ProfileManager {
 			meta.profile_id = resolvedId;
 			const imported = CrimsonProfile.fromJSON(meta, stagingDir);
 			imported.save();
-			if (fs.existsSync(targetDir)) {
-				fs.rmSync(targetDir, { recursive: true, force: true });
-			}
-			fs.renameSync(stagingDir, targetDir);
+			swapDirAtomic(stagingDir, targetDir);
 			imported.profileDir = targetDir;
 			return imported;
 		} catch (error) {
@@ -2238,36 +2432,74 @@ export class ProfileManager {
 			throw new FileNotFoundError(`Profile archive not found: ${src}`);
 		}
 
-		const fileBuf = fs.readFileSync(src);
+		const fd = fs.openSync(src, "r");
+		const head = Buffer.alloc(4);
+		let bytesRead = 0;
+		try {
+			bytesRead = fs.readSync(fd, head, 0, 4, 0);
+		} finally {
+			fs.closeSync(fd);
+		}
 		const isPkZip =
-			fileBuf.length >= 4 &&
-			fileBuf[0] === 0x50 &&
-			fileBuf[1] === 0x4b &&
-			(fileBuf[2] === 0x03 || fileBuf[2] === 0x05);
+			bytesRead >= 4 &&
+			head[0] === 0x50 &&
+			head[1] === 0x4b &&
+			(head[2] === 0x03 || head[2] === 0x05);
 		if (!isPkZip) {
-			const parsedJson = JSON.parse(fileBuf.toString("utf8"));
+			if (fs.statSync(src).size > MAX_ARCHIVE_JSON_BYTES) {
+				throw new ValueError(
+					`JSON profile archive exceeds ${MAX_ARCHIVE_JSON_BYTES} bytes`,
+				);
+			}
+			const parsedJson = JSON.parse(fs.readFileSync(src, "utf8"));
 			if (!isPlainObject(parsedJson)) {
 				throw new ValueError("JSON profile archive must contain a JSON object");
 			}
 			return this.importJsonBundle(parsedJson, options);
 		}
+		const fileStat = fs.statSync(src);
+		if (fileStat.size > MAX_ZIP_TOTAL_BYTES) {
+			throw new ValueError(
+				`Profile archive exceeds maximum size (${MAX_ZIP_TOTAL_BYTES} bytes)`,
+			);
+		}
+		const fileBuf = fs.readFileSync(src);
 
 		const decoded = readZipBuffer(fileBuf);
 		const validated: Array<{ entry: ZipEntryDecoded; rel: string }> = [];
+		const seenPaths = new Set<string>();
 		let metaEntry: ZipEntryDecoded | null = null;
 
 		for (const entry of decoded) {
 			const rel = validateArchiveMember(entry);
 			if (entry.isDirectory || rel === null) continue;
-			if (rel === "profile.json") metaEntry = entry;
+			const relKey = rel.toLowerCase();
+			if (seenPaths.has(relKey)) {
+				throw new ValueError(
+					`Duplicate entry in profile archive: '${entry.name}'`,
+				);
+			}
+			seenPaths.add(relKey);
+			if (rel === "profile.json") {
+				if (entry.data.length > MAX_ZIP_PROFILE_JSON_BYTES) {
+					throw new ValueError(
+						`profile.json exceeds ${MAX_ZIP_PROFILE_JSON_BYTES} bytes`,
+					);
+				}
+				metaEntry = entry;
+			}
 			validated.push({ entry, rel });
 		}
 		if (!metaEntry) {
 			throw new ValueError("Profile archive is missing profile.json");
 		}
-		const rawMeta = JSON.parse(metaEntry.data.toString("utf8"));
-		if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
+		const rawParsedMeta = JSON.parse(metaEntry.data.toString("utf8"));
+		if (!isPlainObject(rawParsedMeta)) {
 			throw new ValueError("profile.json in archive must be a JSON object");
+		}
+		const rawMeta = stripDangerousKeys(rawParsedMeta);
+		if (isPlainObject(rawMeta.identity)) {
+			importIdentity(rawMeta.identity as any);
 		}
 		if (isPlainObject(rawMeta.session_state)) {
 			const sess = rawMeta.session_state as Record<string, any>;
@@ -2322,10 +2554,7 @@ export class ProfileManager {
 			const imported = CrimsonProfile.fromJSON(rawMeta, stagingDir);
 			imported.save();
 
-			if (fs.existsSync(targetDir)) {
-				fs.rmSync(targetDir, { recursive: true, force: true });
-			}
-			fs.renameSync(stagingDir, targetDir);
+			swapDirAtomic(stagingDir, targetDir);
 			imported.profileDir = targetDir;
 			return imported;
 		} catch (error) {

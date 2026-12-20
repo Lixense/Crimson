@@ -23,9 +23,9 @@ import { isPlainObject, KeyError, PyFloat, pyStrRepr } from "./pycompat.js";
 
 /** The ANGLE backends Chrome uses on each OS, as they appear in the renderer. */
 const BACKENDS: Readonly<Record<string, RegExp>> = {
-	win: /Direct3D11|D3D11/i,
-	mac: /Metal|OpenGL 4\.1/i,
-	lin: /OpenGL|Mesa|Vulkan/i,
+	win: /^(?!.*(?:Metal|OpenGL|Mesa|Vulkan)).*(?:Direct3D11|D3D11)/i,
+	mac: /^(?!.*(?:Direct3D|D3D11|Vulkan|Mesa)).*(?:Metal|OpenGL 4\.1)/i,
+	lin: /^(?!.*(?:Direct3D|D3D11|Metal|OpenGL 4\.1|OpenGL Engine)).*(?:OpenGL|Mesa|Vulkan)/i,
 };
 
 export type Scalar = number | PyFloat | bigint;

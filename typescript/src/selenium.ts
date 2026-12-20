@@ -27,6 +27,7 @@ import {
 	launchOptions,
 	startVirtualDisplay,
 } from "./utils.js";
+import { warn } from "./warnings.js";
 
 /** ChromeDriver switches excluded so Selenium never injects automation flags. */
 export const SELENIUM_EXCLUDE_SWITCHES = ["enable-automation"] as const;
@@ -157,6 +158,17 @@ export async function buildSeleniumSpec(
 		args.push(`--proxy-server=${proxy.server}`);
 		if (proxy.bypass) {
 			args.push(`--proxy-bypass-list=${proxy.bypass}`);
+		}
+		if (
+			(proxy.username || proxy.password) &&
+			!String(proxy.server).toLowerCase().startsWith("socks5")
+		) {
+			warn(
+				"HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium " +
+					"and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via " +
+					"CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.",
+				"RuntimeWarning",
+			);
 		}
 	}
 

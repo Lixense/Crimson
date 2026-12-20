@@ -42,7 +42,7 @@ import {
 	unsealConfigChunks,
 } from "./licensing.js";
 import { loadDataFile, OS_NAME } from "./paths.js";
-import { isPlainObject } from "./pycompat.js";
+import { isPlainObject, stripDangerousKeys } from "./pycompat.js";
 import {
 	getTargetOs,
 	isNonPublicIp,
@@ -504,8 +504,9 @@ export function importIdentity(
 		}
 	}
 
+	const cleanParsed = stripDangerousKeys(parsed);
 	let personaConfig: Record<string, any> = {};
-	for (const [k, v] of Object.entries(parsed.config)) {
+	for (const [k, v] of Object.entries(cleanParsed.config)) {
 		if (!isEphemeralIdentityKey(k)) {
 			personaConfig[k] = structuredClone(v);
 		}
@@ -894,7 +895,7 @@ export function decryptSessionState(
 	if (!isPlainObject(decoded)) {
 		throw new ValueError("Decrypted session payload must be a JSON object");
 	}
-	return decoded as SessionState;
+	return stripDangerousKeys(decoded) as SessionState;
 }
 
 function getContextPages(context: any): any[] {
@@ -1380,6 +1381,98 @@ function withTimeout<T>(
 	});
 }
 
+const MAX_PROXY_PROBE_BYTES = 4096;
+
+function safeDecodeURIComponent(raw: string): string {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		throw new ValueError("Malformed percent-encoding in proxy credentials");
+	}
+}
+
+function ipv6ToBytes(addr: string): Buffer {
+	let cleaned = addr.trim().toLowerCase();
+	const zoneIdx = cleaned.indexOf("%");
+	if (zoneIdx >= 0) cleaned = cleaned.slice(0, zoneIdx);
+	const halves = cleaned.split("::");
+	if (halves.length > 2) {
+		throw new ValueError(`Invalid IPv6 address: ${addr}`);
+	}
+	const expandPart = (part: string): number[] => {
+		if (!part) return [];
+		const out: number[] = [];
+		for (const group of part.split(":")) {
+			if (group.includes(".")) {
+				const octets = group.split(".").map((n) => Number.parseInt(n, 10));
+				if (
+					octets.length !== 4 ||
+					octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+				) {
+					throw new ValueError(`Invalid IPv4-mapped IPv6 address: ${addr}`);
+				}
+				out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+			} else {
+				const val = Number.parseInt(group, 16);
+				if (!Number.isInteger(val) || val < 0 || val > 0xffff) {
+					throw new ValueError(`Invalid IPv6 group: ${addr}`);
+				}
+				out.push(val);
+			}
+		}
+		return out;
+	};
+	const left = expandPart(halves[0]);
+	const right = halves.length === 2 ? expandPart(halves[1]) : [];
+	const missing = 8 - (left.length + right.length);
+	if (
+		(halves.length === 1 && missing !== 0) ||
+		(halves.length === 2 && missing < 0)
+	) {
+		throw new ValueError(`Invalid IPv6 address length: ${addr}`);
+	}
+	const groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+	const buf = Buffer.alloc(16);
+	for (let i = 0; i < 8; i++) buf.writeUInt16BE(groups[i], i * 2);
+	return buf;
+}
+
+function readCappedResponseBody(
+	res: http.IncomingMessage,
+	targetUrlStr: string,
+	resolve: (val: string) => void,
+	reject: (err: Error) => void,
+): void {
+	const chunks: Buffer[] = [];
+	let total = 0;
+	let aborted = false;
+	res.on("data", (c: Buffer) => {
+		if (aborted) return;
+		total += c.length;
+		if (total > MAX_PROXY_PROBE_BYTES) {
+			aborted = true;
+			res.destroy();
+			reject(new Error("Proxy exit-IP probe response exceeded maximum size"));
+			return;
+		}
+		chunks.push(c);
+	});
+	res.on("error", (e) => {
+		if (!aborted) reject(e as Error);
+	});
+	res.on("end", () => {
+		if (aborted) return;
+		const code = res.statusCode ?? 0;
+		if (code === 407) {
+			reject(new Error("407 Proxy Authentication Required"));
+		} else if (code >= 400) {
+			reject(new Error(`HTTP ${code} from ${targetUrlStr}`));
+		} else {
+			resolve(Buffer.concat(chunks).toString("utf8").trim());
+		}
+	});
+}
+
 function openHttpConnectTunnel(
 	proxyUrl: URL,
 	targetHost: string,
@@ -1394,7 +1487,7 @@ function openHttpConnectTunnel(
 			Host: `${targetHost}:${targetPort}`,
 		};
 		if (proxyUrl.username || proxyUrl.password) {
-			const creds = `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`;
+			const creds = `${safeDecodeURIComponent(proxyUrl.username)}:${safeDecodeURIComponent(proxyUrl.password)}`;
 			headers["Proxy-Authorization"] =
 				`Basic ${Buffer.from(creds, "utf8").toString("base64")}`;
 		}
@@ -1430,8 +1523,8 @@ function openSocks5Tunnel(
 	timeoutMs: number,
 ): Promise<net.Socket> {
 	return withTimeout(timeoutMs, "SOCKS5 handshake", (resolve, reject) => {
-		const username = decodeURIComponent(proxyUrl.username);
-		const password = decodeURIComponent(proxyUrl.password);
+		const username = safeDecodeURIComponent(proxyUrl.username);
+		const password = safeDecodeURIComponent(proxyUrl.password);
 		const hasAuth = Boolean(proxyUrl.username || proxyUrl.password);
 		const socket = net.connect({
 			host: proxyUrl.hostname.replace(/^\[(.*)\]$/, "$1"),
@@ -1466,6 +1559,14 @@ function openSocks5Tunnel(
 						octets[3],
 						(targetPort >> 8) & 0xff,
 						targetPort & 0xff,
+					]),
+				);
+			} else if (ipVer === 6) {
+				socket.write(
+					Buffer.concat([
+						Buffer.from([5, 1, 0, 4]),
+						ipv6ToBytes(cleanTarget),
+						Buffer.from([(targetPort >> 8) & 0xff, targetPort & 0xff]),
 					]),
 				);
 			} else {
@@ -1561,7 +1662,7 @@ async function fetchViaProxyOnce(
 			"User-Agent": "curl/8.5.0",
 		};
 		if (proxy.username || proxy.password) {
-			const creds = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+			const creds = `${safeDecodeURIComponent(proxy.username)}:${safeDecodeURIComponent(proxy.password)}`;
 			headers["Proxy-Authorization"] =
 				`Basic ${Buffer.from(creds, "utf8").toString("base64")}`;
 		}
@@ -1575,19 +1676,7 @@ async function fetchViaProxyOnce(
 					headers,
 				},
 				(res) => {
-					const chunks: Buffer[] = [];
-					res.on("data", (c: Buffer) => chunks.push(c));
-					res.on("error", (e) => reject(e as Error));
-					res.on("end", () => {
-						const code = res.statusCode ?? 0;
-						if (code === 407) {
-							reject(new Error("407 Proxy Authentication Required"));
-						} else if (code >= 400) {
-							reject(new Error(`HTTP ${code} from ${targetUrlStr}`));
-						} else {
-							resolve(Buffer.concat(chunks).toString("utf8").trim());
-						}
-					});
+					readCappedResponseBody(res, targetUrlStr, resolve, reject);
 				},
 			);
 			req.on("error", (e) => reject(e as Error));
@@ -1605,10 +1694,13 @@ async function fetchViaProxyOnce(
 					timeoutMs,
 				);
 
+	const cleanTargetHost = target.hostname.replace(/^\[(.*)\]$/, "$1");
 	const stream: net.Socket = secure
 		? tls.connect({
 				socket: rawSocket,
-				servername: target.hostname.replace(/^\[(.*)\]$/, "$1"),
+				...(net.isIP(cleanTargetHost) === 0
+					? { servername: cleanTargetHost }
+					: {}),
 			})
 		: rawSocket;
 
@@ -1617,6 +1709,7 @@ async function fetchViaProxyOnce(
 			timeoutMs,
 			`GET ${targetUrlStr}`,
 			(resolve, reject) => {
+				stream.once("error", (e) => reject(e as Error));
 				const req = (secure ? https : http).get(
 					targetUrlStr,
 					{
@@ -1624,17 +1717,7 @@ async function fetchViaProxyOnce(
 						headers: { Connection: "close", "User-Agent": "curl/8.5.0" },
 					},
 					(res) => {
-						const chunks: Buffer[] = [];
-						res.on("data", (c: Buffer) => chunks.push(c));
-						res.on("error", (e) => reject(e as Error));
-						res.on("end", () => {
-							const code = res.statusCode ?? 0;
-							if (code >= 400) {
-								reject(new Error(`HTTP ${code} from ${targetUrlStr}`));
-							} else {
-								resolve(Buffer.concat(chunks).toString("utf8").trim());
-							}
-						});
+						readCappedResponseBody(res, targetUrlStr, resolve, reject);
 					},
 				);
 				req.on("error", (e) => reject(e as Error));
@@ -1653,6 +1736,7 @@ async function probeExitIpViaProxy(
 	proxyUrlStr: string,
 	timeoutSec: number,
 	urls: readonly string[],
+	scheme = "http",
 ): Promise<string> {
 	const timeoutMs = Math.max(50, Math.round(timeoutSec * 1000));
 	let lastErr: unknown;
@@ -1663,7 +1747,7 @@ async function probeExitIpViaProxy(
 			lastErr = error;
 			const [code] = classifyProxyError(
 				error,
-				"http",
+				scheme,
 				proxyUrlStr.includes("@"),
 			);
 			if (code === "auth_failed" || code === "dns_failed") {
@@ -1850,7 +1934,7 @@ export async function preflightProxy(
 		if (customProbeFn) {
 			rawIp = String(await customProbeFn(proxyStr, timeout)).trim();
 		} else {
-			rawIp = await probeExitIpViaProxy(proxyStr, timeout, urls);
+			rawIp = await probeExitIpViaProxy(proxyStr, timeout, urls, scheme);
 		}
 	} catch (error) {
 		const elapsedMs = Math.round((performance.now() - started) * 10) / 10;

@@ -916,8 +916,12 @@ class LeaseRefresher:
             result = self.client.acquire_lease(machine=self.machine)
         else:
             result = self.client.heartbeat(cur.session_id, machine=self.machine)
+        if self._stop_event.is_set():
+            return result
         write_lease_file_atomic(self.lease_file, result.lease)
         with self._lock:
+            if self._stop_event.is_set():
+                return result
             self._current = result
             self._refresh_count += 1
         return result

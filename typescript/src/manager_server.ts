@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as net from "node:net";
 import * as path from "node:path";
 import { LIBRARY_VERSION } from "./__version__.js";
 import { type DoctorReport, runDoctor } from "./doctor.js";
@@ -22,15 +23,39 @@ import {
 	ProfileLockedError,
 	ProfileManager,
 } from "./profiles.js";
-import { isPlainObject } from "./pycompat.js";
+import { isPlainObject, stripDangerousKeys } from "./pycompat.js";
 import { preflightProxy } from "./support.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_PREFLIGHT_TIMEOUT_SEC = 120;
 
 function isLoopbackBind(host: string): boolean {
 	const cleaned = host.trim().toLowerCase();
-	return LOOPBACK_HOSTS.has(cleaned) || cleaned.startsWith("127.");
+	if (LOOPBACK_HOSTS.has(cleaned)) return true;
+	const bare = cleaned.replace(/^\[(.*)\]$/, "$1");
+	if (bare === "::1") return true;
+	if (net.isIP(bare) === 4) return bare.startsWith("127.");
+	if (net.isIP(bare) === 6) {
+		return /^(?:0{1,4}:){7}0{0,3}1$/.test(bare) || /^::0*1$/.test(bare);
+	}
+	return false;
+}
+
+function parseProfileRouteId(encodedSegment: string): string {
+	if (!encodedSegment || encodedSegment.includes("/")) {
+		throw new ValueError("Invalid profile ID path segment");
+	}
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(encodedSegment);
+	} catch {
+		throw new ValueError("Malformed percent-encoding in profile ID");
+	}
+	if (!decoded || decoded.includes("/") || decoded.includes("\\")) {
+		throw new ValueError(`Invalid profile ID '${decoded}'`);
+	}
+	return decoded;
 }
 
 function extractHostname(hostHeader: string): string {
@@ -494,6 +519,7 @@ export class CrimsonManagerServer {
 
 	async close(): Promise<void> {
 		if (!this.server.listening) return;
+		this.server.closeAllConnections?.();
 		await new Promise<void>((resolve) => {
 			this.server.close(() => resolve());
 		});
@@ -510,6 +536,7 @@ export class CrimsonManagerServer {
 			"Content-Type": contentType,
 			"Content-Length": String(body.length),
 			"Cache-Control": "no-store",
+			"Referrer-Policy": "no-referrer",
 			"X-Content-Type-Options": "nosniff",
 			"X-Frame-Options": "DENY",
 			...extraHeaders,
@@ -581,6 +608,35 @@ export class CrimsonManagerServer {
 		req: http.IncomingMessage,
 		res: http.ServerResponse,
 	): Promise<Record<string, any> | null> {
+		const rawLen = req.headers["content-length"];
+		if (rawLen !== undefined) {
+			const headerVal = Array.isArray(rawLen) ? rawLen[0] : rawLen;
+			if (!/^\d+$/.test(headerVal.trim())) {
+				this.sendJson(res, 400, {
+					ok: false,
+					error: "Invalid Content-Length",
+				});
+				req.destroy();
+				return null;
+			}
+			const declared = Number(headerVal.trim());
+			if (!Number.isSafeInteger(declared) || declared < 0) {
+				this.sendJson(res, 400, {
+					ok: false,
+					error: "Invalid Content-Length",
+				});
+				req.destroy();
+				return null;
+			}
+			if (declared > MAX_REQUEST_BODY_BYTES) {
+				this.sendJson(res, 413, {
+					ok: false,
+					error: `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`,
+				});
+				req.destroy();
+				return null;
+			}
+		}
 		const chunks: Buffer[] = [];
 		let total = 0;
 		for await (const chunk of req) {
@@ -591,6 +647,7 @@ export class CrimsonManagerServer {
 					ok: false,
 					error: `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`,
 				});
+				req.destroy();
 				return null;
 			}
 			chunks.push(buf);
@@ -613,7 +670,7 @@ export class CrimsonManagerServer {
 			});
 			return null;
 		}
-		return parsed;
+		return stripDangerousKeys(parsed);
 	}
 
 	private async handleRequest(
@@ -621,7 +678,13 @@ export class CrimsonManagerServer {
 		res: http.ServerResponse,
 	): Promise<void> {
 		const method = (req.method ?? "GET").toUpperCase();
-		const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+		let parsedUrl: URL;
+		try {
+			parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+		} catch {
+			this.sendJson(res, 400, { ok: false, error: "Malformed request URL" });
+			return;
+		}
 		const route = parsedUrl.pathname;
 
 		if (method === "GET" && (route === "/" || route === "/index.html")) {
@@ -698,9 +761,7 @@ export class CrimsonManagerServer {
 				if (route.startsWith("/api/profiles/")) {
 					const tail = route.slice("/api/profiles/".length);
 					if (tail.endsWith("/export")) {
-						const rawId = decodeURIComponent(
-							tail.slice(0, -"/export".length),
-						).replace(/^\/+|\/+$/g, "");
+						const rawId = parseProfileRouteId(tail.slice(0, -"/export".length));
 						const passphrase =
 							parsedUrl.searchParams.get("passphrase") ?? undefined;
 						const bundle = this.profileManager.buildPortableBundle(rawId, {
@@ -709,7 +770,7 @@ export class CrimsonManagerServer {
 						this.sendJson(res, 200, { ok: true, bundle });
 						return;
 					}
-					const rawId = decodeURIComponent(tail).replace(/^\/+|\/+$/g, "");
+					const rawId = parseProfileRouteId(tail);
 					const profile = this.profileManager.get(rawId);
 					if (!profile) {
 						this.sendJson(res, 404, {
@@ -753,7 +814,33 @@ export class CrimsonManagerServer {
 						});
 						return;
 					}
-					const timeoutSec = Number(body.timeout_sec ?? 8);
+					const rawTimeout = body.timeout_sec;
+					let timeoutSec = 8;
+					if (rawTimeout !== undefined && rawTimeout !== null) {
+						if (
+							typeof rawTimeout === "boolean" ||
+							(typeof rawTimeout !== "number" &&
+								(typeof rawTimeout !== "string" || !rawTimeout.trim()))
+						) {
+							this.sendJson(res, 400, {
+								ok: false,
+								error: `timeout_sec must be between 0 and ${MAX_PREFLIGHT_TIMEOUT_SEC}`,
+							});
+							return;
+						}
+						timeoutSec = Number(rawTimeout);
+					}
+					if (
+						!Number.isFinite(timeoutSec) ||
+						timeoutSec <= 0 ||
+						timeoutSec > MAX_PREFLIGHT_TIMEOUT_SEC
+					) {
+						this.sendJson(res, 400, {
+							ok: false,
+							error: `timeout_sec must be between 0 and ${MAX_PREFLIGHT_TIMEOUT_SEC}`,
+						});
+						return;
+					}
 					const result = await this.preflightFn(body.proxy, {
 						expectedCountry: body.expected_country ?? body.expectedCountry,
 						timeout: timeoutSec,
@@ -762,6 +849,18 @@ export class CrimsonManagerServer {
 					return;
 				}
 				if (route === "/api/profiles") {
+					if (
+						body.tags !== undefined &&
+						body.tags !== null &&
+						(!Array.isArray(body.tags) ||
+							body.tags.some((t: unknown) => typeof t !== "string"))
+					) {
+						this.sendJson(res, 400, {
+							ok: false,
+							error: "tags must be an array of strings",
+						});
+						return;
+					}
 					const profileId = String(body.profile_id ?? body.name ?? "").trim();
 					const created = await this.profileManager.create(profileId, {
 						os: body.os || null,
@@ -770,7 +869,7 @@ export class CrimsonManagerServer {
 						networkProfile: body.network_profile ?? body.networkProfile ?? null,
 						locale: body.locale ?? null,
 						proxy: body.proxy ?? null,
-						tags: Array.isArray(body.tags) ? body.tags : [],
+						tags: body.tags ?? [],
 						notes: String(body.notes ?? ""),
 						overwrite: Boolean(body.overwrite),
 					});
@@ -805,11 +904,22 @@ export class CrimsonManagerServer {
 				(method === "PATCH" || method === "PUT") &&
 				route.startsWith("/api/profiles/")
 			) {
+				const rawId = parseProfileRouteId(route.slice("/api/profiles/".length));
 				const body = await this.readJsonBody(req, res);
 				if (!body) return;
-				const rawId = decodeURIComponent(
-					route.slice("/api/profiles/".length),
-				).replace(/^\/+|\/+$/g, "");
+				if (
+					"tags" in body &&
+					body.tags !== undefined &&
+					body.tags !== null &&
+					(!Array.isArray(body.tags) ||
+						body.tags.some((t: unknown) => typeof t !== "string"))
+				) {
+					this.sendJson(res, 400, {
+						ok: false,
+						error: "tags must be an array of strings",
+					});
+					return;
+				}
 				const changes: Record<string, any> = {};
 				for (const field of [
 					"proxy",
@@ -832,9 +942,7 @@ export class CrimsonManagerServer {
 			}
 
 			if (method === "DELETE" && route.startsWith("/api/profiles/")) {
-				const rawId = decodeURIComponent(
-					route.slice("/api/profiles/".length),
-				).replace(/^\/+|\/+$/g, "");
+				const rawId = parseProfileRouteId(route.slice("/api/profiles/".length));
 				const forceRaw = (parsedUrl.searchParams.get("force") ?? "0")
 					.trim()
 					.toLowerCase();

@@ -24,9 +24,9 @@ from camoucore.fpgen_model import load_fpgen
 
 # The ANGLE backends Chrome uses on each OS, as they appear in the renderer.
 _BACKENDS = {
-    'win': re.compile(r'Direct3D11|D3D11', re.I),
-    'mac': re.compile(r'Metal|OpenGL 4\.1', re.I),
-    'lin': re.compile(r'OpenGL|Mesa|Vulkan', re.I),
+    'win': re.compile(r'^(?!.*(?:Metal|OpenGL|Mesa|Vulkan)).*(?:Direct3D11|D3D11)', re.I),
+    'mac': re.compile(r'^(?!.*(?:Direct3D|D3D11|Vulkan|Mesa)).*(?:Metal|OpenGL 4\.1)', re.I),
+    'lin': re.compile(r'^(?!.*(?:Direct3D|D3D11|Metal|OpenGL 4\.1|OpenGL Engine)).*(?:OpenGL|Mesa|Vulkan)', re.I),
 }
 
 def _os_key(target_os: str) -> str:

@@ -16,7 +16,9 @@ import hmac
 import html
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -33,11 +35,27 @@ from .support import preflight_proxy
 
 _LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1', '[::1]'})
 _MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
+_MAX_PREFLIGHT_TIMEOUT_SEC = 120.0
 
 
 def _is_loopback_bind(host: str) -> bool:
     cleaned = host.strip().lower()
-    return cleaned in _LOOPBACK_HOSTS or cleaned.startswith('127.')
+    if cleaned in _LOOPBACK_HOSTS:
+        return True
+    bare = cleaned[1:-1] if cleaned.startswith('[') and cleaned.endswith(']') else cleaned
+    try:
+        return ipaddress.ip_address(bare).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_profile_route_id(encoded_segment: str) -> str:
+    if not encoded_segment or '/' in encoded_segment:
+        raise ValueError('Invalid profile ID path segment')
+    decoded = unquote(encoded_segment)
+    if not decoded or '/' in decoded or '\\' in decoded:
+        raise ValueError(f"Invalid profile ID '{decoded}'")
+    return decoded
 
 
 def _extract_hostname(host_header: str) -> str:
@@ -789,6 +807,7 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         if extra_headers:
@@ -809,7 +828,11 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                 return f'Rejected non-loopback Host header: {hostname}'
             origin = self.headers.get('Origin', '').strip()
             if origin:
-                origin_host = _extract_hostname(urlsplit(origin).netloc)
+                try:
+                    origin_netloc = urlsplit(origin).netloc
+                except ValueError:
+                    return f'Rejected malformed Origin header: {origin}'
+                origin_host = _extract_hostname(origin_netloc)
                 if not _is_loopback_bind(origin_host):
                     return f'Rejected cross-origin request from {origin}'
         return None
@@ -828,24 +851,94 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _read_chunked_body(self) -> Optional[bytes]:
+        chunks = []
+        total = 0
+        while True:
+            size_line = self.rfile.readline(128)
+            if not size_line:
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Truncated chunked request body'})
+                return None
+            if len(size_line) == 128 and not size_line.endswith(b'\n'):
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Malformed chunk header'})
+                return None
+            try:
+                chunk_size = int(size_line.split(b';', 1)[0].strip(), 16)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Invalid chunk size'})
+                return None
+            if chunk_size < 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Negative chunk size'})
+                return None
+            if chunk_size == 0:
+                # Drain optional trailer lines up to the terminating CRLF.
+                for _ in range(32):
+                    line = self.rfile.readline(4096)
+                    if not line or line in (b'\r\n', b'\n'):
+                        break
+                break
+            total += chunk_size
+            if total > _MAX_REQUEST_BODY_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {'ok': False, 'error': f'Request body exceeds {_MAX_REQUEST_BODY_BYTES} bytes'},
+                )
+                return None
+            remaining = chunk_size
+            while remaining > 0:
+                part = self.rfile.read(min(65536, remaining))
+                if not part:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Truncated chunk data'})
+                    return None
+                chunks.append(part)
+                remaining -= len(part)
+            trailer = self.rfile.readline(4)
+            if trailer not in (b'\r\n', b'\n'):
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Malformed chunk terminator'})
+                return None
+        return b''.join(chunks)
+
     def _read_json_body(self) -> Optional[Dict[str, Any]]:
-        raw_len = self.headers.get('Content-Length')
-        if not raw_len:
-            return {}
-        try:
-            length = int(raw_len)
-        except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Invalid Content-Length'})
-            return None
-        if length < 0 or length > _MAX_REQUEST_BODY_BYTES:
-            self._send_json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {'ok': False, 'error': f'Request body exceeds {_MAX_REQUEST_BODY_BYTES} bytes'},
-            )
-            return None
-        if length == 0:
-            return {}
-        raw = self.rfile.read(length)
+        te = (self.headers.get('Transfer-Encoding') or '').strip().lower()
+        if te:
+            if te != 'chunked':
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': f'Unsupported Transfer-Encoding: {te}'})
+                return None
+            raw = self._read_chunked_body()
+            if raw is None:
+                return None
+            if not raw:
+                return {}
+        else:
+            raw_len = self.headers.get('Content-Length')
+            if not raw_len:
+                return {}
+            try:
+                length = int(raw_len.strip())
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Invalid Content-Length'})
+                return None
+            if length < 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Invalid Content-Length'})
+                return None
+            if length > _MAX_REQUEST_BODY_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {'ok': False, 'error': f'Request body exceeds {_MAX_REQUEST_BODY_BYTES} bytes'},
+                )
+                return None
+            if length == 0:
+                return {}
+            parts = []
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': 'Truncated request body'})
+                    return None
+                parts.append(chunk)
+                remaining -= len(chunk)
+            raw = b''.join(parts)
         try:
             parsed = json.loads(raw.decode('utf-8'))
         except (UnicodeDecodeError, ValueError) as exc:
@@ -938,7 +1031,7 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
             if route.startswith('/api/profiles/'):
                 tail = route[len('/api/profiles/') :]
                 if tail.endswith('/export'):
-                    raw_id = unquote(tail[: -len('/export')]).strip('/')
+                    raw_id = _parse_profile_route_id(tail[: -len('/export')])
                     passphrase = (query.get('passphrase') or [None])[0]
                     bundle = self._manager.profile_manager.build_portable_bundle(
                         raw_id, passphrase=passphrase
@@ -946,7 +1039,7 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.OK, {'ok': True, 'bundle': bundle})
                     return
 
-                raw_id = unquote(tail).strip('/')
+                raw_id = _parse_profile_route_id(tail)
                 profile = self._manager.profile_manager.get(raw_id)
                 if profile is None:
                     self._send_json(
@@ -1009,7 +1102,15 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                     )
                     return
                 expected_country = body.get('expected_country') or body.get('expectedCountry')
-                timeout_sec = float(body.get('timeout_sec') or 8.0)
+                raw_timeout = body.get('timeout_sec')
+                if raw_timeout is None:
+                    timeout_sec = 8.0
+                else:
+                    if isinstance(raw_timeout, bool):
+                        raise ValueError(f'timeout_sec must be between 0 and {_MAX_PREFLIGHT_TIMEOUT_SEC}')
+                    timeout_sec = float(raw_timeout)
+                    if not math.isfinite(timeout_sec) or timeout_sec <= 0 or timeout_sec > _MAX_PREFLIGHT_TIMEOUT_SEC:
+                        raise ValueError(f'timeout_sec must be between 0 and {_MAX_PREFLIGHT_TIMEOUT_SEC}')
                 result = self._manager.preflight_fn(
                     proxy,
                     expected_country=expected_country,
@@ -1019,6 +1120,15 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if route == '/api/profiles':
+                raw_tags = body.get('tags')
+                if raw_tags is not None and (
+                    not isinstance(raw_tags, list) or any(not isinstance(t, str) for t in raw_tags)
+                ):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {'ok': False, 'error': 'tags must be an array of strings'},
+                    )
+                    return
                 profile_id = str(body.get('profile_id') or body.get('name') or '').strip()
                 created = self._manager.profile_manager.create(
                     profile_id,
@@ -1027,7 +1137,7 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                     network_profile=body.get('network_profile') or None,
                     locale=body.get('locale') or None,
                     proxy=body.get('proxy') or None,
-                    tags=body.get('tags') or [],
+                    tags=raw_tags if raw_tags is not None else [],
                     notes=str(body.get('notes') or ''),
                     overwrite=bool(body.get('overwrite', False)),
                 )
@@ -1080,10 +1190,22 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
             return
         if not self._verify_api_auth():
             return
+        try:
+            raw_id = _parse_profile_route_id(route[len('/api/profiles/') :])
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': str(exc)})
+            return
         body = self._read_json_body()
         if body is None:
             return
-        raw_id = unquote(route[len('/api/profiles/') :]).strip('/')
+        if 'tags' in body and body['tags'] is not None and (
+            not isinstance(body['tags'], list) or any(not isinstance(t, str) for t in body['tags'])
+        ):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {'ok': False, 'error': 'tags must be an array of strings'},
+            )
+            return
         kwargs: Dict[str, Any] = {}
         for field_name in ('proxy', 'webgl_config', 'network_profile', 'tags', 'notes', 'locale'):
             if field_name in body:
@@ -1116,7 +1238,11 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
             return
         if not self._verify_api_auth():
             return
-        raw_id = unquote(route[len('/api/profiles/') :]).strip('/')
+        try:
+            raw_id = _parse_profile_route_id(route[len('/api/profiles/') :])
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {'ok': False, 'error': str(exc)})
+            return
         force = (query.get('force') or ['0'])[0].strip().lower() in ('1', 'true', 'yes')
         try:
             deleted = self._manager.profile_manager.delete(raw_id, force=force)
@@ -1255,11 +1381,16 @@ def start_manager_server(
             webbrowser.open(server.url)
         return server
 
+    open_timer: Optional[threading.Timer] = None
     if open_browser:
-        threading.Timer(0.15, webbrowser.open, args=(server.url,)).start()
+        open_timer = threading.Timer(0.15, webbrowser.open, args=(server.url,))
+        open_timer.daemon = True
+        open_timer.start()
     try:
         server.serve_forever()
     finally:
+        if open_timer is not None:
+            open_timer.cancel()
         server.close()
     return server
 

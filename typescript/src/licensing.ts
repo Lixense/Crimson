@@ -719,6 +719,7 @@ export class LicenseClient {
 		timer.unref?.();
 
 		let resp: { status: number; text: () => Promise<string> };
+		let rawText: string;
 		try {
 			resp = await this.fetchImpl(url, {
 				method: "POST",
@@ -730,6 +731,7 @@ export class LicenseClient {
 				body: JSON.stringify(body),
 				signal: controller.signal,
 			});
+			rawText = await resp.text();
 		} catch (err) {
 			throw new LicenseError(
 				`License server request to ${url} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -739,7 +741,6 @@ export class LicenseClient {
 			clearTimeout(timer);
 		}
 
-		const rawText = await resp.text();
 		let data: Record<string, unknown>;
 		try {
 			const parsed = JSON.parse(rawText);
@@ -899,6 +900,7 @@ export class LeaseRefresher {
 					machine: this.machine,
 				})
 			: await this.client.acquireLease({ machine: this.machine });
+		if (this.stopped) return res;
 		writeLeaseFileAtomic(this.leaseFile, res.lease);
 		this.currentLease = res;
 		this._refreshCount += 1;
@@ -911,6 +913,7 @@ export class LeaseRefresher {
 		this.currentBackoffMs = this.initialBackoffMs;
 		if (!this.currentLease) {
 			await this.refreshOnce();
+			if (this.stopped) return this;
 		}
 		const waitMs = Math.max(
 			10,

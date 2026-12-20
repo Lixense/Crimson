@@ -1042,24 +1042,42 @@ def _classify_proxy_exception(exc: BaseException, scheme: str, authenticated: bo
     )
 
 
-def _probe_exit_ip_via_requests(proxy_url: str, timeout: float, urls: Sequence[str]) -> str:
+_MAX_PROXY_PROBE_BYTES = 4096
+
+
+def _probe_exit_ip_via_requests(
+    proxy_url: str,
+    timeout: float,
+    urls: Sequence[str],
+    scheme: str = 'http',
+) -> str:
     last_exc: Optional[BaseException] = None
     proxies = {'http': proxy_url, 'https': proxy_url}
     for url in urls:
         try:
-            resp = requests.get(
+            with requests.get(
                 url,
                 proxies=proxies,
                 timeout=timeout,
+                stream=True,
                 headers={'Connection': 'close', 'User-Agent': 'curl/8.5.0'},
-            )
-            if resp.status_code == 407:
-                raise PermissionError('407 Proxy Authentication Required')
-            resp.raise_for_status()
-            return resp.text.strip()
+            ) as resp:
+                if resp.status_code == 407:
+                    raise PermissionError('407 Proxy Authentication Required')
+                resp.raise_for_status()
+                chunks: List[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > _MAX_PROXY_PROBE_BYTES:
+                        raise ValueError('Proxy exit-IP probe response exceeded maximum size')
+                    chunks.append(chunk)
+                return b''.join(chunks).decode('utf-8', errors='replace').strip()
         except BaseException as exc:
             last_exc = exc
-            code, _, _ = _classify_proxy_exception(exc, 'http', '@' in proxy_url)
+            code, _, _ = _classify_proxy_exception(exc, scheme, '@' in proxy_url)
             if code in ('auth_failed', 'dns_failed'):
                 raise
     assert last_exc is not None
@@ -1170,8 +1188,9 @@ def preflight_proxy(
         )
 
     if scheme == 'socks5' and authenticated:
-        user_val = unquote(str((norm or {}).get('username') or ''))
-        pass_val = unquote(str((norm or {}).get('password') or ''))
+        # normalize_proxy() already percent-decoded username and password once.
+        user_val = str((norm or {}).get('username') or '')
+        pass_val = str((norm or {}).get('password') or '')
         if len(user_val.encode('utf-8')) > 255 or (pass_val and len(pass_val.encode('utf-8')) > 255):
             return ProxyPreflightResult(
                 ok=False,
@@ -1223,7 +1242,7 @@ def preflight_proxy(
         if probe_fn is not None:
             raw_ip = str(probe_fn(proxy_str, float(timeout))).strip()
         else:
-            raw_ip = _probe_exit_ip_via_requests(requests_proxy_str, float(timeout), urls)
+            raw_ip = _probe_exit_ip_via_requests(requests_proxy_str, float(timeout), urls, scheme=scheme)
     except BaseException as exc:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
         code, diag, fix = _classify_proxy_exception(exc, scheme, authenticated)

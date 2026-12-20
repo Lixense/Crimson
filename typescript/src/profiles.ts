@@ -5,9 +5,10 @@
  * Stores named profiles on disk (`<INSTALL_DIR>/profiles/<profile_id>/` by
  * default, or a custom `profilesDir`), pairing:
  * - `profile.json` — pinned machine identity (`os`, `screen`, `window`,
- *   `locale`, drawn `fingerprint`, pinned `config` keys), default `proxy`,
- *   `tags`, `notes`, and timestamps so reopening `"acc-01"` across restarts
- *   keeps one coherent machine identity.
+ *   `locale`, `webgl_config`, `network_profile`, drawn `fingerprint`, pinned
+ *   `identity` snapshot, optional encrypted `session_state`, pinned `config`
+ *   keys), default `proxy`, `tags`, `notes`, and timestamps so reopening
+ *   `"acc-01"` across restarts keeps one coherent machine identity.
  * - `user_data/` — Chromium persistent profile directory passed with
  *   `persistent_context: true` (persisting cookies, IndexedDB, localStorage,
  *   and HTTP cache, avoiding ephemeral incognito detection).
@@ -20,27 +21,52 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import type { BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
+import * as clienthints from "./clienthints.js";
 import { nonChromeUaToken, retargetUserAgent } from "./clienthints.js";
+import * as coherence from "./coherence.js";
 import { FileNotFoundError, ValueError } from "./exceptions.js";
 import {
 	fingerprintOs,
+	fromFpgen,
 	OS_KEYS,
 	OS_NAMES,
 	Screen,
 	type ScreenBounds,
 } from "./fingerprints.js";
 import { INSTALL_DIR, OS_NAME } from "./paths.js";
-import { Crimson, type NewBrowserOptions } from "./sync_api.js";
+import { isPlainObject } from "./pycompat.js";
+import {
+	decryptSessionState,
+	ENCRYPTED_SESSION_FORMAT,
+	encryptSessionState,
+	exportIdentity,
+	exportSession,
+	IDENTITY_SNAPSHOT_FORMAT,
+	type ImportSessionResult,
+	importIdentity,
+	importSession,
+	SESSION_STATE_FORMAT,
+} from "./support.js";
+import {
+	Crimson,
+	type NewBrowserOptions,
+	NewContext,
+	type NewContextOptions,
+} from "./sync_api.js";
 import {
 	checkValidOs,
 	drawFingerprint,
+	NETWORK_PROFILE_PRESETS,
 	type ProxyInput,
+	parseWebglConfigInput,
 	type ScreenConstraint,
 	utilsDeps,
+	type WebglConfigInput,
 } from "./utils.js";
 
 const SCHEMA_VERSION = 1;
+export const PROFILE_ARCHIVE_FORMAT = "crimson-profile-archive-v1" as const;
 const PROFILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const WINDOWS_RESERVED_NAMES = new Set([
 	"CON",
@@ -119,12 +145,17 @@ export interface SerializedScreenBounds {
 export interface ProfileData {
 	schema_version: number;
 	profile_id: string;
+	name?: string;
 	os: string | null;
 	screen: SerializedScreenBounds | null;
 	window: [number, number] | null;
 	locale: string | string[] | null;
 	proxy: ProxyInput | null;
+	webgl_config?: [string, string] | string | null;
+	network_profile?: string | null;
 	fingerprint: Record<string, any> | null;
+	identity?: Record<string, any> | null;
+	session_state?: Record<string, any> | null;
 	config: Record<string, any>;
 	tags: string[];
 	notes: string;
@@ -138,10 +169,19 @@ export interface ProfileCreateOptions {
 	window?: [number, number] | null;
 	locale?: string | string[] | null;
 	proxy?: ProxyInput | null;
+	networkProfile?: string | null;
+	network_profile?: string | null;
 	fingerprint?: Record<string, any> | null;
+	identity?: Record<string, any> | string | Buffer | Uint8Array | null;
+	sessionState?: Record<string, any> | string | Buffer | Uint8Array | null;
+	session_state?: Record<string, any> | string | Buffer | Uint8Array | null;
+	sessionPassphrase?: string;
+	session_passphrase?: string;
 	config?: Record<string, any> | null;
-	webglConfig?: [string, string] | null;
-	webgl_config?: [string, string] | null;
+	webglConfig?: WebglConfigInput | null;
+	webgl_config?: WebglConfigInput | null;
+	rotateIdentity?: boolean | null;
+	rotate_identity?: boolean | null;
 	cpu?: Record<string, string> | null;
 	tags?: string[];
 	notes?: string;
@@ -150,15 +190,38 @@ export interface ProfileCreateOptions {
 
 export interface ProfileUpdateOptions {
 	proxy?: ProxyInput | null;
+	webglConfig?: WebglConfigInput | null;
+	webgl_config?: WebglConfigInput | null;
+	networkProfile?: string | null;
+	network_profile?: string | null;
 	tags?: string[];
 	notes?: string;
 	locale?: string | string[] | null;
 	config?: Record<string, any>;
+	sessionState?: Record<string, any> | string | Buffer | Uint8Array | null;
+	session_state?: Record<string, any> | string | Buffer | Uint8Array | null;
+	sessionPassphrase?: string;
+	session_passphrase?: string;
 }
 
 export interface ProfileLaunchOptions extends NewBrowserOptions {
 	/** Injectable launcher for testing or custom wrappers (defaults to `Crimson`). */
 	launcher?: (options: NewBrowserOptions) => Promise<BrowserContext>;
+	sessionPassphrase?: string;
+	session_passphrase?: string;
+}
+
+export interface ProfileOpenContextOptions extends NewContextOptions {
+	sessionPassphrase?: string;
+	session_passphrase?: string;
+	newContextFn?: (
+		browser: Browser,
+		options?: NewContextOptions,
+	) => Promise<BrowserContext>;
+	new_context_fn?: (
+		browser: Browser,
+		options?: NewContextOptions,
+	) => Promise<BrowserContext>;
 }
 
 export interface ProfileCloneOptions {
@@ -174,12 +237,23 @@ export interface ProfileCloneOptions {
 export interface ProfileExportOptions {
 	includeUserData?: boolean;
 	include_user_data?: boolean;
+	passphrase?: string;
 }
 
 export interface ProfileImportOptions {
 	profileId?: string | null;
 	profile_id?: string | null;
 	overwrite?: boolean;
+	passphrase?: string;
+}
+
+export interface PortableProfileBundle {
+	schema_version: number;
+	format: typeof PROFILE_ARCHIVE_FORMAT;
+	exported_at: string;
+	profile: ProfileData;
+	identity: Record<string, any> | null;
+	session_state: Record<string, any> | null;
 }
 
 export type FingerprintDrawFn = (
@@ -367,6 +441,138 @@ function normalizeWindow(
 		);
 	}
 	return [w, h];
+}
+
+function normalizeWebglMetadata(
+	webglConfig: WebglConfigInput | readonly string[] | null | undefined,
+): [string, string] | string | null {
+	if (webglConfig === undefined || webglConfig === null) return null;
+	if (typeof webglConfig === "string") {
+		parseWebglConfigInput(webglConfig);
+		return webglConfig.trim().toLowerCase();
+	}
+	if (Array.isArray(webglConfig) && webglConfig.length === 2) {
+		const pair: [string, string] = [
+			String(webglConfig[0]),
+			String(webglConfig[1]),
+		];
+		parseWebglConfigInput(pair);
+		return pair;
+	}
+	throw new ValueError(
+		`webgl_config=${String(webglConfig)}: expected (vendor, renderer) tuple or one of 'random', 'nvidia', 'amd', 'intel', 'apple'`,
+	);
+}
+
+function normalizeNetworkProfile(
+	networkProfile: string | null | undefined,
+): string | null {
+	if (networkProfile === undefined || networkProfile === null) return null;
+	const cleaned = String(networkProfile).trim().toLowerCase();
+	if (!cleaned) return null;
+	if (cleaned !== "auto" && !Object.hasOwn(NETWORK_PROFILE_PRESETS, cleaned)) {
+		throw new ValueError(
+			`network_profile='${networkProfile}': expected 'auto' or one of ${Object.keys(NETWORK_PROFILE_PRESETS).sort().join(", ")}`,
+		);
+	}
+	return cleaned;
+}
+
+function prepareSessionState(
+	sessionState:
+		| Record<string, any>
+		| string
+		| Buffer
+		| Uint8Array
+		| null
+		| undefined,
+	passphrase?: string,
+): Record<string, any> | null {
+	if (sessionState === undefined || sessionState === null) return null;
+	let parsed: unknown;
+	if (Buffer.isBuffer(sessionState) || sessionState instanceof Uint8Array) {
+		parsed = JSON.parse(Buffer.from(sessionState).toString("utf8"));
+	} else if (typeof sessionState === "string") {
+		const stripped = sessionState.trim();
+		if (stripped.startsWith("{")) {
+			parsed = JSON.parse(stripped);
+		} else if (
+			fs.existsSync(sessionState) &&
+			fs.statSync(sessionState).isFile()
+		) {
+			parsed = JSON.parse(fs.readFileSync(sessionState, "utf8"));
+		} else {
+			throw new ValueError(
+				"sessionState string is neither JSON nor an existing file path",
+			);
+		}
+	} else if (isPlainObject(sessionState)) {
+		parsed = deepClone(sessionState);
+	} else {
+		throw new TypeError(
+			`sessionState must be an object, JSON string/Buffer, or file path, got ${typeof sessionState}`,
+		);
+	}
+
+	if (!isPlainObject(parsed)) {
+		throw new ValueError("sessionState must decode to a JSON object");
+	}
+	let record = parsed as Record<string, any>;
+	if (record.encrypted || record.format === ENCRYPTED_SESSION_FORMAT) {
+		if (passphrase !== undefined) {
+			decryptSessionState(record, passphrase);
+		}
+		return record;
+	}
+	if (!("format" in record)) {
+		record = {
+			schema_version: 1,
+			format: SESSION_STATE_FORMAT,
+			exported_at: utcNowIso(),
+			cookies: Array.isArray(record.cookies) ? [...record.cookies] : [],
+			origins: Array.isArray(record.origins) ? [...record.origins] : [],
+		};
+	}
+	if (passphrase !== undefined) {
+		return encryptSessionState(record, passphrase);
+	}
+	return record;
+}
+
+function buildPersonaSnapshotFromFp(params: {
+	resolvedOs: string;
+	fingerprint: Record<string, any> | null;
+	pinnedConfig: Record<string, any>;
+	rotateIdentity: boolean;
+}): Record<string, any> | null {
+	const osKey = (OS_KEYS[params.resolvedOs] ?? OS_NAME) as clienthints.OsKey;
+	const cfg: Record<string, any> = {};
+	if (params.fingerprint && isPlainObject(params.fingerprint)) {
+		Object.assign(cfg, fromFpgen(params.fingerprint, 158, true));
+	}
+	if (!("navigator.userAgent" in cfg)) {
+		cfg["navigator.userAgent"] = clienthints.buildUserAgent({
+			milestone: 158,
+			fullVersion: "158.0.0.0",
+			os: osKey,
+		});
+	}
+	if (!("navigator.platform" in cfg)) {
+		cfg["navigator.platform"] = clienthints.NAV_PLATFORM[osKey];
+	}
+	clienthints.fillClientHints(cfg, osKey, "158.0.0.0");
+	Object.assign(cfg, deepClone(params.pinnedConfig));
+	coherence.apply(cfg, osKey, new Set(Object.keys(params.pinnedConfig)));
+	try {
+		const snap = exportIdentity(cfg) as Record<string, any>;
+		snap.os = params.resolvedOs;
+		if (params.rotateIdentity) {
+			snap.rotate_identity = true;
+		}
+		return snap;
+	} catch {
+		return null;
+	}
 }
 
 // ---- Minimal pure-Node standard ZIP archive reader & writer ----------------
@@ -746,12 +952,17 @@ export class ProfileLock {
 export class CrimsonProfile {
 	readonly profileId: string;
 	profileDir: string;
+	displayName: string | null;
 	os: string | null;
 	screen: SerializedScreenBounds | null;
 	window: [number, number] | null;
 	locale: string | string[] | null;
 	proxy: ProxyInput | null;
+	webglConfig: [string, string] | string | null;
+	networkProfile: string | null;
 	fingerprint: Record<string, any> | null;
+	identity: Record<string, any> | null;
+	sessionState: Record<string, any> | null;
 	config: Record<string, any>;
 	tags: string[];
 	notes: string;
@@ -762,19 +973,37 @@ export class CrimsonProfile {
 	constructor(data: ProfileData, profileDir: string) {
 		this.profileId = validateProfileId(data.profile_id);
 		this.profileDir = path.resolve(profileDir);
+		this.displayName =
+			typeof data.name === "string" && data.name && data.name !== this.profileId
+				? data.name
+				: null;
 		this.os = data.os ?? null;
 		this.screen = serializeScreen(data.screen);
 		this.window = normalizeWindow(data.window);
 		this.locale = data.locale != null ? deepClone(data.locale) : null;
 		this.proxy = data.proxy != null ? deepClone(data.proxy) : null;
+		this.webglConfig = normalizeWebglMetadata(data.webgl_config);
+		this.networkProfile = normalizeNetworkProfile(data.network_profile);
 		this.fingerprint =
 			data.fingerprint != null ? deepClone(data.fingerprint) : null;
+		this.identity =
+			data.identity && isPlainObject(data.identity)
+				? deepClone(data.identity)
+				: null;
+		this.sessionState =
+			data.session_state && isPlainObject(data.session_state)
+				? deepClone(data.session_state)
+				: null;
 		this.config = data.config ? deepClone(data.config) : {};
 		this.tags = Array.isArray(data.tags) ? data.tags.map(String) : [];
 		this.notes = String(data.notes ?? "");
 		this.createdAt = String(data.created_at || utcNowIso());
 		this.lastUsedAt = data.last_used_at ?? null;
 		this.schemaVersion = Number(data.schema_version || SCHEMA_VERSION);
+	}
+
+	get name(): string {
+		return this.displayName || this.profileId;
 	}
 
 	/** Snake_case alias of `profileId`. */
@@ -785,6 +1014,51 @@ export class CrimsonProfile {
 	/** Snake_case alias of `profileDir`. */
 	get profile_dir(): string {
 		return this.profileDir;
+	}
+
+	/** Snake_case alias of `webglConfig`. */
+	get webgl_config(): [string, string] | string | null {
+		return this.webglConfig;
+	}
+
+	/** Snake_case alias of `networkProfile`. */
+	get network_profile(): string | null {
+		return this.networkProfile;
+	}
+
+	/** Snake_case alias of `sessionState`. */
+	get session_state(): Record<string, any> | null {
+		return this.sessionState;
+	}
+
+	get gpuSummary(): string | null {
+		if (
+			this.identity &&
+			isPlainObject(this.identity.config) &&
+			typeof this.identity.config["webGl:renderer"] === "string" &&
+			this.identity.config["webGl:renderer"]
+		) {
+			return this.identity.config["webGl:renderer"];
+		}
+		if (
+			this.fingerprint &&
+			isPlainObject(this.fingerprint.gpu) &&
+			typeof this.fingerprint.gpu.renderer === "string"
+		) {
+			return this.fingerprint.gpu.renderer;
+		}
+		if (Array.isArray(this.webglConfig)) {
+			return `${this.webglConfig[0]} / ${this.webglConfig[1]}`;
+		}
+		if (typeof this.webglConfig === "string") {
+			return this.webglConfig;
+		}
+		return null;
+	}
+
+	/** Snake_case alias of `gpuSummary`. */
+	get gpu_summary(): string | null {
+		return this.gpuSummary;
 	}
 
 	get userDataDir(): string {
@@ -818,12 +1092,19 @@ export class CrimsonProfile {
 		return {
 			schema_version: this.schemaVersion,
 			profile_id: this.profileId,
+			name: this.name,
 			os: this.os,
 			screen: deepClone(this.screen),
 			window: this.window ? [this.window[0], this.window[1]] : null,
 			locale: deepClone(this.locale),
 			proxy: deepClone(this.proxy),
+			webgl_config: Array.isArray(this.webglConfig)
+				? [this.webglConfig[0], this.webglConfig[1]]
+				: this.webglConfig,
+			network_profile: this.networkProfile,
 			fingerprint: deepClone(this.fingerprint),
+			identity: deepClone(this.identity),
+			session_state: deepClone(this.sessionState),
 			config: deepClone(this.config),
 			tags: [...this.tags],
 			notes: this.notes,
@@ -844,16 +1125,22 @@ export class CrimsonProfile {
 		) {
 			throw new ValueError("profile.json config must be an object");
 		}
+		const rawId = obj.profile_id ?? obj.name ?? path.basename(profileDir);
 		return new CrimsonProfile(
 			{
 				schema_version: Number(obj.schema_version ?? SCHEMA_VERSION),
-				profile_id: String(obj.profile_id ?? path.basename(profileDir)),
+				profile_id: String(rawId),
+				name: typeof obj.name === "string" ? obj.name : undefined,
 				os: obj.os ?? null,
 				screen: obj.screen ?? null,
 				window: obj.window ?? null,
 				locale: obj.locale ?? null,
 				proxy: obj.proxy ?? null,
+				webgl_config: obj.webgl_config ?? null,
+				network_profile: obj.network_profile ?? null,
 				fingerprint: obj.fingerprint ?? null,
+				identity: obj.identity ?? null,
+				session_state: obj.session_state ?? null,
 				config: obj.config ?? {},
 				tags: Array.isArray(obj.tags) ? obj.tags.map(String) : [],
 				notes: String(obj.notes ?? ""),
@@ -874,6 +1161,18 @@ export class CrimsonProfile {
 		if ("proxy" in changes) {
 			this.proxy = changes.proxy != null ? deepClone(changes.proxy) : null;
 		}
+		if ("webglConfig" in changes || "webgl_config" in changes) {
+			const raw =
+				"webglConfig" in changes ? changes.webglConfig : changes.webgl_config;
+			this.webglConfig = normalizeWebglMetadata(raw);
+		}
+		if ("networkProfile" in changes || "network_profile" in changes) {
+			const raw =
+				"networkProfile" in changes
+					? changes.networkProfile
+					: changes.network_profile;
+			this.networkProfile = normalizeNetworkProfile(raw);
+		}
 		if ("tags" in changes) {
 			this.tags = Array.isArray(changes.tags) ? changes.tags.map(String) : [];
 		}
@@ -886,8 +1185,88 @@ export class CrimsonProfile {
 		if ("config" in changes) {
 			this.config = changes.config ? deepClone(changes.config) : {};
 		}
+		if ("sessionState" in changes || "session_state" in changes) {
+			const raw =
+				"sessionState" in changes
+					? changes.sessionState
+					: changes.session_state;
+			const passphrase =
+				changes.sessionPassphrase ?? changes.session_passphrase;
+			this.sessionState = prepareSessionState(raw, passphrase);
+		}
 		this.save();
 		return this;
+	}
+
+	async saveSession(
+		contextOrState: any,
+		options: {
+			passphrase?: string;
+			includeSessionStorage?: boolean;
+			include_session_storage?: boolean;
+		} = {},
+	): Promise<Record<string, any>> {
+		let stored: Record<string, any> | null;
+		if (
+			typeof contextOrState === "string" ||
+			Buffer.isBuffer(contextOrState) ||
+			contextOrState instanceof Uint8Array ||
+			(isPlainObject(contextOrState) &&
+				typeof (contextOrState as any).cookies !== "function" &&
+				typeof (contextOrState as any).storageState !== "function")
+		) {
+			stored = prepareSessionState(contextOrState, options.passphrase);
+		} else {
+			stored = (await exportSession(contextOrState, {
+				passphrase: options.passphrase,
+				includeSessionStorage:
+					options.includeSessionStorage ?? options.include_session_storage,
+			})) as Record<string, any>;
+		}
+		if (!stored) {
+			throw new ValueError("Failed to prepare session state");
+		}
+		this.sessionState = deepClone(stored);
+		this.save();
+		return deepClone(stored);
+	}
+
+	/** Snake_case alias of `saveSession`. */
+	save_session(
+		contextOrState: any,
+		options: {
+			passphrase?: string;
+			includeSessionStorage?: boolean;
+			include_session_storage?: boolean;
+		} = {},
+	): Promise<Record<string, any>> {
+		return this.saveSession(contextOrState, options);
+	}
+
+	async hydrateSession(
+		context: any,
+		options: { passphrase?: string } = {},
+	): Promise<ImportSessionResult | null> {
+		if (!this.sessionState) return null;
+		if (
+			typeof context?.addCookies !== "function" &&
+			typeof context?.add_cookies !== "function" &&
+			typeof context?.addInitScript !== "function" &&
+			typeof context?.add_init_script !== "function"
+		) {
+			return null;
+		}
+		return await importSession(context, this.sessionState, {
+			passphrase: options.passphrase,
+		});
+	}
+
+	/** Snake_case alias of `hydrateSession`. */
+	hydrate_session(
+		context: any,
+		options: { passphrase?: string } = {},
+	): Promise<ImportSessionResult | null> {
+		return this.hydrateSession(context, options);
 	}
 
 	isLocked(): boolean {
@@ -913,7 +1292,12 @@ export class CrimsonProfile {
 
 	/** Build launch options for `Crimson()` with pinned identity and persistence. */
 	launchOptions(overrides: ProfileLaunchOptions = {}): NewBrowserOptions {
-		const { launcher: _launcher, ...rest } = overrides;
+		const {
+			launcher: _launcher,
+			sessionPassphrase: _sp1,
+			session_passphrase: _sp2,
+			...rest
+		} = overrides;
 		const opts: Record<string, any> = { ...rest };
 		const result: NewBrowserOptions = {
 			persistent_context: true,
@@ -928,13 +1312,17 @@ export class CrimsonProfile {
 			result.os = this.os;
 		}
 
+		const hasWebglOverride =
+			("webgl_config" in opts && opts.webgl_config != null) ||
+			("webglConfig" in opts && opts.webglConfig != null);
+
 		if ("fingerprint" in opts) {
 			const val = opts.fingerprint;
 			delete opts.fingerprint;
 			if (val !== undefined && val !== null) {
 				result.fingerprint = deepClone(val);
 			}
-		} else if (this.fingerprint !== null) {
+		} else if (this.fingerprint !== null && !hasWebglOverride) {
 			const savedFp = deepClone(this.fingerprint);
 			const savedUa = savedFp?.navigator?.userAgent;
 			if (typeof savedUa === "string" && nonChromeUaToken(savedUa) !== null) {
@@ -969,7 +1357,23 @@ export class CrimsonProfile {
 			result.locale = deepClone(this.locale);
 		}
 
-		const mergedConfig: Record<string, any> = { ...deepClone(this.config) };
+		const mergedConfig: Record<string, any> = {};
+		if (
+			result.fingerprint === undefined &&
+			!hasWebglOverride &&
+			this.identity &&
+			this.identity.format === IDENTITY_SNAPSHOT_FORMAT
+		) {
+			Object.assign(
+				mergedConfig,
+				importIdentity(this.identity, { asConfig: true }),
+			);
+			if (!("i_know_what_im_doing" in opts) && !("iKnowWhatImDoing" in opts)) {
+				opts.i_know_what_im_doing = true;
+			}
+		}
+
+		Object.assign(mergedConfig, deepClone(this.config));
 		const savedCfgUa = mergedConfig["navigator.userAgent"];
 		if (
 			typeof savedCfgUa === "string" &&
@@ -983,6 +1387,31 @@ export class CrimsonProfile {
 		delete opts.config;
 		if (Object.keys(mergedConfig).length > 0) {
 			result.config = mergedConfig;
+		}
+
+		if ("rotate_identity" in opts || "rotateIdentity" in opts) {
+			const rot = opts.rotate_identity ?? opts.rotateIdentity;
+			delete opts.rotate_identity;
+			delete opts.rotateIdentity;
+			if (rot !== undefined && rot !== null) {
+				result.rotate_identity = Boolean(rot);
+			}
+		} else if (
+			Boolean(this.identity?.rotate_identity) ||
+			typeof this.webglConfig === "string"
+		) {
+			result.rotate_identity = true;
+		}
+
+		if ("network_profile" in opts || "networkProfile" in opts) {
+			const np = opts.network_profile ?? opts.networkProfile;
+			delete opts.network_profile;
+			delete opts.networkProfile;
+			if (np !== undefined && np !== null) {
+				result.network_profile = normalizeNetworkProfile(np) ?? undefined;
+			}
+		} else if (this.networkProfile !== null) {
+			result.network_profile = this.networkProfile;
 		}
 
 		const hasProxyOverride = "proxy" in opts;
@@ -1028,10 +1457,82 @@ export class CrimsonProfile {
 		return result;
 	}
 
+	/** Alias of `launchOptions()` matching Python's `launch_kwargs()`. */
+	launchKwargs(overrides: ProfileLaunchOptions = {}): NewBrowserOptions {
+		return this.launchOptions(overrides);
+	}
+
+	/** Snake_case alias of `launchOptions()`. */
+	launch_kwargs(overrides: ProfileLaunchOptions = {}): NewBrowserOptions {
+		return this.launchOptions(overrides);
+	}
+
+	/** Build options for `NewContext(browser, ...)` replaying this profile's persona. */
+	contextOptions(overrides: ProfileOpenContextOptions = {}): NewContextOptions {
+		const {
+			sessionPassphrase: _sp1,
+			session_passphrase: _sp2,
+			newContextFn: _nc1,
+			new_context_fn: _nc2,
+			...rest
+		} = overrides;
+		const opts: Record<string, any> = { ...rest };
+		let base: Record<string, any>;
+		if (this.identity && this.identity.format === IDENTITY_SNAPSHOT_FORMAT) {
+			base = importIdentity(this.identity) as Record<string, any>;
+		} else {
+			base = {};
+			if (this.os !== null) base.os = this.os;
+			if (this.fingerprint !== null) {
+				base.fingerprint = deepClone(this.fingerprint);
+			}
+			if (Object.keys(this.config).length > 0) {
+				base.config = deepClone(this.config);
+			}
+			if (typeof this.webglConfig === "string") {
+				base.rotate_identity = true;
+			}
+		}
+
+		if (this.locale !== null && !("locale" in opts)) {
+			base.locale = deepClone(this.locale);
+		}
+		if (this.proxy !== null && !("proxy" in opts)) {
+			base.proxy = deepClone(this.proxy);
+		}
+		if (
+			this.networkProfile !== null &&
+			!("network_profile" in opts) &&
+			!("networkProfile" in opts)
+		) {
+			base.network_profile = this.networkProfile;
+		}
+
+		if (opts.config && isPlainObject(opts.config)) {
+			base.config = {
+				...(base.config ?? {}),
+				...deepClone(opts.config),
+			};
+			delete opts.config;
+		}
+
+		return { ...base, ...opts };
+	}
+
+	/** Alias of `contextOptions()`. */
+	contextKwargs(overrides: ProfileOpenContextOptions = {}): NewContextOptions {
+		return this.contextOptions(overrides);
+	}
+
+	/** Snake_case alias of `contextOptions()`. */
+	context_kwargs(overrides: ProfileOpenContextOptions = {}): NewContextOptions {
+		return this.contextOptions(overrides);
+	}
+
 	/**
 	 * Acquire the exclusive profile lock, launch a persistent Crimson context,
-	 * update `lastUsedAt`, and wire lock release into `context.close()` (and
-	 * `Symbol.asyncDispose` when supported).
+	 * hydrate optional `sessionState`, update `lastUsedAt`, and wire lock release
+	 * into `context.close()` (and `Symbol.asyncDispose` when supported).
 	 */
 	async launch(overrides: ProfileLaunchOptions = {}): Promise<BrowserContext> {
 		const lock = this.acquireLock();
@@ -1042,6 +1543,13 @@ export class CrimsonProfile {
 				overrides.launcher ??
 				((o: NewBrowserOptions) => Crimson({ ...o, persistent_context: true }));
 			const context = await launchFn(launchOpts);
+
+			if (this.sessionState !== null) {
+				await this.hydrateSession(context, {
+					passphrase:
+						overrides.sessionPassphrase ?? overrides.session_passphrase,
+				});
+			}
 
 			this.lastUsedAt = utcNowIso();
 			this.save();
@@ -1107,19 +1615,19 @@ export class CrimsonProfile {
 
 export class ProfileManager {
 	readonly profilesDir: string;
-	private readonly fingerprintFn: FingerprintDrawFn;
+	private readonly customFingerprintFn: FingerprintDrawFn | null;
 
 	constructor(options: ProfileManagerOptions | string = {}) {
 		if (typeof options === "string") {
 			this.profilesDir = path.resolve(options);
-			this.fingerprintFn = drawFingerprint;
+			this.customFingerprintFn = null;
 		} else {
 			const dir = options.profilesDir ?? options.profiles_dir;
 			this.profilesDir = path.resolve(
 				dir ?? path.join(INSTALL_DIR, "profiles"),
 			);
-			this.fingerprintFn =
-				options.fingerprintFn ?? options.fingerprint_fn ?? drawFingerprint;
+			this.customFingerprintFn =
+				options.fingerprintFn ?? options.fingerprint_fn ?? null;
 		}
 	}
 
@@ -1132,7 +1640,7 @@ export class ProfileManager {
 		targetOs: string;
 		screen: Screen | null;
 		window: [number, number] | null;
-		webglConfig: [string, string] | null;
+		webglConfig: [string, string] | string | null;
 		locale: string | string[] | null;
 		cpu: Record<string, string> | null;
 	}): Promise<Record<string, any>> {
@@ -1142,13 +1650,26 @@ export class ProfileManager {
 		} else if (Array.isArray(params.locale) && params.locale.length > 0) {
 			primaryLang = String(params.locale[0]);
 		}
-		return await this.fingerprintFn(
+		const { pair, gpuVendor } = parseWebglConfigInput(params.webglConfig);
+		if (this.customFingerprintFn) {
+			return await this.customFingerprintFn(
+				params.targetOs,
+				params.screen,
+				params.window,
+				pair,
+				primaryLang,
+				params.cpu,
+			);
+		}
+		return await drawFingerprint(
 			params.targetOs,
 			params.screen,
 			params.window,
-			params.webglConfig,
+			pair,
 			primaryLang,
 			params.cpu,
+			null,
+			gpuVendor,
 		);
 	}
 
@@ -1174,52 +1695,117 @@ export class ProfileManager {
 		}
 
 		try {
-			const targetOs = options.os || OS_NAMES[OS_NAME];
-			checkValidOs(targetOs);
+			const normalizedWebgl = normalizeWebglMetadata(
+				options.webglConfig ?? options.webgl_config,
+			);
+			const normalizedNet = normalizeNetworkProfile(
+				options.networkProfile ?? options.network_profile,
+			);
 			const serializedScreen = serializeScreen(options.screen);
 			const screenObj = deserializeScreen(serializedScreen);
 			const normalizedWindow = normalizeWindow(options.window);
-			const webglConfig = options.webglConfig ?? options.webgl_config ?? null;
+			const { impliesRotate } = parseWebglConfigInput(normalizedWebgl);
+			const explicitRotate =
+				options.rotateIdentity ?? options.rotate_identity ?? null;
+			let effectiveRotate =
+				explicitRotate !== null ? Boolean(explicitRotate) : impliesRotate;
 
-			const pinnedFp =
-				options.fingerprint != null
-					? deepClone(options.fingerprint)
-					: await this.drawProfileFingerprint({
-							targetOs,
-							screen: screenObj,
-							window: normalizedWindow,
-							webglConfig,
-							locale: options.locale ?? null,
-							cpu: options.cpu ?? null,
-						});
+			let resolvedOs: string;
+			let pinnedFp: Record<string, any> | null;
+			let pinnedIdentity: Record<string, any> | null = null;
+			let pinnedConfig: Record<string, any>;
 
-			const drawnOsKey =
-				pinnedFp && typeof pinnedFp === "object"
-					? fingerprintOs(pinnedFp)
-					: null;
-			const resolvedOs = drawnOsKey ? OS_NAMES[drawnOsKey] : targetOs;
+			if (options.identity != null) {
+				const imported = importIdentity(options.identity as any) as Record<
+					string,
+					any
+				>;
+				resolvedOs = options.os || String(imported.os);
+				checkValidOs(resolvedOs);
+				effectiveRotate = effectiveRotate || Boolean(imported.rotate_identity);
+				pinnedFp =
+					options.fingerprint != null ? deepClone(options.fingerprint) : null;
+				const baseIdCfg: Record<string, any> = { ...imported.config };
+				if (options.config) {
+					Object.assign(baseIdCfg, deepClone(options.config));
+				}
+				pinnedIdentity = exportIdentity(baseIdCfg) as Record<string, any>;
+				pinnedIdentity.os = resolvedOs;
+				if (effectiveRotate) {
+					pinnedIdentity.rotate_identity = true;
+				}
+				pinnedConfig = options.config ? deepClone(options.config) : {};
+			} else {
+				const targetOs = options.os || OS_NAMES[OS_NAME];
+				checkValidOs(targetOs);
+				pinnedFp =
+					options.fingerprint != null
+						? deepClone(options.fingerprint)
+						: await this.drawProfileFingerprint({
+								targetOs,
+								screen: screenObj,
+								window: normalizedWindow,
+								webglConfig: normalizedWebgl,
+								locale: options.locale ?? null,
+								cpu: options.cpu ?? null,
+							});
 
-			const pinnedConfig: Record<string, any> = options.config
-				? deepClone(options.config)
-				: {};
-			if (
-				OS_KEYS[resolvedOs] !== OS_NAME &&
-				!("canvas:farblingToken" in pinnedConfig)
-			) {
-				// Keep cross-OS canvas farbling deterministic for this profile across restarts.
-				pinnedConfig["canvas:farblingToken"] = randomBytes(16).toString("hex");
+				const drawnOsKey =
+					pinnedFp && typeof pinnedFp === "object"
+						? fingerprintOs(pinnedFp)
+						: null;
+				resolvedOs = drawnOsKey ? OS_NAMES[drawnOsKey] : targetOs;
+
+				pinnedConfig = options.config ? deepClone(options.config) : {};
+				if (
+					(OS_KEYS[resolvedOs] !== OS_NAME || effectiveRotate) &&
+					!("canvas:farblingToken" in pinnedConfig)
+				) {
+					// Keep cross-OS and rotated canvas farbling deterministic for this profile across restarts.
+					pinnedConfig["canvas:farblingToken"] =
+						randomBytes(16).toString("hex");
+				}
+				if (effectiveRotate) {
+					if (!("webGl:farblingToken" in pinnedConfig)) {
+						pinnedConfig["webGl:farblingToken"] =
+							randomBytes(16).toString("hex");
+					}
+					if (!("AudioContext:profileToken" in pinnedConfig)) {
+						pinnedConfig["AudioContext:profileToken"] =
+							randomBytes(16).toString("hex");
+					}
+					if (!("fonts:metricToken" in pinnedConfig)) {
+						pinnedConfig["fonts:metricToken"] = randomBytes(16).toString("hex");
+					}
+				}
+				pinnedIdentity = buildPersonaSnapshotFromFp({
+					resolvedOs,
+					fingerprint: pinnedFp,
+					pinnedConfig,
+					rotateIdentity: effectiveRotate,
+				});
 			}
+
+			const preparedSession = prepareSessionState(
+				options.sessionState ?? options.session_state,
+				options.sessionPassphrase ?? options.session_passphrase,
+			);
 
 			const profile = new CrimsonProfile(
 				{
 					schema_version: SCHEMA_VERSION,
 					profile_id: profileId,
+					name: profileId,
 					os: resolvedOs,
 					screen: serializedScreen,
 					window: normalizedWindow,
 					locale: options.locale != null ? deepClone(options.locale) : null,
 					proxy: options.proxy != null ? deepClone(options.proxy) : null,
+					webgl_config: normalizedWebgl,
+					network_profile: normalizedNet,
 					fingerprint: pinnedFp,
+					identity: pinnedIdentity,
+					session_state: preparedSession,
 					config: pinnedConfig,
 					tags: Array.isArray(options.tags) ? options.tags.map(String) : [],
 					notes: String(options.notes ?? ""),
@@ -1260,8 +1846,25 @@ export class ProfileManager {
 		return this.getOrCreate(profileId, options);
 	}
 
-	list(options: { tag?: string } = {}): CrimsonProfile[] {
+	update(profileId: string, changes: ProfileUpdateOptions): CrimsonProfile {
+		const profile = this.get(profileId);
+		if (!profile) {
+			throw new FileNotFoundError(`Profile '${profileId}' does not exist`);
+		}
+		const lock = profile.acquireLock();
+		try {
+			return profile.update(changes);
+		} finally {
+			lock.release();
+		}
+	}
+
+	list(options: { tag?: string; search?: string } = {}): CrimsonProfile[] {
 		if (!fs.existsSync(this.profilesDir)) return [];
+		const needle =
+			typeof options.search === "string" && options.search.trim()
+				? options.search.trim().toLowerCase()
+				: null;
 		const out: CrimsonProfile[] = [];
 		const entries = fs
 			.readdirSync(this.profilesDir, { withFileTypes: true })
@@ -1277,6 +1880,20 @@ export class ProfileManager {
 				const profile = CrimsonProfile.fromJSON(parsed, dir);
 				if (options.tag !== undefined && !profile.tags.includes(options.tag)) {
 					continue;
+				}
+				if (needle !== null) {
+					const haystack = [
+						profile.profileId,
+						profile.name,
+						profile.os ?? "",
+						profile.notes,
+						profile.tags.join(" "),
+						profile.networkProfile ?? "",
+						profile.gpuSummary ?? "",
+					]
+						.join(" ")
+						.toLowerCase();
+					if (!haystack.includes(needle)) continue;
 				}
 				out.push(profile);
 			} catch {
@@ -1325,21 +1942,45 @@ export class ProfileManager {
 
 		const lock = source.acquireLock();
 		try {
-			const fp = regenerateFingerprint
-				? await this.drawProfileFingerprint({
-						targetOs: source.os || OS_NAMES[OS_NAME],
-						screen: deserializeScreen(source.screen),
-						window: source.window,
-						webglConfig: null,
-						locale: source.locale,
-						cpu: null,
-					})
-				: deepClone(source.fingerprint);
+			const clonedConfig = deepClone(source.config);
+			let fp: Record<string, any> | null;
+			let clonedIdentity: Record<string, any> | null;
+			if (regenerateFingerprint) {
+				fp = await this.drawProfileFingerprint({
+					targetOs: source.os || OS_NAMES[OS_NAME],
+					screen: deserializeScreen(source.screen),
+					window: source.window,
+					webglConfig: source.webglConfig,
+					locale: source.locale,
+					cpu: null,
+				});
+				const isRot =
+					Boolean(source.identity?.rotate_identity) ||
+					typeof source.webglConfig === "string";
+				if (isRot) {
+					clonedConfig["canvas:farblingToken"] =
+						randomBytes(16).toString("hex");
+					clonedConfig["webGl:farblingToken"] = randomBytes(16).toString("hex");
+					clonedConfig["AudioContext:profileToken"] =
+						randomBytes(16).toString("hex");
+					clonedConfig["fonts:metricToken"] = randomBytes(16).toString("hex");
+				}
+				clonedIdentity = buildPersonaSnapshotFromFp({
+					resolvedOs: source.os || OS_NAMES[OS_NAME],
+					fingerprint: fp,
+					pinnedConfig: clonedConfig,
+					rotateIdentity: isRot,
+				});
+			} else {
+				fp = deepClone(source.fingerprint);
+				clonedIdentity = deepClone(source.identity);
+			}
 
 			const cloned = new CrimsonProfile(
 				{
 					schema_version: SCHEMA_VERSION,
 					profile_id: targetId,
+					name: targetId,
 					os: source.os,
 					screen: deepClone(source.screen),
 					window: source.window ? [source.window[0], source.window[1]] : null,
@@ -1348,8 +1989,16 @@ export class ProfileManager {
 						"proxy" in options
 							? deepClone(options.proxy ?? null)
 							: deepClone(source.proxy),
+					webgl_config: Array.isArray(source.webglConfig)
+						? [source.webglConfig[0], source.webglConfig[1]]
+						: source.webglConfig,
+					network_profile: source.networkProfile,
 					fingerprint: fp,
-					config: deepClone(source.config),
+					identity: clonedIdentity,
+					session_state: includeUserData
+						? deepClone(source.sessionState)
+						: null,
+					config: clonedConfig,
 					tags:
 						"tags" in options
 							? (options.tags ?? []).map(String)
@@ -1375,6 +2024,43 @@ export class ProfileManager {
 		}
 	}
 
+	buildPortableBundle(
+		profileId: string,
+		options: { passphrase?: string } = {},
+	): PortableProfileBundle {
+		const profile = this.get(profileId);
+		if (!profile) {
+			throw new FileNotFoundError(`Profile '${profileId}' does not exist`);
+		}
+		const meta = profile.toJSON();
+		let sess = meta.session_state ?? null;
+		if (
+			sess &&
+			isPlainObject(sess) &&
+			options.passphrase !== undefined &&
+			!sess.encrypted
+		) {
+			sess = encryptSessionState(sess, options.passphrase);
+			meta.session_state = sess;
+		}
+		return {
+			schema_version: 1,
+			format: PROFILE_ARCHIVE_FORMAT,
+			exported_at: utcNowIso(),
+			profile: meta,
+			identity: deepClone(meta.identity ?? null),
+			session_state: deepClone(sess),
+		};
+	}
+
+	/** Snake_case alias of `buildPortableBundle`. */
+	build_portable_bundle(
+		profileId: string,
+		options: { passphrase?: string } = {},
+	): PortableProfileBundle {
+		return this.buildPortableBundle(profileId, options);
+	}
+
 	exportArchive(
 		profileId: string,
 		archivePath: string,
@@ -1391,8 +2077,32 @@ export class ProfileManager {
 
 		const lock = profile.acquireLock();
 		try {
+			if (dest.toLowerCase().endsWith(".json")) {
+				const bundle = this.buildPortableBundle(profileId, {
+					passphrase: options.passphrase,
+				});
+				atomicWriteJson(dest, bundle);
+				return dest;
+			}
+
+			const metaObj = profile.toJSON();
+			if (
+				metaObj.session_state &&
+				isPlainObject(metaObj.session_state) &&
+				options.passphrase !== undefined &&
+				!metaObj.session_state.encrypted
+			) {
+				metaObj.session_state = encryptSessionState(
+					metaObj.session_state,
+					options.passphrase,
+				);
+			}
+
 			const zipEntries: ZipEntryInput[] = [
-				{ name: "profile.json", data: fs.readFileSync(profile.metadataPath) },
+				{
+					name: "profile.json",
+					data: Buffer.from(`${JSON.stringify(metaObj, null, 2)}\n`, "utf8"),
+				},
 			];
 			if (includeUserData) {
 				collectUserDataZipEntries(
@@ -1432,17 +2142,117 @@ export class ProfileManager {
 		return this.exportArchive(profileId, archivePath, options);
 	}
 
-	importArchive(
-		archivePath: string,
-		options: ProfileImportOptions = {},
+	private importJsonBundle(
+		rawObj: Record<string, any>,
+		options: ProfileImportOptions,
 	): CrimsonProfile {
-		const src = path.resolve(archivePath);
+		let meta: Record<string, any>;
+		if (rawObj.format === PROFILE_ARCHIVE_FORMAT) {
+			if (!isPlainObject(rawObj.profile)) {
+				throw new ValueError(
+					"Portable profile archive is missing profile object",
+				);
+			}
+			meta = deepClone(rawObj.profile);
+			if (rawObj.identity != null && meta.identity == null) {
+				meta.identity = deepClone(rawObj.identity);
+			}
+			if (rawObj.session_state != null) {
+				meta.session_state = deepClone(rawObj.session_state);
+			}
+		} else {
+			meta = deepClone(rawObj);
+		}
+
+		const overrideId = options.profileId ?? options.profile_id;
+		const resolvedId = validateProfileId(
+			overrideId !== undefined && overrideId !== null
+				? overrideId
+				: String(meta.profile_id ?? meta.name ?? ""),
+		);
+		if (isPlainObject(meta.identity)) {
+			importIdentity(meta.identity as any);
+		}
+		if (isPlainObject(meta.session_state)) {
+			const sess = meta.session_state as Record<string, any>;
+			if (
+				(sess.encrypted || sess.format === ENCRYPTED_SESSION_FORMAT) &&
+				options.passphrase !== undefined
+			) {
+				decryptSessionState(sess, options.passphrase);
+			}
+		}
+
+		const targetDir = resolveProfileDir(this.profilesDir, resolvedId);
+		let existingLock: ProfileLock | null = null;
+		if (fs.existsSync(path.join(targetDir, "profile.json"))) {
+			if (!options.overwrite) {
+				throw new Error(
+					`Profile '${resolvedId}' already exists at ${targetDir}`,
+				);
+			}
+			existingLock = new ProfileLock(
+				resolvedId,
+				path.join(targetDir, "profile.lock"),
+			).acquire();
+		}
+
+		const stagingDir = fs.mkdtempSync(
+			path.join(this.profilesDir, `.import-${resolvedId}-`),
+		);
+		try {
+			meta.profile_id = resolvedId;
+			const imported = CrimsonProfile.fromJSON(meta, stagingDir);
+			imported.save();
+			if (fs.existsSync(targetDir)) {
+				fs.rmSync(targetDir, { recursive: true, force: true });
+			}
+			fs.renameSync(stagingDir, targetDir);
+			imported.profileDir = targetDir;
+			return imported;
+		} catch (error) {
+			fs.rmSync(stagingDir, { recursive: true, force: true });
+			throw error;
+		} finally {
+			existingLock?.release();
+		}
+	}
+
+	importArchive(
+		archivePathOrBundle: string | Record<string, any>,
+		optionsOrProfileId: ProfileImportOptions | string | null = {},
+		extraOptions: ProfileImportOptions = {},
+	): CrimsonProfile {
+		const options: ProfileImportOptions =
+			typeof optionsOrProfileId === "string" || optionsOrProfileId === null
+				? { ...extraOptions, profileId: optionsOrProfileId }
+				: { ...optionsOrProfileId };
+
+		fs.mkdirSync(this.profilesDir, { recursive: true });
+		if (isPlainObject(archivePathOrBundle)) {
+			return this.importJsonBundle(archivePathOrBundle, options);
+		}
+
+		const src = path.resolve(archivePathOrBundle);
 		if (!fs.existsSync(src)) {
 			throw new FileNotFoundError(`Profile archive not found: ${src}`);
 		}
-		fs.mkdirSync(this.profilesDir, { recursive: true });
 
-		const decoded = readZipBuffer(fs.readFileSync(src));
+		const fileBuf = fs.readFileSync(src);
+		const isPkZip =
+			fileBuf.length >= 4 &&
+			fileBuf[0] === 0x50 &&
+			fileBuf[1] === 0x4b &&
+			(fileBuf[2] === 0x03 || fileBuf[2] === 0x05);
+		if (!isPkZip) {
+			const parsedJson = JSON.parse(fileBuf.toString("utf8"));
+			if (!isPlainObject(parsedJson)) {
+				throw new ValueError("JSON profile archive must contain a JSON object");
+			}
+			return this.importJsonBundle(parsedJson, options);
+		}
+
+		const decoded = readZipBuffer(fileBuf);
 		const validated: Array<{ entry: ZipEntryDecoded; rel: string }> = [];
 		let metaEntry: ZipEntryDecoded | null = null;
 
@@ -1458,6 +2268,15 @@ export class ProfileManager {
 		const rawMeta = JSON.parse(metaEntry.data.toString("utf8"));
 		if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
 			throw new ValueError("profile.json in archive must be a JSON object");
+		}
+		if (isPlainObject(rawMeta.session_state)) {
+			const sess = rawMeta.session_state as Record<string, any>;
+			if (
+				(sess.encrypted || sess.format === ENCRYPTED_SESSION_FORMAT) &&
+				options.passphrase !== undefined
+			) {
+				decryptSessionState(sess, options.passphrase);
+			}
 		}
 
 		const overrideId = options.profileId ?? options.profile_id;
@@ -1519,10 +2338,96 @@ export class ProfileManager {
 
 	/** Snake_case alias of `importArchive`. */
 	import_archive(
-		archivePath: string,
-		options: ProfileImportOptions = {},
+		archivePathOrBundle: string | Record<string, any>,
+		optionsOrProfileId: ProfileImportOptions | string | null = {},
+		extraOptions: ProfileImportOptions = {},
 	): CrimsonProfile {
-		return this.importArchive(archivePath, options);
+		return this.importArchive(
+			archivePathOrBundle,
+			optionsOrProfileId,
+			extraOptions,
+		);
+	}
+
+	launchOptions(
+		profileId: string,
+		overrides: ProfileLaunchOptions = {},
+	): NewBrowserOptions {
+		const profile = this.get(profileId);
+		if (!profile) {
+			throw new FileNotFoundError(`Profile '${profileId}' does not exist`);
+		}
+		return profile.launchOptions(overrides);
+	}
+
+	launchKwargs(
+		profileId: string,
+		overrides: ProfileLaunchOptions = {},
+	): NewBrowserOptions {
+		return this.launchOptions(profileId, overrides);
+	}
+
+	launch_kwargs(
+		profileId: string,
+		overrides: ProfileLaunchOptions = {},
+	): NewBrowserOptions {
+		return this.launchOptions(profileId, overrides);
+	}
+
+	contextOptions(
+		profileId: string,
+		overrides: ProfileOpenContextOptions = {},
+	): NewContextOptions {
+		const profile = this.get(profileId);
+		if (!profile) {
+			throw new FileNotFoundError(`Profile '${profileId}' does not exist`);
+		}
+		return profile.contextOptions(overrides);
+	}
+
+	contextKwargs(
+		profileId: string,
+		overrides: ProfileOpenContextOptions = {},
+	): NewContextOptions {
+		return this.contextOptions(profileId, overrides);
+	}
+
+	context_kwargs(
+		profileId: string,
+		overrides: ProfileOpenContextOptions = {},
+	): NewContextOptions {
+		return this.contextOptions(profileId, overrides);
+	}
+
+	async openContext(
+		browser: Browser,
+		profileId: string,
+		overrides: ProfileOpenContextOptions = {},
+	): Promise<BrowserContext> {
+		const profile = this.get(profileId);
+		if (!profile) {
+			throw new FileNotFoundError(`Profile '${profileId}' does not exist`);
+		}
+		const factory =
+			overrides.newContextFn ?? overrides.new_context_fn ?? NewContext;
+		const ctx = await factory(browser, profile.contextOptions(overrides));
+		if (profile.sessionState !== null) {
+			await profile.hydrateSession(ctx, {
+				passphrase: overrides.sessionPassphrase ?? overrides.session_passphrase,
+			});
+		}
+		profile.lastUsedAt = utcNowIso();
+		profile.save();
+		return ctx;
+	}
+
+	/** Snake_case alias of `openContext`. */
+	open_context(
+		browser: Browser,
+		profileId: string,
+		overrides: ProfileOpenContextOptions = {},
+	): Promise<BrowserContext> {
+		return this.openContext(browser, profileId, overrides);
 	}
 
 	launch(
@@ -1562,3 +2467,6 @@ export class ProfileManager {
 		return profile.use(fn, overrides);
 	}
 }
+
+export const ProfileStore = ProfileManager;
+export type ProfileStore = ProfileManager;

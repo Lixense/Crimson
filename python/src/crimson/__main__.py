@@ -1301,5 +1301,387 @@ def doctor_cmd(
         raise SystemExit(1)
 
 
+def _print_license_summary(summary: dict, *, as_json: bool = False) -> None:
+    import json
+
+    if as_json:
+        click.echo(json.dumps(summary, indent=2))
+        return
+    status_str = str(summary.get("status") or "unknown").upper()
+    color = "green" if summary.get("valid") else ("yellow" if status_str == "NOT_CONFIGURED" else "red")
+    rprint(f"License Status: {status_str}", fg=color)
+    click.echo(f"  Configured:       {'yes' if summary.get('configured') else 'no'}")
+    click.echo(f"  Source:           {summary.get('source') or '-'}")
+    click.echo(f"  Tier:             {summary.get('tier') or '-'}")
+    click.echo(f"  Seats:            {summary.get('seats') if summary.get('seats') is not None else '-'}")
+    click.echo(f"  Lease Valid:      {'yes' if summary.get('valid') else 'no'}")
+    click.echo(f"  Expiry Countdown: {summary.get('expiry_countdown') or '-'}")
+    pub_status = (
+        "verified (Ed25519)"
+        if summary.get("signature_verified") is True
+        else ("signature invalid" if summary.get("signature_verified") is False else ("configured" if summary.get("pubkey_configured") else "not configured"))
+    )
+    click.echo(f"  Pubkey Status:    {pub_status}")
+    if summary.get("error"):
+        rprint(f"  Error:            {summary['error']}", fg="red")
+
+
+@cli.group(name="license", invoke_without_command=True)
+@click.pass_context
+def license_group(ctx) -> None:
+    """
+    Inspect or activate Crimson license keys and Ed25519 seat leases
+    """
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(license_status_cmd)
+
+
+@license_group.command(name="status")
+@click.option("--json", "as_json", is_flag=True, help="Output redacted license status as JSON")
+@click.option("--pubkey", default=None, help="Optional 64-hex Ed25519 public key to verify signature against")
+def license_status_cmd(as_json: bool, pubkey: Optional[str]) -> None:
+    """
+    Show active license tier, seats, lease validity, expiry countdown, and pubkey status
+    """
+    from .licensing import license_status
+
+    summary = license_status(pubkey_hex=pubkey)
+    _print_license_summary(summary, as_json=as_json)
+    if summary.get("configured") and not summary.get("valid"):
+        raise SystemExit(1)
+
+
+@license_group.command(name="activate")
+@click.argument("key_or_lease_path")
+@click.option("--license-url", default=None, help="Optional license server URL for online lease exchange")
+@click.option("--pubkey", default=None, help="Optional 64-hex Ed25519 public key for signature verification")
+@click.option("--json", "as_json", is_flag=True, help="Output activation status as JSON")
+def license_activate_cmd(
+    key_or_lease_path: str,
+    license_url: Optional[str],
+    pubkey: Optional[str],
+    as_json: bool,
+) -> None:
+    """
+    Activate a license key or local signed .lease file for future launches
+    """
+    import json
+
+    from .licensing import LicenseError, activate_license
+
+    try:
+        summary = activate_license(
+            key_or_lease_path,
+            license_url=license_url,
+            pubkey_hex=pubkey,
+        )
+    except LicenseError as exc:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": str(exc), "code": exc.code}, indent=2))
+            raise SystemExit(1)
+        _fail(f"License activation failed: {exc}")
+    _print_license_summary(summary, as_json=as_json)
+
+
+@cli.group(name="profiles")
+def profiles_group() -> None:
+    """
+    Manage persistent anti-detect customer profiles (identity + cookies + storage)
+    """
+
+
+@profiles_group.command(name="list")
+@click.option("--tag", default=None, help="Filter profiles by tag")
+@click.option("--search", default=None, help="Search profiles by name, OS, GPU, tag, or notes")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output profiles as JSON")
+def profiles_list_cmd(
+    tag: Optional[str],
+    search: Optional[str],
+    profiles_dir: Optional[str],
+    as_json: bool,
+) -> None:
+    """
+    List persistent customer profiles
+    """
+    import json
+
+    from .manager_server import _serialize_profile_summary
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    items = [_serialize_profile_summary(p) for p in mgr.list(tag=tag, search=search)]
+    if as_json:
+        click.echo(json.dumps({"ok": True, "profiles": items}, indent=2))
+        return
+    if not items:
+        rprint("No profiles found.", fg="yellow")
+        return
+    for item in items:
+        tags_str = f" [{', '.join(item['tags'])}]" if item["tags"] else ""
+        lock_str = " (LOCKED)" if item["is_locked"] else ""
+        click.echo(
+            f"{item['profile_id']}{lock_str}  os={item['os'] or '-'}  "
+            f"gpu={item['gpu_summary'] or 'default'}  net={item['network_profile'] or '-'}{tags_str}"
+        )
+
+
+@profiles_group.command(name="create")
+@click.argument("name")
+@click.option("--os", "target_os", default=None, help="Target OS (windows, macos, linux)")
+@click.option("--gpu", default=None, help="GPU family (random, nvidia, amd, intel, apple)")
+@click.option("--proxy", default=None, help="Default proxy URL (socks5://... or http://...)")
+@click.option("--network-profile", default=None, help="Network profile (4g, 5g, wifi, broadband, 3g, 2g, slow-2g, auto)")
+@click.option("--locale", default=None, help="Primary locale tag (e.g. en-US, de-DE)")
+@click.option("--tag", "tags", multiple=True, help="Tag to attach (repeatable)")
+@click.option("--notes", default="", help="Profile notes")
+@click.option("--overwrite", is_flag=True, help="Overwrite if profile already exists")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output created profile as JSON")
+def profiles_create_cmd(
+    name: str,
+    target_os: Optional[str],
+    gpu: Optional[str],
+    proxy: Optional[str],
+    network_profile: Optional[str],
+    locale: Optional[str],
+    tags: Tuple[str, ...],
+    notes: str,
+    overwrite: bool,
+    profiles_dir: Optional[str],
+    as_json: bool,
+) -> None:
+    """
+    Create a named persistent profile with a pinned hardware identity
+    """
+    import json
+
+    from .manager_server import _serialize_profile_summary
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    try:
+        created = mgr.create(
+            name,
+            os=target_os,
+            webgl_config=gpu,
+            proxy=proxy,
+            network_profile=network_profile,
+            locale=locale,
+            tags=list(tags),
+            notes=notes,
+            overwrite=overwrite,
+        )
+    except Exception as exc:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Error creating profile '{name}': {exc}")
+
+    summary = _serialize_profile_summary(created)
+    if as_json:
+        click.echo(json.dumps({"ok": True, "profile": summary}, indent=2))
+        return
+    rprint(f"Created profile '{created.profile_id}' ({created.os}, {created.gpu_summary or 'default GPU'})", fg="green")
+
+
+@profiles_group.command(name="show")
+@click.argument("name")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output profile details as JSON")
+def profiles_show_cmd(name: str, profiles_dir: Optional[str], as_json: bool) -> None:
+    """
+    Show details and launch snippet for a stored profile
+    """
+    import json
+
+    from .manager_server import _serialize_profile_summary
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    profile = mgr.get(name)
+    if profile is None:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": f"Profile '{name}' not found"}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Profile '{name}' not found.")
+
+    summary = _serialize_profile_summary(profile)
+    if as_json:
+        click.echo(json.dumps({"ok": True, "profile": summary}, indent=2))
+        return
+    click.echo(f"Profile:         {summary['profile_id']}")
+    click.echo(f"OS:              {summary['os'] or '-'}")
+    click.echo(f"GPU Persona:     {summary['gpu_summary'] or 'default'}")
+    click.echo(f"Network Profile: {summary['network_profile'] or '-'}")
+    click.echo(f"Proxy:           {summary['proxy'] or '-'}")
+    click.echo(f"Tags:            {', '.join(summary['tags']) if summary['tags'] else '-'}")
+    click.echo(f"Notes:           {summary['notes'] or '-'}")
+    click.echo(f"Created At:      {summary['created_at']}")
+    click.echo(f"Last Used At:    {summary['last_used_at'] or 'never'}")
+
+
+@profiles_group.command(name="delete")
+@click.argument("name")
+@click.option("--force", is_flag=True, help="Delete even if a stale lock exists")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output deletion result as JSON")
+def profiles_delete_cmd(name: str, force: bool, profiles_dir: Optional[str], as_json: bool) -> None:
+    """
+    Delete a stored profile and its user_data directory
+    """
+    import json
+
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    try:
+        deleted = mgr.delete(name, force=force)
+    except Exception as exc:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Error deleting profile '{name}': {exc}")
+
+    if not deleted:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": f"Profile '{name}' not found"}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Profile '{name}' not found.")
+
+    if as_json:
+        click.echo(json.dumps({"ok": True, "deleted": True, "profile_id": name}, indent=2))
+        return
+    rprint(f"Deleted profile '{name}'.", fg="green")
+
+
+@profiles_group.command(name="export")
+@click.argument("name")
+@click.argument("out_path")
+@click.option("--passphrase", default=None, help="Optional passphrase to encrypt session state")
+@click.option("--no-user-data", is_flag=True, help="Exclude user_data directory when exporting a .zip archive")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output export result as JSON")
+def profiles_export_cmd(
+    name: str,
+    out_path: str,
+    passphrase: Optional[str],
+    no_user_data: bool,
+    profiles_dir: Optional[str],
+    as_json: bool,
+) -> None:
+    """
+    Export a profile to a portable .json bundle or .zip archive
+    """
+    import json
+
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    try:
+        dest = mgr.export_archive(
+            name,
+            out_path,
+            include_user_data=not no_user_data,
+            passphrase=passphrase,
+        )
+    except Exception as exc:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Error exporting profile '{name}': {exc}")
+
+    if as_json:
+        click.echo(json.dumps({"ok": True, "profile_id": name, "path": str(dest)}, indent=2))
+        return
+    rprint(f"Exported profile '{name}' to {dest}", fg="green")
+
+
+@profiles_group.command(name="import")
+@click.argument("in_path")
+@click.option("--name", "target_name", default=None, help="Override imported profile ID")
+@click.option("--overwrite", is_flag=True, help="Overwrite existing profile if present")
+@click.option("--passphrase", default=None, help="Optional passphrase to verify encrypted session state")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--json", "as_json", is_flag=True, help="Output imported profile as JSON")
+def profiles_import_cmd(
+    in_path: str,
+    target_name: Optional[str],
+    overwrite: bool,
+    passphrase: Optional[str],
+    profiles_dir: Optional[str],
+    as_json: bool,
+) -> None:
+    """
+    Import a portable .json bundle or .zip profile archive
+    """
+    import json
+
+    from .manager_server import _serialize_profile_summary
+    from .profiles import ProfileManager
+
+    mgr = ProfileManager(profiles_dir)
+    try:
+        imported = mgr.import_archive(
+            in_path,
+            profile_id=target_name,
+            overwrite=overwrite,
+            passphrase=passphrase,
+        )
+    except Exception as exc:
+        if as_json:
+            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            raise SystemExit(1)
+        _fail(f"Error importing profile archive '{in_path}': {exc}")
+
+    summary = _serialize_profile_summary(imported)
+    if as_json:
+        click.echo(json.dumps({"ok": True, "profile": summary}, indent=2))
+        return
+    rprint(f"Imported profile '{imported.profile_id}'", fg="green")
+
+
+@cli.command(name="manager")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Bind address (loopback by default)")
+@click.option("--port", default=8765, show_default=True, type=int, help="TCP port to listen on")
+@click.option("--profiles-dir", default=None, help="Custom profiles directory")
+@click.option("--allow-remote", is_flag=True, help="Allow binding to a non-loopback network interface")
+@click.option("--open", "open_browser", is_flag=True, help="Open the dashboard URL in the default browser")
+def manager_cmd(
+    host: str,
+    port: int,
+    profiles_dir: Optional[str],
+    allow_remote: bool,
+    open_browser: bool,
+) -> None:
+    """
+    Launch the localhost Customer & Profile Manager Web UI and REST API
+    """
+    import webbrowser
+
+    from .manager_server import CrimsonManagerServer
+
+    try:
+        server = CrimsonManagerServer(
+            host=host,
+            port=port,
+            profiles_dir=profiles_dir,
+            allow_remote=allow_remote,
+        )
+    except Exception as exc:
+        _fail(f"Failed to start Crimson Manager: {exc}")
+
+    rprint(f"Crimson Customer & Profile Manager listening on {server.url}", fg="green")
+    click.echo("Press Ctrl+C to stop.")
+    if open_browser:
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+
+
 if __name__ == "__main__":
     cli()

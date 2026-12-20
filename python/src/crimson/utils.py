@@ -68,6 +68,7 @@ from .licensing import (
     LicenseError,
     acquire_lease,
     create_temp_lease_file,
+    load_activated_license,
     parse_lease,
     register_lease_heartbeat_plan,
     seal_config_chunks,
@@ -2279,10 +2280,35 @@ def launch_options(
         full_version = f'{int(chrome_version)}.0.0.0'
 
     # ---- early lease acquisition (must precede host_gpu probe in draw_identity) ----
+    activated_lic = load_activated_license(install_dir=INSTALL_DIR) or {}
     active_lease = (lease or str(env.get('CRIMSON_LEASE') or '')).strip()
-    effective_license_key = (license_key or str(env.get('CRIMSON_LICENSE_KEY') or '')).strip()
-    effective_license_url = (license_url or str(env.get('CRIMSON_LICENSE_URL') or '')).strip()
-    effective_pubkey = str(env.get('CRIMSON_LICENSE_PUBKEY') or '').strip() or None
+    effective_license_key = (
+        license_key or str(env.get('CRIMSON_LICENSE_KEY') or activated_lic.get('license_key') or '')
+    ).strip()
+    effective_license_url = (
+        license_url or str(env.get('CRIMSON_LICENSE_URL') or activated_lic.get('license_url') or '')
+    ).strip()
+    effective_pubkey = (
+        str(env.get('CRIMSON_LICENSE_PUBKEY') or activated_lic.get('pubkey_hex') or '').strip() or None
+    )
+    if effective_license_key and 'CRIMSON_LICENSE_KEY' not in env:
+        env['CRIMSON_LICENSE_KEY'] = effective_license_key
+    if effective_license_url and 'CRIMSON_LICENSE_URL' not in env:
+        env['CRIMSON_LICENSE_URL'] = effective_license_url
+
+    target_lease_file = (
+        lease_file
+        if lease_file is not None
+        else (env.get('CRIMSON_LEASE_FILE') or activated_lic.get('lease_file'))
+    )
+    if not active_lease and target_lease_file:
+        lf_candidate = Path(str(target_lease_file))
+        if lf_candidate.is_file():
+            try:
+                active_lease = lf_candidate.read_text(encoding='utf-8').strip()
+            except OSError:
+                active_lease = ''
+
     lease_result: Optional[LeaseResult] = None
     if not active_lease and effective_license_key and effective_license_url:
         acquire_kwargs: Dict[str, Any] = {
@@ -2296,10 +2322,12 @@ def launch_options(
     if active_lease:
         env['CRIMSON_LEASE'] = active_lease
 
-    target_lease_file = lease_file if lease_file is not None else env.get('CRIMSON_LEASE_FILE')
     if target_lease_file:
         target_lease_path = str(target_lease_file)
-        if active_lease:
+        # Never overwrite an inherited env/activated CRIMSON_LEASE_FILE when a caller
+        # passed a one-off `lease=` string; only write when `lease_file` was explicitly
+        # requested or a fresh dynamic lease was acquired from the license server.
+        if active_lease and (lease_file is not None or lease_result is not None):
             write_lease_file_atomic(target_lease_path, active_lease)
         env['CRIMSON_LEASE_FILE'] = target_lease_path
 

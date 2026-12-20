@@ -1616,6 +1616,583 @@ program
 		},
 	);
 
+function printLicenseSummary(
+	summary: Record<string, any>,
+	asJson = false,
+): void {
+	if (asJson) {
+		echo(JSON.stringify(summary, null, 2));
+		return;
+	}
+	const statusStr = String(summary.status || "unknown").toUpperCase();
+	const color = summary.valid
+		? "green"
+		: statusStr === "NOT_CONFIGURED"
+			? "yellow"
+			: "red";
+	rprint(`License Status: ${statusStr}`, color);
+	echo(`  Configured:       ${summary.configured ? "yes" : "no"}`);
+	echo(`  Source:           ${summary.source ?? "-"}`);
+	echo(`  Tier:             ${summary.tier ?? "-"}`);
+	echo(`  Seats:            ${summary.seats ?? "-"}`);
+	echo(`  Lease Valid:      ${summary.valid ? "yes" : "no"}`);
+	echo(`  Expiry Countdown: ${summary.expiry_countdown ?? "-"}`);
+	const pubStatus =
+		summary.signature_verified === true
+			? "verified (Ed25519)"
+			: summary.signature_verified === false
+				? "signature invalid"
+				: summary.pubkey_configured
+					? "configured"
+					: "not configured";
+	echo(`  Pubkey Status:    ${pubStatus}`);
+	if (summary.error) {
+		rprint(`  Error:            ${summary.error}`, "red");
+	}
+}
+
+const licenseCmd = program
+	.command("license")
+	.description(
+		"Inspect or activate Crimson license keys and Ed25519 seat leases",
+	);
+
+licenseCmd
+	.command("status", { isDefault: true })
+	.description(
+		"Show active license tier, seats, lease validity, expiry countdown, and pubkey status",
+	)
+	.option("--json", "Output redacted license status as JSON")
+	.option(
+		"--pubkey <hex>",
+		"Optional 64-hex Ed25519 public key to verify signature against",
+	)
+	.action(async ({ json, pubkey }: { json?: boolean; pubkey?: string }) => {
+		const { licenseStatus } = await import("./licensing.js");
+		const summary = licenseStatus({ pubkeyHex: pubkey });
+		printLicenseSummary(summary, Boolean(json));
+		if (summary.configured && !summary.valid) {
+			process.exitCode = 1;
+		}
+	});
+
+licenseCmd
+	.command("activate")
+	.description(
+		"Activate a license key or local signed .lease file for future launches",
+	)
+	.argument("<key_or_lease_path>")
+	.option(
+		"--license-url <url>",
+		"Optional license server URL for online lease exchange",
+	)
+	.option(
+		"--pubkey <hex>",
+		"Optional 64-hex Ed25519 public key for signature verification",
+	)
+	.option("--json", "Output activation status as JSON")
+	.action(
+		async (
+			keyOrLeasePath: string,
+			{
+				licenseUrl,
+				pubkey,
+				json,
+			}: { licenseUrl?: string; pubkey?: string; json?: boolean },
+		) => {
+			const { activateLicense, LicenseError } = await import("./licensing.js");
+			try {
+				const summary = await activateLicense(keyOrLeasePath, {
+					licenseUrl,
+					pubkeyHex: pubkey,
+				});
+				printLicenseSummary(summary, Boolean(json));
+			} catch (err) {
+				if (json) {
+					echo(
+						JSON.stringify(
+							{
+								ok: false,
+								error: errorMessage(err),
+								code: err instanceof LicenseError ? err.code : "license_error",
+							},
+							null,
+							2,
+						),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(`License activation failed: ${errorMessage(err)}`);
+			}
+		},
+	);
+
+function redactCliProxy(proxy: unknown): unknown {
+	if (!proxy) return null;
+	if (typeof proxy === "string") {
+		try {
+			const hasScheme = proxy.includes("://");
+			const parsed = new URL(hasScheme ? proxy : `http://${proxy}`);
+			if (parsed.username || parsed.password) {
+				const user = parsed.username ? decodeURIComponent(parsed.username) : "";
+				const scheme = hasScheme ? `${parsed.protocol}//` : "";
+				const port = parsed.port ? `:${parsed.port}` : "";
+				const auth = user ? `${user}:***@` : "***@";
+				return `${scheme}${auth}${parsed.hostname}${port}`;
+			}
+			return proxy;
+		} catch {
+			return proxy;
+		}
+	}
+	return proxy;
+}
+
+const profilesCmd = program
+	.command("profiles")
+	.description(
+		"Manage persistent anti-detect customer profiles (identity + cookies + storage)",
+	);
+
+profilesCmd
+	.command("list")
+	.description("List persistent customer profiles")
+	.option("--tag <tag>", "Filter profiles by tag")
+	.option("--search <query>", "Search profiles by name, OS, GPU, tag, or notes")
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output profiles as JSON")
+	.action(
+		async ({
+			tag,
+			search,
+			profilesDir,
+			json,
+		}: {
+			tag?: string;
+			search?: string;
+			profilesDir?: string;
+			json?: boolean;
+		}) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			const items = mgr.list({ tag, search }).map((p) => ({
+				profile_id: p.profileId,
+				name: p.name,
+				os: p.os,
+				gpu_summary: p.gpuSummary,
+				network_profile: p.networkProfile,
+				proxy: redactCliProxy(p.proxy),
+				tags: p.tags,
+				notes: p.notes,
+				is_locked: p.isLocked(),
+				created_at: p.createdAt,
+				last_used_at: p.lastUsedAt,
+			}));
+			if (json) {
+				echo(JSON.stringify({ ok: true, profiles: items }, null, 2));
+				return;
+			}
+			if (!items.length) {
+				rprint("No profiles found.", "yellow");
+				return;
+			}
+			for (const item of items) {
+				const tagsStr = item.tags.length ? ` [${item.tags.join(", ")}]` : "";
+				const lockStr = item.is_locked ? " (LOCKED)" : "";
+				echo(
+					`${item.profile_id}${lockStr}  os=${item.os ?? "-"}  gpu=${item.gpu_summary ?? "default"}  net=${item.network_profile ?? "-"}${tagsStr}`,
+				);
+			}
+		},
+	);
+
+profilesCmd
+	.command("create")
+	.description(
+		"Create a named persistent profile with a pinned hardware identity",
+	)
+	.argument("<name>")
+	.option("--os <os>", "Target OS (windows, macos, linux)")
+	.option("--gpu <gpu>", "GPU family (random, nvidia, amd, intel, apple)")
+	.option("--proxy <proxy>", "Default proxy URL (socks5://... or http://...)")
+	.option(
+		"--network-profile <profile>",
+		"Network profile (4g, 5g, wifi, broadband, 3g, 2g, slow-2g, auto)",
+	)
+	.option("--locale <locale>", "Primary locale tag (e.g. en-US, de-DE)")
+	.option(
+		"--tag <tag>",
+		"Tag to attach (repeatable)",
+		(val: string, prev: string[]) => [...prev, val],
+		[] as string[],
+	)
+	.option("--notes <notes>", "Profile notes", "")
+	.option("--overwrite", "Overwrite if profile already exists")
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output created profile as JSON")
+	.action(
+		async (
+			name: string,
+			{
+				os: targetOs,
+				gpu,
+				proxy,
+				networkProfile,
+				locale,
+				tag,
+				notes,
+				overwrite,
+				profilesDir,
+				json,
+			}: {
+				os?: string;
+				gpu?: string;
+				proxy?: string;
+				networkProfile?: string;
+				locale?: string;
+				tag?: string[];
+				notes?: string;
+				overwrite?: boolean;
+				profilesDir?: string;
+				json?: boolean;
+			},
+		) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			try {
+				const created = await mgr.create(name, {
+					os: targetOs ?? null,
+					webglConfig: gpu ?? null,
+					proxy: proxy ?? null,
+					networkProfile: networkProfile ?? null,
+					locale: locale ?? null,
+					tags: tag ?? [],
+					notes: notes ?? "",
+					overwrite: Boolean(overwrite),
+				});
+				const summary = {
+					profile_id: created.profileId,
+					os: created.os,
+					gpu_summary: created.gpuSummary,
+					network_profile: created.networkProfile,
+					proxy: redactCliProxy(created.proxy),
+					tags: created.tags,
+					notes: created.notes,
+					created_at: created.createdAt,
+				};
+				if (json) {
+					echo(JSON.stringify({ ok: true, profile: summary }, null, 2));
+					return;
+				}
+				rprint(
+					`Created profile '${created.profileId}' (${created.os}, ${created.gpuSummary ?? "default GPU"})`,
+					"green",
+				);
+			} catch (err) {
+				if (json) {
+					echo(
+						JSON.stringify({ ok: false, error: errorMessage(err) }, null, 2),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(`Error creating profile '${name}': ${errorMessage(err)}`);
+			}
+		},
+	);
+
+profilesCmd
+	.command("show")
+	.description("Show details for a stored profile")
+	.argument("<name>")
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output profile details as JSON")
+	.action(
+		async (
+			name: string,
+			{ profilesDir, json }: { profilesDir?: string; json?: boolean },
+		) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			const profile = mgr.get(name);
+			if (!profile) {
+				if (json) {
+					echo(
+						JSON.stringify(
+							{ ok: false, error: `Profile '${name}' not found` },
+							null,
+							2,
+						),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(`Profile '${name}' not found.`);
+			}
+			const summary = {
+				profile_id: profile.profileId,
+				name: profile.name,
+				os: profile.os,
+				gpu_summary: profile.gpuSummary,
+				network_profile: profile.networkProfile,
+				proxy: redactCliProxy(profile.proxy),
+				tags: profile.tags,
+				notes: profile.notes,
+				created_at: profile.createdAt,
+				last_used_at: profile.lastUsedAt,
+			};
+			if (json) {
+				echo(JSON.stringify({ ok: true, profile: summary }, null, 2));
+				return;
+			}
+			echo(`Profile:         ${summary.profile_id}`);
+			echo(`OS:              ${summary.os ?? "-"}`);
+			echo(`GPU Persona:     ${summary.gpu_summary ?? "default"}`);
+			echo(`Network Profile: ${summary.network_profile ?? "-"}`);
+			echo(`Proxy:           ${summary.proxy ?? "-"}`);
+			echo(
+				`Tags:            ${summary.tags.length ? summary.tags.join(", ") : "-"}`,
+			);
+			echo(`Notes:           ${summary.notes || "-"}`);
+			echo(`Created At:      ${summary.created_at}`);
+			echo(`Last Used At:    ${summary.last_used_at ?? "never"}`);
+		},
+	);
+
+profilesCmd
+	.command("delete")
+	.description("Delete a stored profile and its user_data directory")
+	.argument("<name>")
+	.option("--force", "Delete even if a stale lock exists")
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output deletion result as JSON")
+	.action(
+		async (
+			name: string,
+			{
+				force,
+				profilesDir,
+				json,
+			}: { force?: boolean; profilesDir?: string; json?: boolean },
+		) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			try {
+				const deleted = mgr.delete(name, { force: Boolean(force) });
+				if (!deleted) {
+					if (json) {
+						echo(
+							JSON.stringify(
+								{ ok: false, error: `Profile '${name}' not found` },
+								null,
+								2,
+							),
+						);
+						process.exitCode = 1;
+						return;
+					}
+					fail(`Profile '${name}' not found.`);
+				}
+				if (json) {
+					echo(
+						JSON.stringify(
+							{ ok: true, deleted: true, profile_id: name },
+							null,
+							2,
+						),
+					);
+					return;
+				}
+				rprint(`Deleted profile '${name}'.`, "green");
+			} catch (err) {
+				if (json) {
+					echo(
+						JSON.stringify({ ok: false, error: errorMessage(err) }, null, 2),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(`Error deleting profile '${name}': ${errorMessage(err)}`);
+			}
+		},
+	);
+
+profilesCmd
+	.command("export")
+	.description("Export a profile to a portable .json bundle or .zip archive")
+	.argument("<name>")
+	.argument("<out_path>")
+	.option(
+		"--passphrase <passphrase>",
+		"Optional passphrase to encrypt session state",
+	)
+	.option(
+		"--no-user-data",
+		"Exclude user_data directory when exporting a .zip archive",
+	)
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output export result as JSON")
+	.action(
+		async (
+			name: string,
+			outPath: string,
+			{
+				passphrase,
+				userData,
+				profilesDir,
+				json,
+			}: {
+				passphrase?: string;
+				userData?: boolean;
+				profilesDir?: string;
+				json?: boolean;
+			},
+		) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			try {
+				const dest = mgr.exportArchive(name, outPath, {
+					includeUserData: userData !== false,
+					passphrase,
+				});
+				if (json) {
+					echo(
+						JSON.stringify({ ok: true, profile_id: name, path: dest }, null, 2),
+					);
+					return;
+				}
+				rprint(`Exported profile '${name}' to ${dest}`, "green");
+			} catch (err) {
+				if (json) {
+					echo(
+						JSON.stringify({ ok: false, error: errorMessage(err) }, null, 2),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(`Error exporting profile '${name}': ${errorMessage(err)}`);
+			}
+		},
+	);
+
+profilesCmd
+	.command("import")
+	.description("Import a portable .json bundle or .zip profile archive")
+	.argument("<in_path>")
+	.option("--name <name>", "Override imported profile ID")
+	.option("--overwrite", "Overwrite existing profile if present")
+	.option(
+		"--passphrase <passphrase>",
+		"Optional passphrase to verify encrypted session state",
+	)
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--json", "Output imported profile as JSON")
+	.action(
+		async (
+			inPath: string,
+			{
+				name,
+				overwrite,
+				passphrase,
+				profilesDir,
+				json,
+			}: {
+				name?: string;
+				overwrite?: boolean;
+				passphrase?: string;
+				profilesDir?: string;
+				json?: boolean;
+			},
+		) => {
+			const { ProfileManager } = await import("./profiles.js");
+			const mgr = new ProfileManager(profilesDir ?? {});
+			try {
+				const imported = mgr.importArchive(inPath, {
+					profileId: name ?? null,
+					overwrite: Boolean(overwrite),
+					passphrase,
+				});
+				if (json) {
+					echo(
+						JSON.stringify(
+							{
+								ok: true,
+								profile: {
+									profile_id: imported.profileId,
+									os: imported.os,
+									gpu_summary: imported.gpuSummary,
+								},
+							},
+							null,
+							2,
+						),
+					);
+					return;
+				}
+				rprint(`Imported profile '${imported.profileId}'`, "green");
+			} catch (err) {
+				if (json) {
+					echo(
+						JSON.stringify({ ok: false, error: errorMessage(err) }, null, 2),
+					);
+					process.exitCode = 1;
+					return;
+				}
+				fail(
+					`Error importing profile archive '${inPath}': ${errorMessage(err)}`,
+				);
+			}
+		},
+	);
+
+program
+	.command("manager")
+	.description(
+		"Launch the localhost Customer & Profile Manager Web UI and REST API",
+	)
+	.option("--host <host>", "Bind address (loopback by default)", "127.0.0.1")
+	.option("--port <port>", "TCP port to listen on", "8765")
+	.option("--profiles-dir <dir>", "Custom profiles directory")
+	.option("--allow-remote", "Allow binding to a non-loopback network interface")
+	.option("--open", "Open the dashboard URL in the default browser")
+	.action(
+		async ({
+			host,
+			port,
+			profilesDir,
+			allowRemote,
+			open: openBrowser,
+		}: {
+			host?: string;
+			port?: string;
+			profilesDir?: string;
+			allowRemote?: boolean;
+			open?: boolean;
+		}) => {
+			const { startManagerServer } = await import("./manager_server.js");
+			const server = await startManagerServer({
+				host: host ?? "127.0.0.1",
+				port: Number.parseInt(String(port ?? "8765"), 10),
+				profilesDir,
+				allowRemote: Boolean(allowRemote),
+				openBrowser: Boolean(openBrowser),
+			});
+			rprint(
+				`Crimson Customer & Profile Manager listening on ${server.url}`,
+				"green",
+			);
+			echo("Press Ctrl+C to stop.");
+			await new Promise<void>((resolve) => {
+				const stop = () => {
+					void server.close().finally(resolve);
+				};
+				process.once("SIGINT", stop);
+				process.once("SIGTERM", stop);
+			});
+		},
+	);
+
 program
 	.parseAsync(process.argv)
 	.catch((error) => {

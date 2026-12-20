@@ -1,8 +1,8 @@
 /**
  * Public API. Mirrors python/src/crimson/__init__.py (Crimson, NewBrowser,
  * NewContext, their Async* twins, ProfileManager, ContextPool, SessionManager,
- * DefaultAddons, launch_options), plus the package-management and server
- * helpers the TS port has always exported.
+ * DefaultAddons, launch_options), plus the package-management, Selenium,
+ * Puppeteer, Customer Manager, and server helpers.
  */
 import "./node-floor.js";
 
@@ -54,9 +54,11 @@ export {
 	redactSupportData,
 	redactSupportText,
 	runDoctor,
+	runDoctor as run_doctor,
 	type SupportBundle,
 	type SupportBundleOptions,
 	supportBundle,
+	supportBundle as support_bundle,
 } from "./doctor.js";
 export * from "./exceptions.js";
 export { Screen } from "./fingerprints.js";
@@ -101,7 +103,12 @@ export {
 } from "./humanize.js";
 export {
 	type AcquireLeaseOptions,
+	type ActivatedLicenseRecord,
+	type ActivateLicenseOptions,
 	acquireLease,
+	acquireLease as acquire_lease,
+	activateLicense,
+	activateLicense as activate_license,
 	b64urlDecode,
 	b64urlEncode,
 	deriveSealIv,
@@ -111,6 +118,8 @@ export {
 	ed25519Sign,
 	ed25519Verify,
 	type FetchLike,
+	formatDurationCountdown,
+	formatDurationCountdown as format_duration_countdown,
 	type LeasePayload,
 	LeaseRefresher,
 	type LeaseRefresherOptions,
@@ -119,18 +128,36 @@ export {
 	type LicenseClientOptions,
 	LicenseError,
 	type LicenseErrorOptions,
+	type LicenseStatusOptions,
+	type LicenseStatusSummary,
+	licenseStatus,
+	licenseStatus as license_status,
+	loadActivatedLicense,
+	loadActivatedLicense as load_activated_license,
+	MAX_CLOCK_SKEW_SEC,
 	machineFingerprint,
+	machineFingerprint as machine_fingerprint,
 	type ParsedLease,
 	parseLease,
 	type SealConfigOptions,
 	SeatLimitError,
 	sealConfigChunks,
+	sealConfigChunks as seal_config_chunks,
 	type UnsealConfigOptions,
 	unsealConfigChunks,
+	unsealConfigChunks as unseal_config_chunks,
 	type VerifyLeaseOptions,
 	verifyLeaseLocally,
+	verifyLeaseLocally as verify_lease_locally,
 	writeLeaseFileAtomic,
 } from "./licensing.js";
+export {
+	CrimsonManagerServer,
+	type ManagerServerOptions,
+	renderManagerHtml,
+	start_manager_server,
+	startManagerServer,
+} from "./manager_server.js";
 export {
 	findInstalledVersion,
 	listInstalled,
@@ -242,6 +269,7 @@ export {
 } from "./neuromotor.js";
 export { INSTALL_DIR, OS_NAME } from "./paths.js";
 export { CrimsonFetcher, installedVerStr, RepoConfig } from "./pkgman.js";
+export * as pool from "./pool.js";
 export {
 	type AcquireContextOptions,
 	AsyncContextPool,
@@ -257,9 +285,12 @@ export {
 	type SessionManagerStats,
 } from "./pool.js";
 export { PRODUCT } from "./product.js";
+export * as profiles from "./profiles.js";
 export {
 	CrimsonProfile,
 	type FingerprintDrawFn,
+	type PortableProfileBundle,
+	PROFILE_ARCHIVE_FORMAT,
 	type ProfileCloneOptions,
 	type ProfileCreateOptions,
 	type ProfileData,
@@ -271,31 +302,51 @@ export {
 	type ProfileLockMetadata,
 	ProfileManager,
 	type ProfileManagerOptions,
+	type ProfileOpenContextOptions,
+	ProfileStore,
 	type ProfileUpdateOptions,
 	type SerializedScreenBounds,
 	validateProfileId,
+	validateProfileId as validate_profile_id,
 } from "./profiles.js";
 export {
 	attachPuppeteerProxyAuth,
 	buildPuppeteerLaunchOptions,
+	connectPuppeteer,
 	launchPuppeteer,
+	type PuppeteerConnectOptions,
 	type PuppeteerLaunchOptions,
 	type PuppeteerLike,
 	type PuppeteerOptions,
 } from "./puppeteer.js";
+export {
+	buildSeleniumOptions,
+	buildSeleniumOptions as build_selenium_options,
+	buildSeleniumSpec,
+	buildSeleniumSpec as build_selenium_spec,
+	CrimsonChrome,
+	CrimsonWebDriver,
+	SELENIUM_EXCLUDE_SWITCHES,
+	type SeleniumLaunchSpec,
+	type SeleniumOptions,
+} from "./selenium.js";
 export { type LaunchServerOptions, launchServer } from "./server.js";
 export {
 	asyncExportSession,
 	asyncImportSession,
 	buildStorageHydrationScript,
 	decryptSessionState,
+	decryptSessionState as decrypt_session_state,
 	ENCRYPTED_SESSION_FORMAT,
 	type EncryptedSessionEnvelope,
 	type ExportIdentityOptions,
 	type ExportSessionOptions,
 	encryptSessionState,
+	encryptSessionState as encrypt_session_state,
 	exportIdentity,
+	exportIdentity as export_identity,
 	exportSession,
+	exportSession as export_session,
 	IDENTITY_SNAPSHOT_FORMAT,
 	type IdentitySnapshot,
 	type ImportedIdentityOptions,
@@ -303,11 +354,14 @@ export {
 	type ImportSessionOptions,
 	type ImportSessionResult,
 	importIdentity,
+	importIdentity as import_identity,
 	importSession,
+	importSession as import_session,
 	type NetworkProfileRecommendation,
 	type PreflightProxyOptions,
 	type ProxyPreflightResult,
 	preflightProxy,
+	preflightProxy as preflight_proxy,
 	recommendNetworkProfile,
 	redactProxyUrl,
 	SESSION_PBKDF2_ITERATIONS,
@@ -341,6 +395,7 @@ export {
 	discoverLocalWidevine,
 	type EnsureWidevineOptions,
 	ensureWidevineCdm,
+	ensureWidevineCdm as ensure_widevine_cdm,
 	isAutoWidevineEnabled,
 	isWidevineInstalled,
 	readWidevineVersion,

@@ -32,15 +32,18 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
 
 import orjson
 import requests
 
-from .pkgman import OS_NAME
+from .pkgman import INSTALL_DIR, OS_NAME
 
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 _SEALED_ENV_RE = re.compile(r'^CRIMSON_CONFIG_SEALED_(\d+)$')
+MAX_CLOCK_SKEW_SEC = 300
+ACTIVATED_LICENSE_FILENAME = 'license.json'
+ACTIVATED_LEASE_FILENAME = 'activated.lease'
 
 
 class LicenseError(RuntimeError):
@@ -482,26 +485,45 @@ def verify_lease_locally(
     if payload.get('v') != 1:
         raise LicenseError(f"Unsupported lease version: {payload.get('v')!r}", code='unsupported_version')
 
+    sub = payload.get('sub')
+    tier = payload.get('tier')
+    if not isinstance(sub, str) or not sub.strip() or not isinstance(tier, str) or not tier.strip():
+        raise LicenseError('Lease missing required non-empty sub/tier fields', code='invalid_fields')
+
     iat = payload.get('iat')
     exp = payload.get('exp')
     grace = payload.get('grace', 0)
+    seats = payload.get('seats', 1)
     if (
         isinstance(iat, bool)
         or isinstance(exp, bool)
         or isinstance(grace, bool)
+        or isinstance(seats, bool)
         or not isinstance(iat, (int, float))
         or not isinstance(exp, (int, float))
         or not isinstance(grace, (int, float))
+        or not isinstance(seats, (int, float))
+        or iat <= 0
         or exp <= iat
         or grace < 0
+        or int(seats) != seats
+        or int(seats) < 1
     ):
-        raise LicenseError('Lease has invalid iat/exp/grace timestamps', code='invalid_timestamps')
+        raise LicenseError('Lease has invalid iat/exp/grace/seats fields', code='invalid_timestamps')
 
     current = time.time() if now is None else float(now)
+    if iat > current + MAX_CLOCK_SKEW_SEC:
+        raise LicenseError(
+            f'System clock precedes lease issuance (iat={int(iat)}, now={int(current)}; '
+            f'skew exceeds {MAX_CLOCK_SKEW_SEC}s). Sync your system clock via NTP.',
+            code='clock_skew',
+        )
     deadline = exp + (grace if allow_grace else 0)
     if current > deadline:
+        elapsed = int(round(current - deadline))
         raise LicenseError(
-            f"Lease expired at {exp} (grace={grace}s, now={int(current)})",
+            f"Lease expired {elapsed}s ago (exp={int(exp)}, grace={int(grace)}s, now={int(current)}). "
+            "Run `crimson license activate <key_or_lease_path>` or refresh via license server.",
             code='lease_expired',
         )
 
@@ -1137,13 +1159,371 @@ def async_attach_lease_heartbeat(
     return target
 
 
+def format_duration_countdown(seconds: float) -> str:
+    """Format a duration in seconds into a concise human countdown (e.g. ``'2d 4h 12m'``)."""
+    total = max(0, int(round(seconds)))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days > 0:
+        return f'{days}d {hours}h {minutes}m'
+    if hours > 0:
+        return f'{hours}h {minutes}m {secs}s'
+    if minutes > 0:
+        return f'{minutes}m {secs}s'
+    return f'{secs}s'
+
+
+def _write_private_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=str(path.parent))
+    try:
+        if os.name == 'posix':
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as fh:
+            json.dump(dict(payload), fh, indent=2, sort_keys=True)
+            fh.write('\n')
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(8):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError:
+                if os.name != 'nt' or attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def load_activated_license(*, install_dir: Optional[Union[str, Path]] = None) -> Optional[Dict[str, Any]]:
+    """Load persisted customer activation config from ``<install_dir>/license.json`` if present."""
+    root = Path(install_dir) if install_dir is not None else INSTALL_DIR
+    cfg_path = root / ACTIVATED_LICENSE_FILENAME
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _looks_like_lease_token(value: str) -> bool:
+    stripped = value.strip()
+    if stripped.count('.') != 1:
+        return False
+    left, right = stripped.split('.', 1)
+    return len(left) >= 16 and len(right) >= 64
+
+
+def activate_license(
+    key_or_lease_path: Union[str, Path],
+    *,
+    license_url: Optional[str] = None,
+    pubkey_hex: Optional[str] = None,
+    install_dir: Optional[Union[str, Path]] = None,
+    env: Optional[Mapping[str, Any]] = None,
+    http_post: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Activate a Crimson license key, ``.lease`` file path, or inline lease string.
+
+    Persists the activated configuration atomically inside ``<install_dir>/license.json``
+    (and ``<install_dir>/activated.lease`` when a signed lease is supplied or acquired)
+    with ``0o600`` permissions on POSIX, and returns redacted :func:`license_status`.
+    """
+    raw_input = str(key_or_lease_path or '').strip()
+    if not raw_input:
+        raise LicenseError(
+            'Provide a license key (`crim_live_...`) or path to a signed `.lease` file.',
+            code='missing_activation_input',
+        )
+
+    effective_env = os.environ if env is None else env
+    root = Path(install_dir) if install_dir is not None else INSTALL_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    effective_pub = (
+        pubkey_hex if pubkey_hex is not None else str(effective_env.get('CRIMSON_LICENSE_PUBKEY') or '')
+    ).strip().lower() or None
+    effective_url = (
+        license_url if license_url is not None else str(effective_env.get('CRIMSON_LICENSE_URL') or '')
+    ).strip().rstrip('/') or None
+
+    candidate_path = Path(raw_input).expanduser()
+    lease_token: Optional[str] = None
+    try:
+        is_existing_file = candidate_path.is_file()
+    except OSError:
+        is_existing_file = False
+
+    if is_existing_file:
+        try:
+            file_text = candidate_path.read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            raise LicenseError(f'Could not read lease file {candidate_path}: {exc}') from exc
+        if not file_text:
+            raise LicenseError(f'Lease file is empty: {candidate_path}', code='empty_lease_file')
+        lease_token = file_text
+    elif _looks_like_lease_token(raw_input):
+        lease_token = raw_input
+
+    activated_lease_path = root / ACTIVATED_LEASE_FILENAME
+    cfg_path = root / ACTIVATED_LICENSE_FILENAME
+
+    if lease_token is not None:
+        if effective_pub:
+            verify_lease_locally(lease_token, effective_pub)
+        else:
+            parse_lease(lease_token)
+        write_lease_file_atomic(activated_lease_path, lease_token)
+        record: Dict[str, Any] = {
+            'schema_version': 1,
+            'mode': 'lease_file',
+            'lease_file': str(activated_lease_path),
+            'activated_at': int(time.time()),
+        }
+        if effective_pub:
+            record['pubkey_hex'] = effective_pub
+        _write_private_json_atomic(cfg_path, record)
+        return license_status(
+            env={
+                **dict(effective_env),
+                'CRIMSON_LEASE': '',
+                'CRIMSON_LEASE_FILE': str(activated_lease_path),
+            },
+            install_dir=root,
+            pubkey_hex=effective_pub,
+        )
+
+    # Otherwise treat input as a license key.
+    if raw_input.endswith('.lease'):
+        raise LicenseError(
+            f'Lease file does not exist: {candidate_path}',
+            code='lease_file_not_found',
+        )
+
+    record = {
+        'schema_version': 1,
+        'mode': 'license_key',
+        'license_key': raw_input,
+        'activated_at': int(time.time()),
+    }
+    if effective_url:
+        record['license_url'] = effective_url
+    if effective_pub:
+        record['pubkey_hex'] = effective_pub
+
+    if effective_url:
+        acquired = acquire_lease(
+            license_key=raw_input,
+            license_url=effective_url,
+            pubkey_hex=effective_pub,
+            http_post=http_post,
+        )
+        write_lease_file_atomic(activated_lease_path, acquired.lease)
+        record['lease_file'] = str(activated_lease_path)
+
+    _write_private_json_atomic(cfg_path, record)
+    status_env = dict(effective_env)
+    status_env['CRIMSON_LICENSE_KEY'] = raw_input
+    if effective_url:
+        status_env['CRIMSON_LICENSE_URL'] = effective_url
+    if record.get('lease_file'):
+        status_env['CRIMSON_LEASE'] = ''
+        status_env['CRIMSON_LEASE_FILE'] = record['lease_file']
+    return license_status(env=status_env, install_dir=root, pubkey_hex=effective_pub)
+
+
+def license_status(
+    *,
+    env: Optional[Mapping[str, Any]] = None,
+    install_dir: Optional[Union[str, Path]] = None,
+    pubkey_hex: Optional[str] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Return a redacted customer-facing summary of active license, lease, seats, and TTL."""
+    effective_env = os.environ if env is None else env
+    root = Path(install_dir) if install_dir is not None else INSTALL_DIR
+    saved = load_activated_license(install_dir=root) or {}
+
+    current_ts = time.time() if now is None else float(now)
+    lic_key = str(
+        effective_env.get('CRIMSON_LICENSE_KEY')
+        or saved.get('license_key')
+        or ''
+    ).strip()
+    lic_url = str(
+        effective_env.get('CRIMSON_LICENSE_URL')
+        or saved.get('license_url')
+        or ''
+    ).strip() or None
+    eff_pub = (
+        pubkey_hex
+        if pubkey_hex is not None
+        else str(effective_env.get('CRIMSON_LICENSE_PUBKEY') or saved.get('pubkey_hex') or '')
+    ).strip().lower() or None
+
+    raw_lease = str(effective_env.get('CRIMSON_LEASE') or '').strip()
+    source: Optional[str] = 'env' if raw_lease else None
+    lease_file_str: Optional[str] = None
+
+    if not raw_lease:
+        env_lf = str(effective_env.get('CRIMSON_LEASE_FILE') or '').strip()
+        if env_lf and Path(env_lf).is_file():
+            try:
+                raw_lease = Path(env_lf).read_text(encoding='utf-8').strip()
+                if raw_lease:
+                    source = 'file'
+                    lease_file_str = env_lf
+            except OSError:
+                pass
+
+    if not raw_lease:
+        saved_lf = str(saved.get('lease_file') or '').strip()
+        if saved_lf and Path(saved_lf).is_file():
+            try:
+                raw_lease = Path(saved_lf).read_text(encoding='utf-8').strip()
+                if raw_lease:
+                    source = 'activated'
+                    lease_file_str = saved_lf
+            except OSError:
+                pass
+
+    if not source and lic_key and saved.get('license_key'):
+        source = 'activated'
+
+    pubkey_valid_format = bool(eff_pub and _HEX64_RE.fullmatch(eff_pub))
+    result: Dict[str, Any] = {
+        'configured': bool(raw_lease or lic_key),
+        'valid': False,
+        'status': 'not_configured',
+        'source': source,
+        'tier': None,
+        'seats': None,
+        'iat': None,
+        'exp': None,
+        'grace': None,
+        'ttl_remaining_sec': None,
+        'grace_remaining_sec': None,
+        'expiry_countdown': None,
+        'in_grace': False,
+        'expired': False,
+        'pubkey_configured': bool(eff_pub),
+        'pubkey_valid_format': pubkey_valid_format,
+        'signature_verified': None,
+        'license_key_configured': bool(lic_key),
+        'license_url': lic_url,
+        'lease_file': lease_file_str,
+        'error': None,
+    }
+
+    if not raw_lease:
+        if lic_key:
+            result['status'] = 'key_only'
+            result['valid'] = True
+        return result
+
+    try:
+        payload, _, _ = parse_lease(raw_lease)
+    except LicenseError as exc:
+        result['status'] = 'invalid'
+        result['error'] = str(exc)
+        return result
+
+    tier = payload.get('tier')
+    seats = payload.get('seats')
+    iat = payload.get('iat')
+    exp = payload.get('exp')
+    grace = payload.get('grace', 0)
+
+    result['tier'] = str(tier) if tier is not None else None
+    result['seats'] = int(seats) if isinstance(seats, int) and not isinstance(seats, bool) else None
+    result['iat'] = int(iat) if isinstance(iat, (int, float)) and not isinstance(iat, bool) else None
+    result['exp'] = int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
+    result['grace'] = int(grace) if isinstance(grace, (int, float)) and not isinstance(grace, bool) else 0
+
+    if eff_pub:
+        try:
+            verify_lease_locally(raw_lease, eff_pub, now=current_ts, allow_grace=True)
+            result['signature_verified'] = True
+        except LicenseError as exc:
+            if exc.code == 'invalid_signature':
+                result['signature_verified'] = False
+                result['status'] = 'invalid'
+                result['error'] = str(exc)
+                return result
+            if exc.code == 'clock_skew':
+                result['signature_verified'] = True
+                result['status'] = 'clock_skew'
+                result['error'] = str(exc)
+                return result
+            if exc.code == 'lease_expired':
+                result['signature_verified'] = True
+            else:
+                result['status'] = 'invalid'
+                result['error'] = str(exc)
+                return result
+
+    if result['exp'] is None or result['iat'] is None or result['exp'] <= result['iat']:
+        result['status'] = 'invalid'
+        result['error'] = 'Lease has invalid iat/exp timestamps'
+        return result
+
+    if current_ts + MAX_CLOCK_SKEW_SEC < float(result['iat']):
+        result['status'] = 'clock_skew'
+        result['error'] = 'System clock precedes lease issuance timestamp; sync clock via NTP.'
+        return result
+
+    exp_f = float(result['exp'])
+    grace_f = max(0.0, float(result['grace'] or 0))
+    ttl_rem = int(round(exp_f - current_ts))
+    grace_rem = int(round((exp_f + grace_f) - current_ts))
+    result['ttl_remaining_sec'] = max(0, ttl_rem)
+    result['grace_remaining_sec'] = max(0, grace_rem)
+
+    if current_ts <= exp_f:
+        result['status'] = 'active'
+        result['valid'] = True
+        result['in_grace'] = False
+        result['expired'] = False
+        result['expiry_countdown'] = format_duration_countdown(exp_f - current_ts)
+    elif current_ts <= exp_f + grace_f:
+        result['status'] = 'grace'
+        result['valid'] = True
+        result['in_grace'] = True
+        result['expired'] = False
+        result['expiry_countdown'] = f"in grace ({format_duration_countdown((exp_f + grace_f) - current_ts)} left)"
+    else:
+        result['status'] = 'expired'
+        result['valid'] = False
+        result['in_grace'] = False
+        result['expired'] = True
+        result['expiry_countdown'] = f"expired {format_duration_countdown(current_ts - (exp_f + grace_f))} ago"
+        result['error'] = 'Lease has expired'
+
+    return result
+
+
 __all__ = [
+    'ACTIVATED_LEASE_FILENAME',
+    'ACTIVATED_LICENSE_FILENAME',
     'LeaseRefresher',
     'LeaseResult',
     'LicenseClient',
     'LicenseError',
+    'MAX_CLOCK_SKEW_SEC',
     'SeatLimitError',
     'acquire_lease',
+    'activate_license',
     'b64url_decode',
     'b64url_encode',
     'derive_seal_iv',
@@ -1152,6 +1532,9 @@ __all__ = [
     'ed25519_public_from_seed',
     'ed25519_sign',
     'ed25519_verify',
+    'format_duration_countdown',
+    'license_status',
+    'load_activated_license',
     'machine_fingerprint',
     'parse_lease',
     'seal_config_chunks',

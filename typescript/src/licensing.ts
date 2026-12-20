@@ -25,11 +25,14 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { OS_NAME } from "./paths.js";
+import { INSTALL_DIR, OS_NAME } from "./paths.js";
 import { isPlainObject, orjsonDumps } from "./pycompat.js";
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const SEALED_ENV_RE = /^CRIMSON_CONFIG_SEALED_(\d+)$/;
+export const MAX_CLOCK_SKEW_SEC = 300;
+export const ACTIVATED_LICENSE_FILENAME = "license.json";
+export const ACTIVATED_LEASE_FILENAME = "activated.lease";
 
 // RFC 8410 ASN.1 DER prefixes for raw 32-byte Ed25519 keys.
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -309,30 +312,53 @@ export function verifyLeaseLocally(
 		});
 	}
 
+	if (
+		typeof payload.sub !== "string" ||
+		!payload.sub.trim() ||
+		typeof payload.tier !== "string" ||
+		!payload.tier.trim()
+	) {
+		throw new LicenseError("Lease missing required non-empty sub/tier fields", {
+			code: "invalid_fields",
+		});
+	}
+
 	const iat = payload.iat;
 	const exp = payload.exp;
 	const grace = payload.grace ?? 0;
+	const seats = payload.seats ?? 1;
 	if (
 		typeof iat !== "number" ||
 		typeof exp !== "number" ||
 		typeof grace !== "number" ||
+		typeof seats !== "number" ||
 		!Number.isFinite(iat) ||
 		!Number.isFinite(exp) ||
 		!Number.isFinite(grace) ||
+		!Number.isInteger(seats) ||
+		iat <= 0 ||
 		exp <= iat ||
-		grace < 0
+		grace < 0 ||
+		seats < 1
 	) {
-		throw new LicenseError("Lease has invalid iat/exp/grace timestamps", {
+		throw new LicenseError("Lease has invalid iat/exp/grace/seats fields", {
 			code: "invalid_timestamps",
 		});
 	}
 
 	const now = options.now ?? Date.now() / 1000;
+	if (iat > now + MAX_CLOCK_SKEW_SEC) {
+		throw new LicenseError(
+			`System clock precedes lease issuance (iat=${Math.floor(iat)}, now=${Math.floor(now)}; skew exceeds ${MAX_CLOCK_SKEW_SEC}s). Sync your system clock via NTP.`,
+			{ code: "clock_skew" },
+		);
+	}
 	const allowGrace = options.allowGrace ?? true;
 	const deadline = exp + (allowGrace ? grace : 0);
 	if (now > deadline) {
+		const elapsed = Math.round(now - deadline);
 		throw new LicenseError(
-			`Lease expired at ${exp} (grace=${grace}s, now=${Math.floor(now)})`,
+			`Lease expired ${elapsed}s ago (exp=${Math.floor(exp)}, grace=${Math.floor(grace)}s, now=${Math.floor(now)}). Run \`crimson license activate <key_or_lease_path>\` or refresh via license server.`,
 			{ code: "lease_expired" },
 		);
 	}
@@ -1085,4 +1111,469 @@ export async function attachLeaseHeartbeat<T>(
 		}
 	}
 	return target;
+}
+
+// ---- Customer License Activation & Status Inspection -----------------------
+
+export interface ActivatedLicenseRecord {
+	schema_version?: number;
+	mode?: "lease_file" | "license_key";
+	lease_file?: string;
+	license_key?: string;
+	license_url?: string;
+	pubkey_hex?: string;
+	activated_at?: number;
+}
+
+export interface LicenseStatusSummary {
+	configured: boolean;
+	valid: boolean;
+	status:
+		| "not_configured"
+		| "active"
+		| "grace"
+		| "expired"
+		| "clock_skew"
+		| "invalid"
+		| "key_only";
+	source: "env" | "file" | "activated" | null;
+	tier: string | null;
+	seats: number | null;
+	iat: number | null;
+	exp: number | null;
+	grace: number | null;
+	ttl_remaining_sec: number | null;
+	grace_remaining_sec: number | null;
+	expiry_countdown: string | null;
+	in_grace: boolean;
+	expired: boolean;
+	pubkey_configured: boolean;
+	pubkey_valid_format: boolean;
+	signature_verified: boolean | null;
+	license_key_configured: boolean;
+	license_url: string | null;
+	lease_file: string | null;
+	error: string | null;
+}
+
+export function formatDurationCountdown(seconds: number): string {
+	const total = Math.max(0, Math.round(seconds));
+	const days = Math.floor(total / 86400);
+	const remDay = total % 86400;
+	const hours = Math.floor(remDay / 3600);
+	const remHour = remDay % 3600;
+	const minutes = Math.floor(remHour / 60);
+	const secs = remHour % 60;
+	if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+	if (hours > 0) return `${hours}h ${minutes}m ${secs}s`;
+	if (minutes > 0) return `${minutes}m ${secs}s`;
+	return `${secs}s`;
+}
+
+function writePrivateJsonAtomic(
+	filePath: string,
+	payload: Record<string, unknown>,
+): string {
+	const target = path.resolve(filePath);
+	const dir = path.dirname(target);
+	fs.mkdirSync(dir, { recursive: true });
+	const tmpFile = path.join(
+		dir,
+		`.${path.basename(target)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+	);
+	let fd: number | null = null;
+	try {
+		fd = fs.openSync(tmpFile, "w", 0o600);
+		fs.writeSync(fd, `${JSON.stringify(payload, null, 2)}\n`, null, "utf8");
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = null;
+		for (let attempt = 0; attempt < 8; attempt++) {
+			try {
+				fs.renameSync(tmpFile, target);
+				break;
+			} catch (renameErr: any) {
+				const retryable =
+					process.platform === "win32" &&
+					(renameErr?.code === "EPERM" ||
+						renameErr?.code === "EBUSY" ||
+						renameErr?.code === "EACCES");
+				if (!retryable || attempt === 7) throw renameErr;
+				Atomics.wait(
+					new Int32Array(new SharedArrayBuffer(4)),
+					0,
+					0,
+					10 * (attempt + 1),
+				);
+			}
+		}
+	} catch (err) {
+		if (fd !== null) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				// ignore
+			}
+		}
+		try {
+			fs.unlinkSync(tmpFile);
+		} catch {
+			// ignore
+		}
+		throw err;
+	}
+	return target;
+}
+
+export function loadActivatedLicense(
+	options: { installDir?: string } = {},
+): ActivatedLicenseRecord | null {
+	const root = path.resolve(options.installDir ?? INSTALL_DIR);
+	const cfgPath = path.join(root, ACTIVATED_LICENSE_FILENAME);
+	if (!fs.existsSync(cfgPath)) return null;
+	try {
+		const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+		return isPlainObject(raw) ? (raw as ActivatedLicenseRecord) : null;
+	} catch {
+		return null;
+	}
+}
+
+function looksLikeLeaseToken(value: string): boolean {
+	const stripped = value.trim();
+	const dot = stripped.indexOf(".");
+	if (dot <= 0 || stripped.indexOf(".", dot + 1) !== -1) return false;
+	return dot >= 16 && stripped.length - dot - 1 >= 64;
+}
+
+export interface ActivateLicenseOptions {
+	licenseUrl?: string;
+	pubkeyHex?: string;
+	installDir?: string;
+	env?: Record<string, string | undefined>;
+	fetchImpl?: FetchLike;
+}
+
+export async function activateLicense(
+	keyOrLeasePath: string,
+	options: ActivateLicenseOptions = {},
+): Promise<LicenseStatusSummary> {
+	const rawInput = String(keyOrLeasePath ?? "").trim();
+	if (!rawInput) {
+		throw new LicenseError(
+			"Provide a license key (`crim_live_...`) or path to a signed `.lease` file.",
+			{ code: "missing_activation_input" },
+		);
+	}
+
+	const effectiveEnv = options.env ?? process.env;
+	const root = path.resolve(options.installDir ?? INSTALL_DIR);
+	fs.mkdirSync(root, { recursive: true });
+	const effectivePub =
+		String(options.pubkeyHex ?? effectiveEnv.CRIMSON_LICENSE_PUBKEY ?? "")
+			.trim()
+			.toLowerCase() || undefined;
+	const effectiveUrl =
+		String(options.licenseUrl ?? effectiveEnv.CRIMSON_LICENSE_URL ?? "")
+			.trim()
+			.replace(/\/+$/, "") || undefined;
+
+	let leaseToken: string | null = null;
+	const expandedPath = rawInput.startsWith("~/")
+		? path.join(os.homedir(), rawInput.slice(2))
+		: rawInput;
+	let isExistingFile = false;
+	try {
+		isExistingFile =
+			fs.existsSync(expandedPath) && fs.statSync(expandedPath).isFile();
+	} catch {
+		isExistingFile = false;
+	}
+
+	if (isExistingFile) {
+		const fileText = fs.readFileSync(expandedPath, "utf8").trim();
+		if (!fileText) {
+			throw new LicenseError(`Lease file is empty: ${expandedPath}`, {
+				code: "empty_lease_file",
+			});
+		}
+		leaseToken = fileText;
+	} else if (looksLikeLeaseToken(rawInput)) {
+		leaseToken = rawInput;
+	}
+
+	const activatedLeasePath = path.join(root, ACTIVATED_LEASE_FILENAME);
+	const cfgPath = path.join(root, ACTIVATED_LICENSE_FILENAME);
+
+	if (leaseToken !== null) {
+		if (effectivePub) {
+			verifyLeaseLocally(leaseToken, effectivePub);
+		} else {
+			parseLease(leaseToken);
+		}
+		writeLeaseFileAtomic(activatedLeasePath, leaseToken);
+		const record: Record<string, unknown> = {
+			schema_version: 1,
+			mode: "lease_file",
+			lease_file: activatedLeasePath,
+			activated_at: Math.floor(Date.now() / 1000),
+		};
+		if (effectivePub) record.pubkey_hex = effectivePub;
+		writePrivateJsonAtomic(cfgPath, record);
+		return licenseStatus({
+			env: {
+				...effectiveEnv,
+				CRIMSON_LEASE: "",
+				CRIMSON_LEASE_FILE: activatedLeasePath,
+			},
+			installDir: root,
+			pubkeyHex: effectivePub,
+		});
+	}
+
+	if (rawInput.endsWith(".lease")) {
+		throw new LicenseError(`Lease file does not exist: ${expandedPath}`, {
+			code: "lease_file_not_found",
+		});
+	}
+
+	const record: Record<string, unknown> = {
+		schema_version: 1,
+		mode: "license_key",
+		license_key: rawInput,
+		activated_at: Math.floor(Date.now() / 1000),
+	};
+	if (effectiveUrl) record.license_url = effectiveUrl;
+	if (effectivePub) record.pubkey_hex = effectivePub;
+
+	if (effectiveUrl) {
+		const acquired = await acquireLease({
+			licenseKey: rawInput,
+			licenseUrl: effectiveUrl,
+			pubkeyHex: effectivePub,
+			fetchImpl: options.fetchImpl,
+		});
+		writeLeaseFileAtomic(activatedLeasePath, acquired.lease);
+		record.lease_file = activatedLeasePath;
+	}
+
+	writePrivateJsonAtomic(cfgPath, record);
+	const statusEnv: Record<string, string | undefined> = {
+		...effectiveEnv,
+		CRIMSON_LICENSE_KEY: rawInput,
+	};
+	if (effectiveUrl) statusEnv.CRIMSON_LICENSE_URL = effectiveUrl;
+	if (typeof record.lease_file === "string") {
+		statusEnv.CRIMSON_LEASE = "";
+		statusEnv.CRIMSON_LEASE_FILE = record.lease_file;
+	}
+	return licenseStatus({
+		env: statusEnv,
+		installDir: root,
+		pubkeyHex: effectivePub,
+	});
+}
+
+export interface LicenseStatusOptions {
+	env?: Record<string, unknown>;
+	installDir?: string;
+	pubkeyHex?: string;
+	now?: number;
+}
+
+export function licenseStatus(
+	options: LicenseStatusOptions = {},
+): LicenseStatusSummary {
+	const effectiveEnv = options.env ?? process.env;
+	const root = path.resolve(options.installDir ?? INSTALL_DIR);
+	const saved = loadActivatedLicense({ installDir: root }) ?? {};
+	const currentTs = options.now ?? Date.now() / 1000;
+
+	const licKey = String(
+		effectiveEnv.CRIMSON_LICENSE_KEY ?? saved.license_key ?? "",
+	).trim();
+	const licUrl =
+		String(
+			effectiveEnv.CRIMSON_LICENSE_URL ?? saved.license_url ?? "",
+		).trim() || null;
+	const effPub =
+		String(
+			options.pubkeyHex ??
+				effectiveEnv.CRIMSON_LICENSE_PUBKEY ??
+				saved.pubkey_hex ??
+				"",
+		)
+			.trim()
+			.toLowerCase() || null;
+
+	let rawLease = String(effectiveEnv.CRIMSON_LEASE ?? "").trim();
+	let source: "env" | "file" | "activated" | null = rawLease ? "env" : null;
+	let leaseFileStr: string | null = null;
+
+	if (!rawLease) {
+		const envLf = String(effectiveEnv.CRIMSON_LEASE_FILE ?? "").trim();
+		if (envLf && fs.existsSync(envLf)) {
+			try {
+				rawLease = fs.readFileSync(envLf, "utf8").trim();
+				if (rawLease) {
+					source = "file";
+					leaseFileStr = envLf;
+				}
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	if (!rawLease) {
+		const savedLf = String(saved.lease_file ?? "").trim();
+		if (savedLf && fs.existsSync(savedLf)) {
+			try {
+				rawLease = fs.readFileSync(savedLf, "utf8").trim();
+				if (rawLease) {
+					source = "activated";
+					leaseFileStr = savedLf;
+				}
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	if (!source && licKey && saved.license_key) {
+		source = "activated";
+	}
+
+	const pubkeyValidFormat = Boolean(effPub && HEX64_RE.test(effPub));
+	const result: LicenseStatusSummary = {
+		configured: Boolean(rawLease || licKey),
+		valid: false,
+		status: "not_configured",
+		source,
+		tier: null,
+		seats: null,
+		iat: null,
+		exp: null,
+		grace: null,
+		ttl_remaining_sec: null,
+		grace_remaining_sec: null,
+		expiry_countdown: null,
+		in_grace: false,
+		expired: false,
+		pubkey_configured: Boolean(effPub),
+		pubkey_valid_format: pubkeyValidFormat,
+		signature_verified: null,
+		license_key_configured: Boolean(licKey),
+		license_url: licUrl,
+		lease_file: leaseFileStr,
+		error: null,
+	};
+
+	if (!rawLease) {
+		if (licKey) {
+			result.status = "key_only";
+			result.valid = true;
+		}
+		return result;
+	}
+
+	let payload: LeasePayload;
+	try {
+		payload = parseLease(rawLease).payload;
+	} catch (err) {
+		result.status = "invalid";
+		result.error = err instanceof Error ? err.message : String(err);
+		return result;
+	}
+
+	result.tier = payload.tier != null ? String(payload.tier) : null;
+	result.seats =
+		typeof payload.seats === "number" && Number.isInteger(payload.seats)
+			? payload.seats
+			: null;
+	result.iat =
+		typeof payload.iat === "number" && Number.isFinite(payload.iat)
+			? Math.trunc(payload.iat)
+			: null;
+	result.exp =
+		typeof payload.exp === "number" && Number.isFinite(payload.exp)
+			? Math.trunc(payload.exp)
+			: null;
+	result.grace =
+		typeof payload.grace === "number" && Number.isFinite(payload.grace)
+			? Math.trunc(payload.grace)
+			: 0;
+
+	if (effPub) {
+		try {
+			verifyLeaseLocally(rawLease, effPub, {
+				now: currentTs,
+				allowGrace: true,
+			});
+			result.signature_verified = true;
+		} catch (err) {
+			const code = err instanceof LicenseError ? err.code : "license_error";
+			const msg = err instanceof Error ? err.message : String(err);
+			if (code === "invalid_signature") {
+				result.signature_verified = false;
+				result.status = "invalid";
+				result.error = msg;
+				return result;
+			}
+			if (code === "clock_skew") {
+				result.signature_verified = true;
+				result.status = "clock_skew";
+				result.error = msg;
+				return result;
+			}
+			if (code === "lease_expired") {
+				result.signature_verified = true;
+			} else {
+				result.status = "invalid";
+				result.error = msg;
+				return result;
+			}
+		}
+	}
+
+	if (result.exp === null || result.iat === null || result.exp <= result.iat) {
+		result.status = "invalid";
+		result.error = "Lease has invalid iat/exp timestamps";
+		return result;
+	}
+
+	if (currentTs + MAX_CLOCK_SKEW_SEC < result.iat) {
+		result.status = "clock_skew";
+		result.error =
+			"System clock precedes lease issuance timestamp; sync clock via NTP.";
+		return result;
+	}
+
+	const graceSec = Math.max(0, result.grace ?? 0);
+	const ttlRem = Math.round(result.exp - currentTs);
+	const graceRem = Math.round(result.exp + graceSec - currentTs);
+	result.ttl_remaining_sec = Math.max(0, ttlRem);
+	result.grace_remaining_sec = Math.max(0, graceRem);
+
+	if (currentTs <= result.exp) {
+		result.status = "active";
+		result.valid = true;
+		result.in_grace = false;
+		result.expired = false;
+		result.expiry_countdown = formatDurationCountdown(result.exp - currentTs);
+	} else if (currentTs <= result.exp + graceSec) {
+		result.status = "grace";
+		result.valid = true;
+		result.in_grace = true;
+		result.expired = false;
+		result.expiry_countdown = `in grace (${formatDurationCountdown(result.exp + graceSec - currentTs)} left)`;
+	} else {
+		result.status = "expired";
+		result.valid = false;
+		result.in_grace = false;
+		result.expired = true;
+		result.expiry_countdown = `expired ${formatDurationCountdown(currentTs - (result.exp + graceSec))} ago`;
+		result.error = "Lease has expired";
+	}
+	return result;
 }

@@ -33,15 +33,36 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 import zipfile
 
+from . import clienthints, coherence
 from .clienthints import non_chrome_ua_token, retarget_user_agent
-from .fingerprints import OS_KEYS, OS_NAMES, Screen, fingerprint_os
+from .fingerprints import OS_KEYS, OS_NAMES, Screen, fingerprint_os, from_fpgen
 from .pkgman import INSTALL_DIR, OS_NAME
-from .utils import ProxyInput, check_valid_os, draw_fingerprint
+from .support import (
+    ENCRYPTED_SESSION_FORMAT,
+    IDENTITY_SNAPSHOT_FORMAT,
+    SESSION_STATE_FORMAT,
+    async_export_session,
+    async_import_session,
+    decrypt_session_state,
+    encrypt_session_state,
+    export_identity,
+    export_session,
+    import_identity,
+    import_session,
+)
+from .utils import (
+    NETWORK_PROFILE_PRESETS,
+    ProxyInput,
+    _parse_webgl_config_input,
+    check_valid_os,
+    draw_fingerprint,
+)
 
 _SCHEMA_VERSION = 1
+PROFILE_ARCHIVE_FORMAT = 'crimson-profile-archive-v1'
 _PROFILE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -138,9 +159,12 @@ def validate_profile_id(profile_id: str) -> str:
 
 def _resolve_profile_dir(profiles_dir: Path, profile_id: str) -> Path:
     validate_profile_id(profile_id)
+    raw_candidate = profiles_dir / profile_id
+    if raw_candidate.is_symlink():
+        raise ValueError(f'Invalid profile_id {profile_id!r}: profile directory may not be a symlink.')
     root = profiles_dir.resolve()
     candidate = (root / profile_id).resolve()
-    if candidate.parent != root or candidate.name != profile_id:
+    if _canonical_key(candidate.parent) != _canonical_key(profiles_dir.resolve()) or candidate.name != profile_id:
         raise ValueError(f'Invalid profile_id {profile_id!r}: resolves outside profiles_dir.')
     return candidate
 
@@ -216,7 +240,8 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
             json.dump(payload, fh, indent=2, sort_keys=True)
             fh.write('\n')
             fh.flush()
-            os.fsync(fh.fileno())
+            if os.name != 'nt':
+                os.fsync(fh.fileno())
         os.replace(tmp_name, path)
     except BaseException:
         try:
@@ -266,6 +291,111 @@ def _normalize_window(window: Optional[Sequence[int]]) -> Optional[Tuple[int, in
     if w <= 0 or h <= 0:
         raise ValueError(f'window dimensions must be positive, got {window!r}')
     return (w, h)
+
+
+def _normalize_webgl_metadata(
+    webgl_config: Optional[Union[Sequence[str], str]],
+) -> Optional[Union[Tuple[str, str], str]]:
+    if webgl_config is None:
+        return None
+    if isinstance(webgl_config, str):
+        _, _, _ = _parse_webgl_config_input(webgl_config)
+        return webgl_config.strip().lower()
+    if isinstance(webgl_config, (list, tuple)) and len(webgl_config) == 2:
+        pair = (str(webgl_config[0]), str(webgl_config[1]))
+        _parse_webgl_config_input(pair)
+        return pair
+    raise ValueError(
+        f'webgl_config={webgl_config!r}: expected (vendor, renderer) tuple or one of '
+        "'random', 'nvidia', 'amd', 'intel', 'apple'"
+    )
+
+
+def _normalize_network_profile(network_profile: Optional[str]) -> Optional[str]:
+    if network_profile is None:
+        return None
+    cleaned = str(network_profile).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned != 'auto' and cleaned not in NETWORK_PROFILE_PRESETS:
+        raise ValueError(
+            f"network_profile={network_profile!r}: expected 'auto' or one of "
+            f"{', '.join(sorted(NETWORK_PROFILE_PRESETS))}"
+        )
+    return cleaned
+
+
+def _prepare_session_state(
+    session_state: Optional[Union[Mapping[str, Any], str, bytes, Path]],
+    passphrase: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if session_state is None:
+        return None
+    if isinstance(session_state, Path):
+        parsed = json.loads(session_state.read_text(encoding='utf-8'))
+    elif isinstance(session_state, bytes):
+        parsed = json.loads(session_state.decode('utf-8'))
+    elif isinstance(session_state, str):
+        stripped = session_state.strip()
+        if stripped.startswith('{'):
+            parsed = json.loads(stripped)
+        elif Path(session_state).is_file():
+            parsed = json.loads(Path(session_state).read_text(encoding='utf-8'))
+        else:
+            raise ValueError('session_state string is neither JSON nor an existing file path')
+    elif isinstance(session_state, Mapping):
+        parsed = copy.deepcopy(dict(session_state))
+    else:
+        raise TypeError(f'session_state must be a mapping, JSON string/bytes, or Path, got {type(session_state).__name__}')
+
+    if not isinstance(parsed, dict):
+        raise ValueError('session_state must decode to a JSON object')
+    if parsed.get('encrypted') or parsed.get('format') == ENCRYPTED_SESSION_FORMAT:
+        if passphrase is not None:
+            decrypt_session_state(parsed, passphrase)
+        return parsed
+    if 'format' not in parsed:
+        parsed = {
+            'schema_version': 1,
+            'format': SESSION_STATE_FORMAT,
+            'exported_at': _utc_now_iso(),
+            'cookies': list(parsed.get('cookies') or []),
+            'origins': list(parsed.get('origins') or []),
+        }
+    if passphrase is not None:
+        return encrypt_session_state(parsed, passphrase)
+    return parsed
+
+
+def _build_persona_snapshot_from_fp(
+    *,
+    resolved_os: str,
+    fingerprint: Optional[Mapping[str, Any]],
+    pinned_config: Mapping[str, Any],
+    rotate_identity: bool,
+) -> Optional[Dict[str, Any]]:
+    os_key = OS_KEYS.get(resolved_os, OS_NAME)
+    cfg: Dict[str, Any] = {}
+    if isinstance(fingerprint, Mapping) and fingerprint:
+        cfg.update(from_fpgen(dict(fingerprint), chrome_version=158, network_voices=True))
+    cfg.setdefault(
+        'navigator.userAgent',
+        clienthints.build_user_agent(
+            clienthints.ChromeIdentity(milestone=158, full_version='158.0.0.0', os=os_key)
+        ),
+    )
+    cfg.setdefault('navigator.platform', clienthints.NAV_PLATFORM[os_key])
+    clienthints.fill_client_hints(cfg, os_key, '158.0.0.0')
+    cfg.update(copy.deepcopy(dict(pinned_config)))
+    coherence.apply(cfg, os_key, keep=set(pinned_config))
+    try:
+        snap = export_identity(cfg)
+    except ValueError:
+        return None
+    snap['os'] = resolved_os
+    if rotate_identity:
+        snap['rotate_identity'] = True
+    return snap
 
 
 class ProfileLock:
@@ -407,13 +537,22 @@ class CrimsonProfile:
     window: Optional[Tuple[int, int]] = None
     locale: Optional[Union[str, List[str]]] = None
     proxy: Optional[ProxyInput] = None
+    webgl_config: Optional[Union[Tuple[str, str], str]] = None
+    network_profile: Optional[str] = None
     fingerprint: Optional[Dict[str, Any]] = None
+    identity: Optional[Dict[str, Any]] = None
+    session_state: Optional[Dict[str, Any]] = None
     config: Dict[str, Any] = field(default_factory=dict)
     tags: List[str] = field(default_factory=list)
     notes: str = ''
     created_at: str = field(default_factory=_utc_now_iso)
     last_used_at: Optional[str] = None
     schema_version: int = _SCHEMA_VERSION
+    display_name: Optional[str] = None
+
+    @property
+    def name(self) -> str:
+        return self.display_name or self.profile_id
 
     @property
     def user_data_dir(self) -> Path:
@@ -427,16 +566,42 @@ class CrimsonProfile:
     def lock_path(self) -> Path:
         return self.profile_dir / 'profile.lock'
 
+    @property
+    def gpu_summary(self) -> Optional[str]:
+        if isinstance(self.identity, Mapping) and isinstance(self.identity.get('config'), Mapping):
+            rend = self.identity['config'].get('webGl:renderer')
+            if isinstance(rend, str) and rend:
+                return rend
+        if isinstance(self.fingerprint, Mapping):
+            gpu = self.fingerprint.get('gpu')
+            if isinstance(gpu, Mapping) and isinstance(gpu.get('renderer'), str):
+                return gpu['renderer']
+        if isinstance(self.webgl_config, tuple):
+            return f'{self.webgl_config[0]} / {self.webgl_config[1]}'
+        if isinstance(self.webgl_config, str):
+            return self.webgl_config
+        return None
+
     def to_dict(self) -> Dict[str, Any]:
+        serialized_webgl: Any
+        if isinstance(self.webgl_config, tuple):
+            serialized_webgl = list(self.webgl_config)
+        else:
+            serialized_webgl = self.webgl_config
         return {
             'schema_version': self.schema_version,
             'profile_id': self.profile_id,
+            'name': self.name,
             'os': self.os,
             'screen': copy.deepcopy(self.screen),
             'window': list(self.window) if self.window is not None else None,
             'locale': copy.deepcopy(self.locale),
             'proxy': copy.deepcopy(self.proxy),
+            'webgl_config': copy.deepcopy(serialized_webgl),
+            'network_profile': self.network_profile,
             'fingerprint': copy.deepcopy(self.fingerprint),
+            'identity': copy.deepcopy(self.identity),
+            'session_state': copy.deepcopy(self.session_state),
             'config': copy.deepcopy(self.config),
             'tags': list(self.tags),
             'notes': self.notes,
@@ -448,13 +613,22 @@ class CrimsonProfile:
     def from_dict(cls, data: Dict[str, Any], profile_dir: Path) -> 'CrimsonProfile':
         if not isinstance(data, dict):
             raise ValueError('profile.json must contain a JSON object')
-        profile_id = validate_profile_id(str(data.get('profile_id') or profile_dir.name))
+        raw_id = data.get('profile_id') or data.get('name') or profile_dir.name
+        profile_id = validate_profile_id(str(raw_id))
         window_raw = data.get('window')
         window = _normalize_window(window_raw) if window_raw is not None else None
         tags_raw = data.get('tags') or []
         config_raw = data.get('config') or {}
         if not isinstance(config_raw, dict):
             raise ValueError('profile.json config must be an object')
+        webgl_raw = data.get('webgl_config')
+        webgl_norm = _normalize_webgl_metadata(webgl_raw) if webgl_raw is not None else None
+        net_raw = data.get('network_profile')
+        net_norm = _normalize_network_profile(net_raw) if net_raw is not None else None
+        identity_raw = data.get('identity')
+        session_raw = data.get('session_state')
+        raw_name = data.get('name')
+        display_name = str(raw_name) if isinstance(raw_name, str) and raw_name and raw_name != profile_id else None
         return cls(
             profile_id=profile_id,
             profile_dir=profile_dir,
@@ -463,13 +637,18 @@ class CrimsonProfile:
             window=window,
             locale=copy.deepcopy(data.get('locale')),
             proxy=copy.deepcopy(data.get('proxy')),
+            webgl_config=webgl_norm,
+            network_profile=net_norm,
             fingerprint=copy.deepcopy(data.get('fingerprint')),
+            identity=copy.deepcopy(identity_raw) if isinstance(identity_raw, dict) else None,
+            session_state=copy.deepcopy(session_raw) if isinstance(session_raw, dict) else None,
             config=copy.deepcopy(config_raw),
             tags=[str(t) for t in tags_raw],
             notes=str(data.get('notes') or ''),
             created_at=str(data.get('created_at') or _utc_now_iso()),
             last_used_at=data.get('last_used_at'),
             schema_version=int(data.get('schema_version') or _SCHEMA_VERSION),
+            display_name=display_name,
         )
 
     def save(self) -> None:
@@ -481,14 +660,22 @@ class CrimsonProfile:
         self,
         *,
         proxy: Any = _UNSET,
+        webgl_config: Any = _UNSET,
+        network_profile: Any = _UNSET,
         tags: Any = _UNSET,
         notes: Any = _UNSET,
         locale: Any = _UNSET,
         config: Any = _UNSET,
+        session_state: Any = _UNSET,
+        session_passphrase: Optional[str] = None,
     ) -> 'CrimsonProfile':
         """Update mutable profile metadata and persist to ``profile.json``."""
         if proxy is not _UNSET:
             self.proxy = copy.deepcopy(proxy)
+        if webgl_config is not _UNSET:
+            self.webgl_config = _normalize_webgl_metadata(webgl_config)
+        if network_profile is not _UNSET:
+            self.network_profile = _normalize_network_profile(network_profile)
         if tags is not _UNSET:
             self.tags = [str(t) for t in (tags or [])]
         if notes is not _UNSET:
@@ -497,8 +684,73 @@ class CrimsonProfile:
             self.locale = copy.deepcopy(locale)
         if config is not _UNSET:
             self.config = dict(config or {})
+        if session_state is not _UNSET:
+            self.session_state = _prepare_session_state(session_state, passphrase=session_passphrase)
         self.save()
         return self
+
+    def save_session(
+        self,
+        context_or_state: Any,
+        *,
+        passphrase: Optional[str] = None,
+        include_session_storage: bool = True,
+    ) -> Dict[str, Any]:
+        """Export or store session state (cookies + localStorage/sessionStorage) on this profile."""
+        if isinstance(context_or_state, (Mapping, str, bytes, Path)):
+            stored = _prepare_session_state(context_or_state, passphrase=passphrase)
+        else:
+            stored = export_session(
+                context_or_state,
+                passphrase=passphrase,
+                include_session_storage=include_session_storage,
+            )
+        assert stored is not None
+        self.session_state = copy.deepcopy(stored)
+        self.save()
+        return copy.deepcopy(stored)
+
+    async def async_save_session(
+        self,
+        context_or_state: Any,
+        *,
+        passphrase: Optional[str] = None,
+        include_session_storage: bool = True,
+    ) -> Dict[str, Any]:
+        """Async counterpart of :meth:`save_session`."""
+        if isinstance(context_or_state, (Mapping, str, bytes, Path)):
+            stored = _prepare_session_state(context_or_state, passphrase=passphrase)
+        else:
+            stored = await async_export_session(
+                context_or_state,
+                passphrase=passphrase,
+                include_session_storage=include_session_storage,
+            )
+        assert stored is not None
+        self.session_state = copy.deepcopy(stored)
+        self.save()
+        return copy.deepcopy(stored)
+
+    def hydrate_session(self, context: Any, *, passphrase: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Hydrate ``self.session_state`` onto a sync Playwright ``BrowserContext`` if present."""
+        if not self.session_state:
+            return None
+        if not (hasattr(context, 'add_cookies') or hasattr(context, 'add_init_script')):
+            return None
+        return import_session(context, self.session_state, passphrase=passphrase)
+
+    async def async_hydrate_session(
+        self,
+        context: Any,
+        *,
+        passphrase: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Hydrate ``self.session_state`` onto an async Playwright ``BrowserContext`` if present."""
+        if not self.session_state:
+            return None
+        if not (hasattr(context, 'add_cookies') or hasattr(context, 'add_init_script')):
+            return None
+        return await async_import_session(context, self.session_state, passphrase=passphrase)
 
     def is_locked(self) -> bool:
         """Return True if this profile currently has a live exclusive lock."""
@@ -518,6 +770,7 @@ class CrimsonProfile:
     def launch_kwargs(self, **overrides: Any) -> Dict[str, Any]:
         """Build kwargs for ``Crimson`` / ``AsyncCrimson`` with pinned identity and persistence."""
         opts = dict(overrides)
+        opts.pop('session_passphrase', None)
         kwargs: Dict[str, Any] = {
             'persistent_context': True,
             'user_data_dir': str(self.user_data_dir),
@@ -531,11 +784,13 @@ class CrimsonProfile:
         elif self.os is not None:
             kwargs['os'] = self.os
 
+        has_webgl_override = 'webgl_config' in opts and opts['webgl_config'] is not None
+
         if 'fingerprint' in opts:
             fp = opts.pop('fingerprint')
             if fp is not None:
                 kwargs['fingerprint'] = copy.deepcopy(fp)
-        elif self.fingerprint is not None:
+        elif self.fingerprint is not None and not has_webgl_override:
             saved_fp = copy.deepcopy(self.fingerprint)
             nav = saved_fp.get('navigator') if isinstance(saved_fp, dict) else None
             saved_ua = nav.get('userAgent') if isinstance(nav, dict) else None
@@ -564,7 +819,17 @@ class CrimsonProfile:
         elif self.locale is not None:
             kwargs['locale'] = copy.deepcopy(self.locale)
 
-        merged_config = copy.deepcopy(self.config)
+        merged_config: Dict[str, Any] = {}
+        if (
+            'fingerprint' not in kwargs
+            and not has_webgl_override
+            and isinstance(self.identity, Mapping)
+            and self.identity.get('format') == IDENTITY_SNAPSHOT_FORMAT
+        ):
+            merged_config.update(import_identity(self.identity, as_config=True))
+            opts.setdefault('i_know_what_im_doing', True)
+
+        merged_config.update(copy.deepcopy(self.config))
         saved_cfg_ua = merged_config.get('navigator.userAgent')
         if isinstance(saved_cfg_ua, str) and non_chrome_ua_token(saved_cfg_ua):
             merged_config['navigator.userAgent'] = retarget_user_agent(saved_cfg_ua)
@@ -573,6 +838,22 @@ class CrimsonProfile:
             merged_config.update(copy.deepcopy(override_config))
         if merged_config:
             kwargs['config'] = merged_config
+
+        if 'rotate_identity' in opts:
+            rot = opts.pop('rotate_identity')
+            if rot is not None:
+                kwargs['rotate_identity'] = bool(rot)
+        elif (
+            isinstance(self.identity, Mapping) and bool(self.identity.get('rotate_identity'))
+        ) or isinstance(self.webgl_config, str):
+            kwargs['rotate_identity'] = True
+
+        if 'network_profile' in opts:
+            np = opts.pop('network_profile')
+            if np is not None:
+                kwargs['network_profile'] = _normalize_network_profile(np)
+        elif self.network_profile is not None:
+            kwargs['network_profile'] = self.network_profile
 
         has_proxy_override = 'proxy' in opts
         effective_proxy = opts.pop('proxy') if has_proxy_override else self.proxy
@@ -601,11 +882,46 @@ class CrimsonProfile:
         kwargs.update(opts)
         return kwargs
 
+    def context_kwargs(self, **overrides: Any) -> Dict[str, Any]:
+        """Build kwargs for ``NewContext(browser, **...)`` / ``AsyncNewContext`` to replay
+        this profile's pinned hardware persona inside an isolated browser context."""
+        opts = dict(overrides)
+        opts.pop('session_passphrase', None)
+        if isinstance(self.identity, Mapping) and self.identity.get('format') == IDENTITY_SNAPSHOT_FORMAT:
+            kwargs = import_identity(self.identity)
+        else:
+            kwargs = {}
+            if self.os is not None:
+                kwargs['os'] = self.os
+            if self.fingerprint is not None:
+                kwargs['fingerprint'] = copy.deepcopy(self.fingerprint)
+            if self.config:
+                kwargs['config'] = copy.deepcopy(self.config)
+            if isinstance(self.webgl_config, str):
+                kwargs['rotate_identity'] = True
+
+        if self.locale is not None and 'locale' not in opts:
+            kwargs['locale'] = copy.deepcopy(self.locale)
+        if self.proxy is not None and 'proxy' not in opts:
+            kwargs['proxy'] = copy.deepcopy(self.proxy)
+        if self.network_profile is not None and 'network_profile' not in opts:
+            kwargs['network_profile'] = self.network_profile
+
+        override_cfg = opts.pop('config', None)
+        if override_cfg:
+            base_cfg = dict(kwargs.get('config') or {})
+            base_cfg.update(copy.deepcopy(dict(override_cfg)))
+            kwargs['config'] = base_cfg
+
+        kwargs.update(opts)
+        return kwargs
+
     @contextmanager
     def launch(
         self,
         *,
         launcher: Optional[Callable[..., Any]] = None,
+        session_passphrase: Optional[str] = None,
         **overrides: Any,
     ) -> Iterator[Any]:
         """Acquire exclusive lock, launch persistent ``Crimson`` context, and release on exit."""
@@ -617,6 +933,8 @@ class CrimsonProfile:
             kwargs = self.launch_kwargs(**overrides)
             launch_cls = launcher or Crimson
             with launch_cls(**kwargs) as context:
+                if self.session_state is not None:
+                    self.hydrate_session(context, passphrase=session_passphrase)
                 self.last_used_at = _utc_now_iso()
                 self.save()
                 yield context
@@ -628,6 +946,7 @@ class CrimsonProfile:
         self,
         *,
         launcher: Optional[Callable[..., Any]] = None,
+        session_passphrase: Optional[str] = None,
         **overrides: Any,
     ) -> AsyncIterator[Any]:
         """Acquire exclusive lock, launch persistent ``AsyncCrimson`` context, and release on exit."""
@@ -639,6 +958,8 @@ class CrimsonProfile:
             kwargs = self.launch_kwargs(**overrides)
             launch_cls = launcher or AsyncCrimson
             async with launch_cls(**kwargs) as context:
+                if self.session_state is not None:
+                    await self.async_hydrate_session(context, passphrase=session_passphrase)
                 self.last_used_at = _utc_now_iso()
                 self.save()
                 yield context
@@ -706,7 +1027,7 @@ class ProfileManager:
         target_os: str,
         screen: Optional[Screen],
         window: Optional[Tuple[int, int]],
-        webgl_config: Optional[Tuple[str, str]],
+        webgl_config: Optional[Union[Tuple[str, str], str]],
         locale: Optional[Union[str, List[str]]],
         cpu: Optional[Dict[str, str]],
     ) -> Dict[str, Any]:
@@ -715,14 +1036,24 @@ class ProfileManager:
             primary_lang = locale
         elif isinstance(locale, (list, tuple)) and locale:
             primary_lang = str(locale[0])
-        generator = self._fingerprint_fn or draw_fingerprint
-        return generator(
+        webgl_pair, gpu_vendor, _ = _parse_webgl_config_input(webgl_config)
+        if self._fingerprint_fn is not None:
+            return self._fingerprint_fn(
+                target_os,
+                screen,
+                window,
+                webgl_pair,
+                primary_lang,
+                cpu,
+            )
+        return draw_fingerprint(
             target_os,
             screen,
             window,
-            webgl_config,
+            webgl_pair,
             primary_lang,
             cpu,
+            gpu_vendor=gpu_vendor,
         )
 
     def create(
@@ -734,9 +1065,14 @@ class ProfileManager:
         window: Optional[Sequence[int]] = None,
         locale: Optional[Union[str, List[str]]] = None,
         proxy: Optional[ProxyInput] = None,
+        network_profile: Optional[str] = None,
         fingerprint: Optional[Dict[str, Any]] = None,
+        identity: Optional[Union[Mapping[str, Any], str, bytes]] = None,
+        session_state: Optional[Union[Mapping[str, Any], str, bytes, Path]] = None,
+        session_passphrase: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
-        webgl_config: Optional[Tuple[str, str]] = None,
+        webgl_config: Optional[Union[Sequence[str], str]] = None,
+        rotate_identity: Optional[bool] = None,
         cpu: Optional[Dict[str, str]] = None,
         tags: Optional[Sequence[str]] = None,
         notes: str = '',
@@ -754,31 +1090,65 @@ class ProfileManager:
             lock = ProfileLock(profile_id, profile_dir / 'profile.lock').acquire()
 
         try:
-            target_os = os or OS_NAMES[OS_NAME]
-            check_valid_os(target_os)
+            normalized_webgl = _normalize_webgl_metadata(webgl_config)
+            normalized_net = _normalize_network_profile(network_profile)
             serialized_screen = _serialize_screen(screen)
             screen_obj = _deserialize_screen(serialized_screen)
             normalized_window = _normalize_window(window)
+            _, _, implies_rotate = _parse_webgl_config_input(normalized_webgl)
+            effective_rotate = bool(rotate_identity) if rotate_identity is not None else implies_rotate
 
-            if fingerprint is not None:
-                pinned_fp = copy.deepcopy(fingerprint)
+            pinned_fp: Optional[Dict[str, Any]]
+            pinned_identity: Optional[Dict[str, Any]] = None
+
+            if identity is not None:
+                imported = import_identity(identity)
+                resolved_os = os or str(imported['os'])
+                check_valid_os(resolved_os)
+                effective_rotate = effective_rotate or bool(imported.get('rotate_identity'))
+                pinned_fp = copy.deepcopy(fingerprint) if fingerprint is not None else None
+                base_id_cfg = dict(imported['config'])
+                if config:
+                    base_id_cfg.update(copy.deepcopy(config))
+                pinned_identity = export_identity(base_id_cfg)
+                pinned_identity['os'] = resolved_os
+                if effective_rotate:
+                    pinned_identity['rotate_identity'] = True
+                pinned_config = copy.deepcopy(config) if config else {}
             else:
-                pinned_fp = self._draw_profile_fingerprint(
-                    target_os=target_os,
-                    screen=screen_obj,
-                    window=normalized_window,
-                    webgl_config=webgl_config,
-                    locale=locale,
-                    cpu=cpu,
+                target_os = os or OS_NAMES[OS_NAME]
+                check_valid_os(target_os)
+                if fingerprint is not None:
+                    pinned_fp = copy.deepcopy(fingerprint)
+                else:
+                    pinned_fp = self._draw_profile_fingerprint(
+                        target_os=target_os,
+                        screen=screen_obj,
+                        window=normalized_window,
+                        webgl_config=normalized_webgl,
+                        locale=locale,
+                        cpu=cpu,
+                    )
+
+                drawn_os_key = fingerprint_os(pinned_fp) if isinstance(pinned_fp, dict) else None
+                resolved_os = OS_NAMES.get(drawn_os_key, target_os) if drawn_os_key else target_os
+                pinned_config = copy.deepcopy(config) if config else {}
+
+                if (OS_KEYS.get(resolved_os) != OS_NAME or effective_rotate) and 'canvas:farblingToken' not in pinned_config:
+                    pinned_config['canvas:farblingToken'] = secrets.token_hex(16)
+                if effective_rotate:
+                    pinned_config.setdefault('webGl:farblingToken', secrets.token_hex(16))
+                    pinned_config.setdefault('AudioContext:profileToken', secrets.token_hex(16))
+                    pinned_config.setdefault('fonts:metricToken', secrets.token_hex(16))
+
+                pinned_identity = _build_persona_snapshot_from_fp(
+                    resolved_os=resolved_os,
+                    fingerprint=pinned_fp,
+                    pinned_config=pinned_config,
+                    rotate_identity=effective_rotate,
                 )
 
-            drawn_os_key = fingerprint_os(pinned_fp) if isinstance(pinned_fp, dict) else None
-            resolved_os = OS_NAMES.get(drawn_os_key, target_os) if drawn_os_key else target_os
-
-            pinned_config = copy.deepcopy(config) if config else {}
-            if OS_KEYS.get(resolved_os) != OS_NAME and 'canvas:farblingToken' not in pinned_config:
-                # Keep cross-OS canvas farbling deterministic for this profile across restarts.
-                pinned_config['canvas:farblingToken'] = secrets.token_hex(16)
+            prepared_session = _prepare_session_state(session_state, passphrase=session_passphrase)
 
             profile = CrimsonProfile(
                 profile_id=profile_id,
@@ -788,7 +1158,11 @@ class ProfileManager:
                 window=normalized_window,
                 locale=copy.deepcopy(locale),
                 proxy=copy.deepcopy(proxy),
+                webgl_config=normalized_webgl,
+                network_profile=normalized_net,
                 fingerprint=pinned_fp,
+                identity=pinned_identity,
+                session_state=prepared_session,
                 config=pinned_config,
                 tags=[str(t) for t in (tags or [])],
                 notes=str(notes or ''),
@@ -817,10 +1191,42 @@ class ProfileManager:
             return existing
         return self.create(profile_id, **create_kwargs)
 
-    def list(self, *, tag: Optional[str] = None) -> List[CrimsonProfile]:
-        """List all persisted profiles, optionally filtered by tag."""
+    def update(
+        self,
+        profile_id: str,
+        *,
+        proxy: Any = _UNSET,
+        webgl_config: Any = _UNSET,
+        network_profile: Any = _UNSET,
+        tags: Any = _UNSET,
+        notes: Any = _UNSET,
+        locale: Any = _UNSET,
+        config: Any = _UNSET,
+        session_state: Any = _UNSET,
+        session_passphrase: Optional[str] = None,
+    ) -> CrimsonProfile:
+        """Update mutable fields of a stored profile under an exclusive lock."""
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        with profile.acquire_lock():
+            return profile.update(
+                proxy=proxy,
+                webgl_config=webgl_config,
+                network_profile=network_profile,
+                tags=tags,
+                notes=notes,
+                locale=locale,
+                config=config,
+                session_state=session_state,
+                session_passphrase=session_passphrase,
+            )
+
+    def list(self, *, tag: Optional[str] = None, search: Optional[str] = None) -> List[CrimsonProfile]:
+        """List all persisted profiles, optionally filtered by tag or search query."""
         if not self.profiles_dir.is_dir():
             return []
+        needle = search.strip().lower() if isinstance(search, str) and search.strip() else None
         profiles: List[CrimsonProfile] = []
         for entry in sorted(self.profiles_dir.iterdir(), key=lambda p: p.name):
             if not entry.is_dir():
@@ -836,6 +1242,20 @@ class ProfileManager:
                 continue
             if tag is not None and tag not in profile.tags:
                 continue
+            if needle is not None:
+                haystack = ' '.join(
+                    [
+                        profile.profile_id,
+                        profile.name,
+                        profile.os or '',
+                        profile.notes,
+                        ' '.join(profile.tags),
+                        profile.network_profile or '',
+                        profile.gpu_summary or '',
+                    ]
+                ).lower()
+                if needle not in haystack:
+                    continue
             profiles.append(profile)
         return profiles
 
@@ -874,17 +1294,31 @@ class ProfileManager:
             raise FileExistsError(f"Profile '{target_id}' already exists at {target_dir}")
 
         with source.acquire_lock():
+            cloned_config = copy.deepcopy(source.config)
             if regenerate_fingerprint:
                 new_fp = self._draw_profile_fingerprint(
                     target_os=source.os or OS_NAMES[OS_NAME],
                     screen=_deserialize_screen(source.screen),
                     window=source.window,
-                    webgl_config=None,
+                    webgl_config=source.webgl_config,
                     locale=source.locale,
                     cpu=None,
                 )
+                is_rot = bool(source.identity and source.identity.get('rotate_identity')) or isinstance(source.webgl_config, str)
+                if is_rot:
+                    cloned_config['canvas:farblingToken'] = secrets.token_hex(16)
+                    cloned_config['webGl:farblingToken'] = secrets.token_hex(16)
+                    cloned_config['AudioContext:profileToken'] = secrets.token_hex(16)
+                    cloned_config['fonts:metricToken'] = secrets.token_hex(16)
+                new_identity = _build_persona_snapshot_from_fp(
+                    resolved_os=source.os or OS_NAMES[OS_NAME],
+                    fingerprint=new_fp,
+                    pinned_config=cloned_config,
+                    rotate_identity=is_rot,
+                )
             else:
                 new_fp = copy.deepcopy(source.fingerprint)
+                new_identity = copy.deepcopy(source.identity)
 
             cloned = CrimsonProfile(
                 profile_id=target_id,
@@ -894,8 +1328,12 @@ class ProfileManager:
                 window=source.window,
                 locale=copy.deepcopy(source.locale),
                 proxy=copy.deepcopy(source.proxy) if proxy is _UNSET else copy.deepcopy(proxy),
+                webgl_config=copy.deepcopy(source.webgl_config),
+                network_profile=source.network_profile,
                 fingerprint=new_fp,
-                config=copy.deepcopy(source.config),
+                identity=new_identity,
+                session_state=copy.deepcopy(source.session_state) if include_user_data else None,
+                config=cloned_config,
                 tags=list(source.tags) if tags is _UNSET else [str(t) for t in (tags or [])],
                 notes=source.notes if notes is _UNSET else str(notes or ''),
                 created_at=_utc_now_iso(),
@@ -909,14 +1347,39 @@ class ProfileManager:
             cloned.save()
             return cloned
 
+    def build_portable_bundle(
+        self,
+        profile_id: str,
+        *,
+        passphrase: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Build an in-memory portable single-file JSON bundle (profile + identity + session)."""
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        meta = profile.to_dict()
+        sess = meta.get('session_state')
+        if isinstance(sess, dict) and passphrase is not None and not sess.get('encrypted'):
+            sess = encrypt_session_state(sess, passphrase)
+            meta['session_state'] = sess
+        return {
+            'schema_version': 1,
+            'format': PROFILE_ARCHIVE_FORMAT,
+            'exported_at': _utc_now_iso(),
+            'profile': meta,
+            'identity': copy.deepcopy(meta.get('identity')),
+            'session_state': copy.deepcopy(sess),
+        }
+
     def export_archive(
         self,
         profile_id: str,
         archive_path: Union[str, Path],
         *,
         include_user_data: bool = True,
+        passphrase: Optional[str] = None,
     ) -> Path:
-        """Export a profile to a portable ``.zip`` archive (never including lock files)."""
+        """Export a profile to a portable single-file ``.json`` bundle or ``.zip`` archive."""
         profile = self.get(profile_id)
         if profile is None:
             raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
@@ -924,11 +1387,21 @@ class ProfileManager:
         dest.parent.mkdir(parents=True, exist_ok=True)
 
         with profile.acquire_lock():
+            if dest.suffix.lower() == '.json':
+                bundle = self.build_portable_bundle(profile_id, passphrase=passphrase)
+                _atomic_write_json(dest, bundle)
+                return dest
+
+            meta_dict = profile.to_dict()
+            if isinstance(meta_dict.get('session_state'), dict) and passphrase is not None:
+                if not meta_dict['session_state'].get('encrypted'):
+                    meta_dict['session_state'] = encrypt_session_state(meta_dict['session_state'], passphrase)
+
             fd, tmp_name = tempfile.mkstemp(prefix='.profile-export-', suffix='.zip', dir=str(dest.parent))
             os.close(fd)
             try:
                 with zipfile.ZipFile(tmp_name, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-                    zf.write(profile.metadata_path, arcname='profile.json')
+                    zf.writestr('profile.json', json.dumps(meta_dict, indent=2, sort_keys=True) + '\n')
                     if include_user_data and profile.user_data_dir.is_dir():
                         for root, _dirs, files in os.walk(profile.user_data_dir):
                             for filename in sorted(files):
@@ -948,18 +1421,95 @@ class ProfileManager:
                 raise
         return dest
 
-    def import_archive(
+    def _import_json_bundle(
         self,
-        archive_path: Union[str, Path],
+        raw_obj: Mapping[str, Any],
         *,
         profile_id: Optional[str] = None,
         overwrite: bool = False,
+        passphrase: Optional[str] = None,
     ) -> CrimsonProfile:
-        """Import a portable ``.zip`` profile archive, validating against Zip Slip."""
+        if raw_obj.get('format') == PROFILE_ARCHIVE_FORMAT:
+            prof_raw = raw_obj.get('profile')
+            if not isinstance(prof_raw, Mapping):
+                raise ValueError('Portable profile archive is missing profile object')
+            meta: Dict[str, Any] = copy.deepcopy(dict(prof_raw))
+            if raw_obj.get('identity') is not None and meta.get('identity') is None:
+                meta['identity'] = copy.deepcopy(raw_obj['identity'])
+            if raw_obj.get('session_state') is not None:
+                meta['session_state'] = copy.deepcopy(raw_obj['session_state'])
+        else:
+            meta = copy.deepcopy(dict(raw_obj))
+
+        resolved_id = validate_profile_id(
+            profile_id
+            if profile_id is not None
+            else str(meta.get('profile_id') or meta.get('name') or '')
+        )
+        if isinstance(meta.get('identity'), Mapping):
+            import_identity(meta['identity'])
+        if isinstance(meta.get('session_state'), Mapping):
+            sess = meta['session_state']
+            if (sess.get('encrypted') or sess.get('format') == ENCRYPTED_SESSION_FORMAT) and passphrase is not None:
+                decrypt_session_state(sess, passphrase)
+
+        target_dir = _resolve_profile_dir(self.profiles_dir, resolved_id)
+        existing_lock: Optional[ProfileLock] = None
+        if (target_dir / 'profile.json').exists():
+            if not overwrite:
+                raise FileExistsError(f"Profile '{resolved_id}' already exists at {target_dir}")
+            existing_lock = ProfileLock(resolved_id, target_dir / 'profile.lock').acquire()
+
+        staging_dir = Path(tempfile.mkdtemp(prefix=f'.import-{resolved_id}-', dir=str(self.profiles_dir)))
+        try:
+            meta['profile_id'] = resolved_id
+            imported = CrimsonProfile.from_dict(meta, staging_dir)
+            imported.save()
+            if target_dir.exists():
+                shutil.rmtree(target_dir)
+            os.replace(str(staging_dir), str(target_dir))
+            imported.profile_dir = target_dir
+            return imported
+        except BaseException:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+        finally:
+            if existing_lock is not None:
+                existing_lock.release()
+
+    def import_archive(
+        self,
+        archive_path: Union[str, Path, Mapping[str, Any]],
+        profile_id: Optional[str] = None,
+        *,
+        overwrite: bool = False,
+        passphrase: Optional[str] = None,
+    ) -> CrimsonProfile:
+        """Import a portable ``.json`` bundle or ``.zip`` profile archive."""
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        if isinstance(archive_path, Mapping):
+            return self._import_json_bundle(
+                archive_path,
+                profile_id=profile_id,
+                overwrite=overwrite,
+                passphrase=passphrase,
+            )
+
         src = Path(archive_path)
         if not src.is_file():
             raise FileNotFoundError(f'Profile archive not found: {src}')
-        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+
+        head = src.read_bytes()[:4]
+        if head != b'PK\x03\x04' and head != b'PK\x05\x06':
+            raw_json = json.loads(src.read_text(encoding='utf-8'))
+            if not isinstance(raw_json, Mapping):
+                raise ValueError('JSON profile archive must contain a JSON object')
+            return self._import_json_bundle(
+                raw_json,
+                profile_id=profile_id,
+                overwrite=overwrite,
+                passphrase=passphrase,
+            )
 
         with zipfile.ZipFile(src, 'r') as zf:
             members = zf.infolist()
@@ -983,7 +1533,14 @@ class ProfileManager:
             if not isinstance(raw_meta, dict):
                 raise ValueError('profile.json in archive must be a JSON object')
 
-            resolved_id = validate_profile_id(profile_id if profile_id is not None else str(raw_meta.get('profile_id') or ''))
+            if isinstance(raw_meta.get('session_state'), Mapping):
+                sess = raw_meta['session_state']
+                if (sess.get('encrypted') or sess.get('format') == ENCRYPTED_SESSION_FORMAT) and passphrase is not None:
+                    decrypt_session_state(sess, passphrase)
+
+            resolved_id = validate_profile_id(
+                profile_id if profile_id is not None else str(raw_meta.get('profile_id') or '')
+            )
             target_dir = _resolve_profile_dir(self.profiles_dir, resolved_id)
 
             existing_lock: Optional[ProfileLock] = None
@@ -1020,6 +1577,66 @@ class ProfileManager:
                 if existing_lock is not None:
                     existing_lock.release()
 
+    def launch_kwargs(self, profile_id: str, **overrides: Any) -> Dict[str, Any]:
+        """Return 1-line ``Crimson(**mgr.launch_kwargs(name))`` kwargs for a stored profile."""
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        return profile.launch_kwargs(**overrides)
+
+    def context_kwargs(self, profile_id: str, **overrides: Any) -> Dict[str, Any]:
+        """Return ``NewContext(browser, **mgr.context_kwargs(name))`` kwargs for a stored profile."""
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        return profile.context_kwargs(**overrides)
+
+    def open_context(
+        self,
+        browser: Any,
+        profile_id: str,
+        *,
+        session_passphrase: Optional[str] = None,
+        new_context_fn: Optional[Callable[..., Any]] = None,
+        **overrides: Any,
+    ) -> Any:
+        """Create an isolated ``NewContext`` replaying ``profile_id``'s pinned persona and session."""
+        from .sync_api import NewContext
+
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        factory = new_context_fn or NewContext
+        ctx = factory(browser, **profile.context_kwargs(**overrides))
+        if profile.session_state is not None:
+            profile.hydrate_session(ctx, passphrase=session_passphrase)
+        profile.last_used_at = _utc_now_iso()
+        profile.save()
+        return ctx
+
+    async def async_open_context(
+        self,
+        browser: Any,
+        profile_id: str,
+        *,
+        session_passphrase: Optional[str] = None,
+        new_context_fn: Optional[Callable[..., Any]] = None,
+        **overrides: Any,
+    ) -> Any:
+        """Async counterpart of :meth:`open_context` using ``AsyncNewContext``."""
+        from .async_api import AsyncNewContext
+
+        profile = self.get(profile_id)
+        if profile is None:
+            raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
+        factory = new_context_fn or AsyncNewContext
+        ctx = await factory(browser, **profile.context_kwargs(**overrides))
+        if profile.session_state is not None:
+            await profile.async_hydrate_session(ctx, passphrase=session_passphrase)
+        profile.last_used_at = _utc_now_iso()
+        profile.save()
+        return ctx
+
     def launch(self, profile_id: str, **overrides: Any):
         """Sync context manager launching a stored profile by ID."""
         profile = self.get(profile_id)
@@ -1035,10 +1652,15 @@ class ProfileManager:
         return profile.async_launch(**overrides)
 
 
+ProfileStore = ProfileManager
+
+
 __all__ = [
     'CrimsonProfile',
+    'PROFILE_ARCHIVE_FORMAT',
     'ProfileLock',
     'ProfileLockedError',
     'ProfileManager',
+    'ProfileStore',
     'validate_profile_id',
 ]

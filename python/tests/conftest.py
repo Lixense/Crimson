@@ -36,7 +36,20 @@ def isolated_environment(monkeypatch, tmp_path):
     """No test reaches the real desktop, the network for a browser download, or
     another test's cache: the display variables are removed, the install
     directory is a temporary one, and the host GPU is not probed."""
-    for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'CRIMSON_EXECUTABLE_PATH', 'CRIMSON_GPU'):
+    for name in (
+        'DISPLAY',
+        'WAYLAND_DISPLAY',
+        'CRIMSON_EXECUTABLE_PATH',
+        'CRIMSON_GPU',
+        'CRIMSON_LEASE',
+        'CRIMSON_LEASE_FILE',
+        'CRIMSON_LICENSE_KEY',
+        'CRIMSON_LICENSE_URL',
+        'CRIMSON_LICENSE_PUBKEY',
+        'CRIMSON_SEAL_CONFIG',
+        'CRIMSON_DOWNLOAD_URL',
+        'CRIMSON_AUTO_WIDEVINE',
+    ):
         monkeypatch.delenv(name, raising=False)
     from crimson import addons, utils
 

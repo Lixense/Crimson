@@ -8,8 +8,8 @@ CrimsonBrowser injects coherent device fingerprints directly inside the Chromium
 
 | Runtime | Package | Supported Automation Drivers |
 |---|---|---|
-| Python 3.11+ | `crimsonbrowser` (imports as `crimsonbrowser` or `crimson`) | Playwright (sync & async), Selenium (`CrimsonChrome`) |
-| Node.js 22.15+ / TypeScript | `crimsonbrowser` | Playwright (`playwright-core`), Puppeteer (`puppeteer` / `puppeteer-core`) |
+| Python 3.11+ | `crimsonbrowser` (imports as `crimsonbrowser` or `crimson`) | Playwright (sync & async), Selenium (`CrimsonChrome`, `CrimsonWebDriver`) |
+| Node.js 22.15+ / TypeScript | `crimsonbrowser` | Playwright (`playwright-core`), Puppeteer (`launchPuppeteer`, `connectPuppeteer`), Selenium (`CrimsonWebDriver`) |
 
 Prebuilt Ed25519-licensed browser binaries for Windows, Linux, and macOS are published on [GitHub Releases](https://github.com/Lixense/Crimson/releases) and downloaded automatically on first launch or via `crimson fetch`.
 
@@ -148,10 +148,29 @@ Both SDKs automatically provision Google Widevine CDM (`WidevineCdm/`) beside th
 - Otherwise downloads Google's official Widevine `.crx3` component, verifies its exact SHA-512 digest, validates the CRX3 envelope, strips quarantine/MOTW attributes, and installs atomically.
 - Disable automatic downloads with `CRIMSON_AUTO_WIDEVINE=0`, or inspect/refresh explicitly with `crimson widevine [--force] [--json]`.
 
+## Profile Manager & Portable Personas
+
+`ProfileManager` persists named customer profiles with pinned hardware/OS personas (`export_identity`), GPU vendor preferences (`webgl_config`), proxy and `network_profile` presets, tags, notes, and optional AES-256-GCM encrypted session state:
+
+```python
+from crimsonbrowser import Crimson, ProfileManager
+
+pm = ProfileManager()
+pm.create("acct-us-01", os="windows", webgl_config="nvidia", network_profile="wifi", tags=["prod"])
+pm.export_archive("acct-us-01", "acct-us-01.json")
+
+with Crimson(**pm.launch_kwargs("acct-us-01", headless=True)) as browser:
+    page = browser.new_page()
+    page.goto("https://example.com")
+```
+
 ## CLI Commands
 
 - `crimson fetch` - Download and verify the active Crimson browser release, fpgen model, GeoIP database, default addon, and Widevine CDM.
-- `crimson doctor [--json]` - Run environment, binary, platform, font, Widevine, display, commercial CDN, and fpgen coherence diagnostics.
+- `crimson doctor [--support-bundle <out.zip>] [--json]` - Run environment, binary, platform, font, Widevine, display, commercial CDN, and fpgen coherence diagnostics (or export a redacted support bundle).
+- `crimson license status [--json]` / `crimson license activate <key_or_lease_path>` - Inspect active lease tier, seats, and expiry countdown, or activate a license key/lease file.
+- `crimson profiles <list|create|show|delete|export|import>` - Manage persistent customer personas and portable single-file profile archives from the terminal.
+- `crimson manager [--host 127.0.0.1] [--port 8765] [--open]` - Start the localhost Customer & Profile Manager dashboard and REST API (`127.0.0.1`-bound with `X-Crimson-Token` CSRF protection).
 - `crimson widevine [--force] [--json]` - Provision or inspect Widevine CDM status.
 - `crimson version` - Show installed library and browser versions.
 

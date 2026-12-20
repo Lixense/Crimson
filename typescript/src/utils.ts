@@ -71,6 +71,7 @@ import {
 	createTempLeaseFile,
 	type LeaseResult,
 	LicenseError,
+	loadActivatedLicense,
 	parseLease,
 	registerLeaseHeartbeatPlan,
 	sealConfigChunks,
@@ -2063,7 +2064,7 @@ const GPU_VENDOR_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
 };
 const GPU_RANDOM_KEYWORDS = new Set(["random", "any", "rotate"]);
 
-function parseWebglConfigInput(
+export function parseWebglConfigInput(
 	webglConfig: WebglConfigInput | null | undefined,
 ): {
 	pair: [string, string] | null;
@@ -3272,15 +3273,41 @@ export async function launchOptions(
 	}
 
 	// ---- early lease acquisition (must precede hostGpu probe in drawIdentity) ----
+	const activatedLic =
+		loadActivatedLicense({ installDir: utilsDeps.installDir() }) ?? {};
 	let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
 	const effectiveLicenseKey = String(
-		license_key ?? env.CRIMSON_LICENSE_KEY ?? "",
+		license_key ?? env.CRIMSON_LICENSE_KEY ?? activatedLic.license_key ?? "",
 	).trim();
 	const effectiveLicenseUrl = String(
-		license_url ?? env.CRIMSON_LICENSE_URL ?? "",
+		license_url ?? env.CRIMSON_LICENSE_URL ?? activatedLic.license_url ?? "",
 	).trim();
 	const effectivePubkey =
-		String(env.CRIMSON_LICENSE_PUBKEY ?? "").trim() || undefined;
+		String(
+			env.CRIMSON_LICENSE_PUBKEY ?? activatedLic.pubkey_hex ?? "",
+		).trim() || undefined;
+	if (effectiveLicenseKey && env.CRIMSON_LICENSE_KEY === undefined) {
+		env.CRIMSON_LICENSE_KEY = effectiveLicenseKey;
+	}
+	if (effectiveLicenseUrl && env.CRIMSON_LICENSE_URL === undefined) {
+		env.CRIMSON_LICENSE_URL = effectiveLicenseUrl;
+	}
+
+	const targetLeaseFile =
+		lease_file !== undefined
+			? lease_file
+			: (env.CRIMSON_LEASE_FILE ?? activatedLic.lease_file);
+	if (!activeLease && targetLeaseFile) {
+		const candidatePath = String(targetLeaseFile);
+		if (fs.existsSync(candidatePath)) {
+			try {
+				activeLease = fs.readFileSync(candidatePath, "utf8").trim();
+			} catch {
+				activeLease = "";
+			}
+		}
+	}
+
 	let leaseResult: LeaseResult | null = null;
 	if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
 		leaseResult = await utilsDeps.acquireLease({
@@ -3294,11 +3321,12 @@ export async function launchOptions(
 		env.CRIMSON_LEASE = activeLease;
 	}
 
-	const targetLeaseFile =
-		lease_file !== undefined ? lease_file : env.CRIMSON_LEASE_FILE;
 	if (targetLeaseFile) {
 		const targetLeasePath = String(targetLeaseFile);
-		if (activeLease) {
+		// Never overwrite an inherited env/activated CRIMSON_LEASE_FILE when a caller
+		// passed a one-off `lease` string; only write when `lease_file` was explicitly
+		// requested or a fresh dynamic lease was acquired from the license server.
+		if (activeLease && (lease_file !== undefined || leaseResult !== null)) {
 			writeLeaseFileAtomic(targetLeasePath, activeLease);
 		}
 		env.CRIMSON_LEASE_FILE = targetLeasePath;

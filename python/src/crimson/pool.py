@@ -1181,9 +1181,11 @@ class AsyncSessionManager(_SessionManagerBase):
         await self._acquire_slot(effective_timeout)
         try:
             if create_if_missing:
-                profile = self.profile_manager.get_or_create(profile_id, **(profile_options or {}))
+                profile = await asyncio.to_thread(
+                    self.profile_manager.get_or_create, profile_id, **(profile_options or {})
+                )
             else:
-                profile = self.profile_manager.get(profile_id)
+                profile = await asyncio.to_thread(self.profile_manager.get, profile_id)
                 if profile is None:
                     raise FileNotFoundError(f"Profile '{profile_id}' does not exist")
             merged_overrides = self._prepare_launch_options(profile_id, profile.proxy, launch_overrides)

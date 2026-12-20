@@ -25,7 +25,7 @@ jobs:
           python -m pip install -e ./python pytest -q
       - run: |
           cd python
-          python -m pytest tests/test_licensing.py tests/test_widevine.py tests/test_humanize.py tests/test_neuromotor.py tests/test_selenium.py tests/test_auto_downloader.py tests/test_sdk_enhancements.py tests/test_premium_support.py -q
+          python -m pytest tests/test_licensing.py tests/test_widevine.py tests/test_humanize.py tests/test_neuromotor.py tests/test_selenium.py tests/test_auto_downloader.py tests/test_sdk_enhancements.py tests/test_premium_support.py tests/test_customer_manager.py -q
 
   typescript:
     name: TypeScript SDK
@@ -47,5 +47,5 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           pnpm typecheck
           pnpm build
-          pnpm exec vitest run tests/licensing.test.ts tests/widevine.test.ts tests/humanize-playwright.test.ts tests/neuromotor.test.ts tests/doctor-and-downloader.test.ts tests/sdk-enhancements.test.ts tests/premium-support.test.ts
+          pnpm exec vitest run tests/licensing.test.ts tests/widevine.test.ts tests/humanize-playwright.test.ts tests/neuromotor.test.ts tests/doctor-and-downloader.test.ts tests/sdk-enhancements.test.ts tests/premium-support.test.ts tests/customer-manager.test.ts
           pnpm check:pack

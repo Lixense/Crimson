@@ -31,6 +31,25 @@ import {
 /** Structural interface matching `puppeteer` / `puppeteer-core`. */
 export interface PuppeteerLike<TBrowser = any> {
 	launch(options?: Record<string, any>): Promise<TBrowser>;
+	connect?(options?: Record<string, any>): Promise<TBrowser>;
+}
+
+/** Options accepted by `connectPuppeteer()` when attaching to a running Crimson CDP endpoint. */
+export interface PuppeteerConnectOptions extends Record<string, any> {
+	/** WebSocket debugger URL (`ws://...` from `crimson server` or `--remote-debugging-port`). */
+	browserWSEndpoint?: string;
+	/** Snake_case alias of `browserWSEndpoint`. */
+	browser_ws_endpoint?: string;
+	/** HTTP debugger base URL (`http://127.0.0.1:9222`). */
+	browserURL?: string;
+	/** Snake_case alias of `browserURL`. */
+	browser_url?: string;
+	/** Optional proxy whose HTTP credentials are wired via `page.authenticate()`. */
+	proxy?: LaunchOptions["proxy"];
+	/** Defaults to `null` so Puppeteer preserves Crimson's window/screen dimensions. */
+	defaultViewport?: Record<string, any> | null;
+	/** Rejected loudly on Puppeteer; use Playwright `Crimson` for humanized input. */
+	humanize?: unknown;
 }
 
 /** Puppeteer `launch()` options produced by `buildPuppeteerLaunchOptions()`. */
@@ -201,7 +220,8 @@ function isPuppeteerInstance(value: unknown): value is PuppeteerLike {
 	return (
 		typeof value === "object" &&
 		value !== null &&
-		typeof (value as any).launch === "function"
+		(typeof (value as any).launch === "function" ||
+			typeof (value as any).connect === "function")
 	);
 }
 
@@ -278,4 +298,70 @@ export async function launchPuppeteer<TBrowser = any>(
 		virtualDisplay?.kill();
 		throw error;
 	}
+}
+
+/**
+ * Connect Puppeteer to an already-running Crimson CDP / WebSocket endpoint with
+ * `defaultViewport: null` (preserving the identity's outer/inner geometry) and
+ * automatic HTTP proxy `page.authenticate()` wiring when `proxy` credentials are provided.
+ */
+export async function connectPuppeteer<TBrowser = any>(
+	puppeteer: PuppeteerLike<TBrowser>,
+	options: PuppeteerConnectOptions,
+): Promise<TBrowser>;
+export async function connectPuppeteer<TBrowser = any>(
+	options: PuppeteerConnectOptions,
+): Promise<TBrowser>;
+export async function connectPuppeteer<TBrowser = any>(
+	puppeteerOrOptions: PuppeteerLike<TBrowser> | PuppeteerConnectOptions,
+	maybeOptions?: PuppeteerConnectOptions,
+): Promise<TBrowser> {
+	const options: PuppeteerConnectOptions = isPuppeteerInstance(
+		puppeteerOrOptions,
+	)
+		? { ...(maybeOptions ?? {}) }
+		: { ...(puppeteerOrOptions ?? {}) };
+	rejectHumanize(options.humanize);
+
+	const browserWSEndpoint =
+		options.browserWSEndpoint ?? options.browser_ws_endpoint;
+	const browserURL = options.browserURL ?? options.browser_url;
+	if (!browserWSEndpoint && !browserURL) {
+		throw new ValueError(
+			"connectPuppeteer requires `browserWSEndpoint` or `browserURL`.",
+		);
+	}
+
+	const puppeteer = isPuppeteerInstance(puppeteerOrOptions)
+		? puppeteerOrOptions
+		: await resolveDefaultPuppeteer();
+	if (typeof puppeteer.connect !== "function") {
+		throw new Error(
+			"Provided Puppeteer instance does not expose a `.connect()` method.",
+		);
+	}
+
+	const rawProxy = normalizeProxy(options.proxy);
+	const httpAuth = extractHttpProxyAuth(rawProxy);
+	const {
+		browser_ws_endpoint: _wsSnake,
+		browser_url: _urlSnake,
+		proxy: _proxy,
+		humanize: _humanize,
+		...rest
+	} = options;
+
+	const connectOpts: Record<string, any> = {
+		...rest,
+		defaultViewport:
+			rest.defaultViewport === undefined ? null : rest.defaultViewport,
+		...(browserWSEndpoint ? { browserWSEndpoint } : {}),
+		...(browserURL ? { browserURL } : {}),
+	};
+
+	const browser = await puppeteer.connect(connectOpts);
+	if (httpAuth) {
+		await attachPuppeteerProxyAuth(browser, httpAuth);
+	}
+	return browser;
 }

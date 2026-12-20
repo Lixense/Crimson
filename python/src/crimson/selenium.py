@@ -269,8 +269,12 @@ class CrimsonChrome:
             raise
 
 
+CrimsonWebDriver = CrimsonChrome
+
+
 __all__ = [
     'CrimsonChrome',
+    'CrimsonWebDriver',
     'SELENIUM_EXCLUDE_SWITCHES',
     'SeleniumLaunchSpec',
     'build_selenium_options',

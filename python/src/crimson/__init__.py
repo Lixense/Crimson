@@ -1,7 +1,7 @@
 """Crimson Python SDK — first-class entry point for the Crimson anti-detect browser.
 
 Re-exports the full sync, async, ProfileManager, ContextPool, SessionManager,
-doctor, humanize, and Selenium APIs::
+doctor, humanize, Customer Manager, and Selenium APIs::
 
     from crimson import (
         Crimson,
@@ -11,12 +11,14 @@ doctor, humanize, and Selenium APIs::
         ProfileManager,
         SessionManager,
         CrimsonChrome,
+        CrimsonWebDriver,
     )
 """
 
 # Preload the `crimson.neuromotor` submodule before binding the `neuromotor`
 # function below so a later `import crimson.neuromotor` never shadows the export.
 from . import neuromotor as _neuromotor_module  # noqa: F401
+from . import pool, profiles
 from .neuromotor import NeuromotorSession, TypistProfile, sample_double_click_gap
 from .addons import DefaultAddons
 from .async_api import AsyncCrimson, AsyncNewBrowser, AsyncNewContext
@@ -73,16 +75,26 @@ from .humanize import (
     raw,
 )
 from .licensing import (
+    MAX_CLOCK_SKEW_SEC,
     LeaseRefresher,
     LeaseResult,
     LicenseClient,
     LicenseError,
     SeatLimitError,
     acquire_lease,
+    activate_license,
+    format_duration_countdown,
+    license_status,
+    load_activated_license,
     machine_fingerprint,
     seal_config_chunks,
     unseal_config_chunks,
     verify_lease_locally,
+)
+from .manager_server import (
+    CrimsonManagerServer,
+    render_manager_html,
+    start_manager_server,
 )
 from .pool import (
     AsyncContextPool,
@@ -93,14 +105,17 @@ from .pool import (
     SessionManager,
 )
 from .profiles import (
+    PROFILE_ARCHIVE_FORMAT,
     CrimsonProfile,
     ProfileLock,
     ProfileLockedError,
     ProfileManager,
+    ProfileStore,
     validate_profile_id,
 )
 from .selenium import (
     CrimsonChrome,
+    CrimsonWebDriver,
     SeleniumLaunchSpec,
     build_selenium_options,
     build_selenium_spec,
@@ -140,6 +155,9 @@ from .widevine import (
     unpack_widevine_crx3,
 )
 
+supportBundle = support_bundle
+preflightProxy = preflight_proxy
+
 __all__ = [
     "Crimson",
     "AsyncCrimson",
@@ -154,14 +172,22 @@ __all__ = [
     "SessionManager",
     "AsyncSessionManager",
     "ProfileManager",
+    "ProfileStore",
+    "PROFILE_ARCHIVE_FORMAT",
     "CrimsonProfile",
     "ProfileLock",
     "ProfileLockedError",
     "validate_profile_id",
+    "profiles",
+    "pool",
+    "CrimsonManagerServer",
+    "start_manager_server",
+    "render_manager_html",
     "run_doctor",
     "DoctorCheck",
     "DoctorReport",
     "support_bundle",
+    "supportBundle",
     "format_support_bundle",
     "print_support_bundle",
     "redact_support_text",
@@ -176,6 +202,7 @@ __all__ = [
     "decrypt_session_state",
     "build_storage_hydration_script",
     "preflight_proxy",
+    "preflightProxy",
     "ProxyPreflightResult",
     "NetworkProfileRecommendation",
     "recommend_network_profile",
@@ -184,6 +211,7 @@ __all__ = [
     "SESSION_STATE_FORMAT",
     "ENCRYPTED_SESSION_FORMAT",
     "CrimsonChrome",
+    "CrimsonWebDriver",
     "SeleniumLaunchSpec",
     "build_selenium_options",
     "build_selenium_spec",
@@ -195,7 +223,12 @@ __all__ = [
     "SeatLimitError",
     "LeaseRefresher",
     "LeaseResult",
+    "MAX_CLOCK_SKEW_SEC",
     "acquire_lease",
+    "activate_license",
+    "license_status",
+    "load_activated_license",
+    "format_duration_countdown",
     "verify_lease_locally",
     "seal_config_chunks",
     "unseal_config_chunks",

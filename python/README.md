@@ -285,6 +285,11 @@ Both `crimson` and `crimsonbrowser` invoke the same CLI:
 
 ```
 crimson doctor [--json]     verify binary, OS/arch, fonts, Xvfb, CDN env, and fpgen coherence
+crimson license [status]    show active license tier, seats, lease validity, and expiry countdown
+crimson license activate    activate a license key or signed .lease file
+crimson profiles ...        list, create, show, delete, export, or import persistent profiles
+crimson manager             start the 127.0.0.1 Customer & Profile Manager Web UI + REST API
+crimson widevine [--json]   discover or provision Google Widevine CDM
 crimson fetch [version]     install the browser, fpgen model, GeoIP data, default addon
 crimson sync                refresh the list of available releases
 crimson set [specifier]     choose a channel or pin a build (--geoip for the GeoIP source)

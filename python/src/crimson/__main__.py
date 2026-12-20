@@ -1271,12 +1271,29 @@ def widevine_cmd(
 
 @cli.command(name="doctor")
 @click.option("--json", "as_json", is_flag=True, help="Output diagnostics as JSON")
+@click.option(
+    "--support-bundle",
+    "as_support_bundle",
+    is_flag=True,
+    help="Output redacted customer-support diagnostic bundle as JSON",
+)
+@click.option("--proxy", default=None, help="Optional proxy URL to preflight in --support-bundle")
 @click.option("--executable-path", default=None, help="Inspect a specific Crimson executable")
-def doctor_cmd(as_json: bool, executable_path: Optional[str]) -> None:
+def doctor_cmd(
+    as_json: bool,
+    as_support_bundle: bool,
+    proxy: Optional[str],
+    executable_path: Optional[str],
+) -> None:
     """
     Run environment, binary, font, display, commercial CDN, and fpgen diagnostics
     """
-    from .doctor import print_doctor_report, run_doctor
+    from .doctor import print_doctor_report, print_support_bundle, run_doctor, support_bundle
+
+    if as_support_bundle:
+        bundle = support_bundle(executable_path=executable_path, proxy=proxy)
+        print_support_bundle(bundle, as_json=True)
+        return
 
     report = run_doctor(executable_path=executable_path)
     print_doctor_report(report, as_json=as_json)

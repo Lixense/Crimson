@@ -35,7 +35,16 @@ from .bandwidth_saver import (
     async_attach_bandwidth_saver,
     attach_bandwidth_saver,
 )
-from .doctor import DoctorCheck, DoctorReport, run_doctor
+from .doctor import (
+    DoctorCheck,
+    DoctorReport,
+    format_support_bundle,
+    print_support_bundle,
+    redact_support_data,
+    redact_support_text,
+    run_doctor,
+    support_bundle,
+)
 from .fingerprints import Screen
 from .gpu_adapter import (
     GpuPersona,
@@ -96,6 +105,25 @@ from .selenium import (
     build_selenium_options,
     build_selenium_spec,
 )
+from .support import (
+    ENCRYPTED_SESSION_FORMAT,
+    IDENTITY_SNAPSHOT_FORMAT,
+    SESSION_STATE_FORMAT,
+    NetworkProfileRecommendation,
+    ProxyPreflightResult,
+    async_export_session,
+    async_import_session,
+    build_storage_hydration_script,
+    decrypt_session_state,
+    encrypt_session_state,
+    export_identity,
+    export_session,
+    import_identity,
+    import_session,
+    preflight_proxy,
+    recommend_network_profile,
+    redact_proxy_url,
+)
 from .sync_api import Crimson, NewBrowser, NewContext
 from .utils import launch_options
 from .widevine import (
@@ -133,6 +161,28 @@ __all__ = [
     "run_doctor",
     "DoctorCheck",
     "DoctorReport",
+    "support_bundle",
+    "format_support_bundle",
+    "print_support_bundle",
+    "redact_support_text",
+    "redact_support_data",
+    "export_identity",
+    "import_identity",
+    "export_session",
+    "async_export_session",
+    "import_session",
+    "async_import_session",
+    "encrypt_session_state",
+    "decrypt_session_state",
+    "build_storage_hydration_script",
+    "preflight_proxy",
+    "ProxyPreflightResult",
+    "NetworkProfileRecommendation",
+    "recommend_network_profile",
+    "redact_proxy_url",
+    "IDENTITY_SNAPSHOT_FORMAT",
+    "SESSION_STATE_FORMAT",
+    "ENCRYPTED_SESSION_FORMAT",
     "CrimsonChrome",
     "SeleniumLaunchSpec",
     "build_selenium_options",

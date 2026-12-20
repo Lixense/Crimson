@@ -1576,16 +1576,38 @@ program
 		"Run environment, binary, font, display, commercial CDN, and fpgen diagnostics",
 	)
 	.option("--json", "Output diagnostics as JSON")
+	.option(
+		"--support-bundle",
+		"Output redacted customer-support diagnostic bundle as JSON",
+	)
+	.option(
+		"--proxy <proxy>",
+		"Optional proxy URL to preflight in --support-bundle",
+	)
 	.option("--executable-path <path>", "Inspect a specific Crimson executable")
 	.action(
 		async ({
 			json,
+			supportBundle: wantSupportBundle,
+			proxy,
 			executablePath,
 		}: {
 			json?: boolean;
+			supportBundle?: boolean;
+			proxy?: string;
 			executablePath?: string;
 		}) => {
-			const { printDoctorReport, runDoctor } = await import("./doctor.js");
+			const {
+				printDoctorReport,
+				printSupportBundle,
+				runDoctor,
+				supportBundle,
+			} = await import("./doctor.js");
+			if (wantSupportBundle) {
+				const bundle = await supportBundle({ executablePath, proxy });
+				printSupportBundle(bundle, true);
+				return;
+			}
 			const report = await runDoctor({ executablePath });
 			printDoctorReport(report, Boolean(json));
 			if (!report.ok) {

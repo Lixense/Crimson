@@ -9,12 +9,17 @@ dotnet add package Microsoft.Playwright --version 1.62.0
 ```
 
 Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
-`<root>/crimson`. Use a private directory for each independent install. If your
-distributor supplies a release verification key, set `CRIMSON_MANIFEST_PUBKEY`
-to that Ed25519 public key in hex and point `CRIMSON_DOWNLOAD_URL` at the
-release feed. This requires a signed catalog and checks the downloaded browser
-and font pack against its SHA-256 digests. Keep the lease verification key
-in `CRIMSON_LICENSE_PUBKEY` separate from the release key.
+`<root>/crimson`. Use a private directory for each independent install. The
+official `license.crimsonbrowser.com` catalog uses the release public key
+packaged with the SDK. For a private release mirror, set
+`CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
+`CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
+manifest and verify the downloaded browser and font pack against its SHA-256
+digests. Keep the lease verification key in `CRIMSON_LICENSE_PUBKEY` separate
+from the release key. A released NuGet package also carries the exact browser
+pin shared with Python and TypeScript. Cached binaries and extracted archive
+metadata must match that pin; an unpaired development checkout with an empty
+pin continues to use the catalog's normal selection.
 
 ## Open a page
 

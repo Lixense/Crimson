@@ -45,9 +45,11 @@ Custom issuers can continue using `crimson license activate`.
 
 ### Local downloads
 
-The SDK and browser ship separately. Configure the licensed release feed
-and its trusted `CRIMSON_MANIFEST_PUBKEY` before downloading. Keep license
-keys out of command arguments. `crimson install` is an alias for `crimson download`.
+The SDK and browser ship separately. The SDK verifies the official licensed
+release feed with its packaged Ed25519 trust root before downloading. A private
+release mirror needs an explicitly provisioned `CRIMSON_MANIFEST_PUBKEY`.
+Keep license keys out of command arguments. `crimson install` is an alias for
+`crimson download`.
 
 ```sh
 crimson download
@@ -85,12 +87,14 @@ The parts that do not depend on the browser engine — locales, GeoIP, proxy loo
 
 Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
 `<root>/crimson`. Use a private directory for each independent install.
-`crimson fetch` leaves unrelated files and existing profiles in place. If your
-distributor supplies a release verification key, set `CRIMSON_MANIFEST_PUBKEY`
-to that Ed25519 public key in hex and point `CRIMSON_DOWNLOAD_URL` at the
-release feed. This requires a signed catalog and checks the downloaded browser
-and font pack against its SHA-256 digests. Keep the lease verification key
-in `CRIMSON_LICENSE_PUBKEY` separate from the release key.
+`crimson fetch` leaves unrelated files and existing profiles in place. The
+official `license.crimsonbrowser.com` catalog uses the release public key
+packaged with the SDK. For a private release mirror, set
+`CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
+`CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
+manifest and verify the browser and font pack against its SHA-256 digests.
+Keep the lease verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
+release key.
 
 ## Ed25519 Network Licensing & Automatic Heartbeats
 

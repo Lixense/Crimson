@@ -35,6 +35,7 @@ public static class CrimsonLauncher
     public const string SkipFontsEnvVar = "CRIMSON_SKIP_FONTS";
     public const string DefaultReleaseApiUrl = "https://license.crimsonbrowser.com/v1/releases";
     public const string DefaultDownloadBaseUrl = "https://license.crimsonbrowser.com/v1/download";
+    public const string OfficialReleaseCatalogOrigin = "https://license.crimsonbrowser.com";
     public const string FallbackGitHubReleaseApiUrl = "https://api.github.com/repos/Lixense/Crimson/releases/latest";
     public const string WebRtcBlockSwitch = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
@@ -355,6 +356,14 @@ public static class CrimsonLauncher
             return null;
         }
 
+        var pin = LoadBrowserPin();
+        return FindInstalledBinaryCore(root, pin?.Version, pin?.Build);
+    }
+
+    private static string? FindInstalledBinaryCore(string root, string? pinnedVersion, string? pinnedBuild)
+    {
+        if (!Directory.Exists(root)) return null;
+
         var candidates = new List<string>();
         var configPath = Path.Combine(root, "config.json");
         if (File.Exists(configPath))
@@ -387,6 +396,9 @@ public static class CrimsonLauncher
 
         foreach (var dir in candidates)
         {
+            if (pinnedVersion is not null &&
+                !MatchesPinnedBrowser(dir, pinnedVersion, pinnedBuild ?? string.Empty))
+                continue;
             var found = FindBinaryInDirectory(dir);
             if (found is not null)
             {
@@ -395,6 +407,32 @@ public static class CrimsonLauncher
         }
 
         return null;
+    }
+
+    private static bool MatchesPinnedBrowser(string installDir, string pinnedVersion, string pinnedBuild)
+    {
+        var versionPath = Path.Combine(installDir, "version.json");
+        if (!File.Exists(versionPath))
+        {
+            var macVersionPath = Path.Combine(installDir, "Crimson.app", "Contents", "Resources", "version.json");
+            if (!File.Exists(macVersionPath)) return false;
+            versionPath = macVersionPath;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(versionPath));
+            var root = doc.RootElement;
+            var version = root.TryGetProperty("version", out var versionProp) ? versionProp.GetString() : null;
+            var build = root.TryGetProperty("release", out var releaseProp) ? releaseProp.GetString()
+                : root.TryGetProperty("build", out var buildProp) ? buildProp.GetString() : null;
+            return string.Equals(version, pinnedVersion, StringComparison.Ordinal)
+                && string.Equals(build, pinnedBuild, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -439,6 +477,7 @@ public static class CrimsonLauncher
         var root = string.IsNullOrWhiteSpace(installDir)
             ? GetDefaultCacheDirectory()
             : Path.GetFullPath(installDir);
+        var pin = LoadBrowserPin();
         var existing = FindInstalledBinary(root);
         if (existing is not null)
         {
@@ -485,6 +524,8 @@ public static class CrimsonLauncher
             var packageDir = entries.Length == 1 && Directory.Exists(entries[0]) &&
                 Path.GetFileName(entries[0]).StartsWith("crimson-", StringComparison.OrdinalIgnoreCase)
                 ? entries[0] : stagingDir;
+            if (pin is not null && !MatchesPinnedBrowser(packageDir, pin.Version, pin.Build))
+                throw new InvalidDataException("The extracted browser does not match the SDK-pinned browser.");
             var stagedBinary = FindBinaryInDirectory(packageDir)
                 ?? throw new InvalidDataException("The selected archive has no Crimson browser.");
             var binaryPath = Path.GetRelativePath(packageDir, stagedBinary);
@@ -986,6 +1027,7 @@ public static class CrimsonLauncher
     }
 
     private sealed record ReleaseDownload(string Url, string? Sha256 = null, string? FontsSha256 = null);
+    private sealed record BrowserPin(string Version, string Build);
 
     private static async Task<ReleaseDownload> ResolveAssetAsync(
         HttpClient http,
@@ -993,17 +1035,19 @@ public static class CrimsonLauncher
         string? licenseKey,
         CancellationToken cancellationToken)
     {
-        var manifestKey = Environment.GetEnvironmentVariable(ManifestPubkeyEnvVar)?.Trim();
         if (!string.IsNullOrWhiteSpace(downloadUrl))
         {
             var trimmed = downloadUrl.Trim();
             if (trimmed.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrEmpty(manifestKey))
+                if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ManifestPubkeyEnvVar)))
                     throw new InvalidDataException("A signed release catalog is required when a manifest key is configured.");
                 return new ReleaseDownload(trimmed);
             }
         }
+
+        var manifestKey = ResolveManifestPubkey(downloadUrl);
+        var pin = LoadBrowserPin();
 
         var suffix = GetPlatformAssetSuffix();
         var candidates = string.IsNullOrWhiteSpace(downloadUrl)
@@ -1030,10 +1074,9 @@ public static class CrimsonLauncher
                 await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
                 using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
 
-                var selected = FindBestMatchingAsset(doc.RootElement, suffix);
+                var selected = FindBestMatchingAsset(doc.RootElement, suffix, pin?.Version, pin?.Build);
                 if (selected is { } asset)
                 {
-                    if (string.IsNullOrEmpty(manifestKey)) return new ReleaseDownload(asset.Url);
                     var index = asset.Release.GetProperty("assets").EnumerateArray()
                         .FirstOrDefault(a => a.GetProperty("name").GetString() == "manifest.json");
                     if (index.ValueKind != JsonValueKind.Object)
@@ -1050,6 +1093,9 @@ public static class CrimsonLauncher
                     var version = entry.GetProperty("version").GetString();
                     var build = entry.GetProperty("release").GetString();
                     VerifyReleaseManifest(json, version, build, manifestKey);
+                    if (pin is not null && (!string.Equals(version, pin.Version, StringComparison.Ordinal)
+                        || !string.Equals(build, pin.Build, StringComparison.Ordinal)))
+                        throw new InvalidDataException("The signed release does not match the SDK-pinned browser.");
                     if (asset.Name != $"crimson-{version}-{build}{suffix}")
                         throw new InvalidDataException("The requested browser does not match the signed release.");
                     var files = entry.GetProperty("assets");
@@ -1070,7 +1116,66 @@ public static class CrimsonLauncher
             lastError);
     }
 
-    private static (string Name, string Url, JsonElement Release)? FindBestMatchingAsset(JsonElement root, string suffix)
+    private static string ResolveManifestPubkey(string? catalogUrl)
+    {
+        var overrideKey = Environment.GetEnvironmentVariable(ManifestPubkeyEnvVar)?.Trim();
+        if (!string.IsNullOrEmpty(overrideKey)) return overrideKey;
+
+        var source = string.IsNullOrWhiteSpace(catalogUrl) ? DefaultReleaseApiUrl : catalogUrl.Trim();
+        Uri? sourceUri;
+        try { sourceUri = new Uri(source); }
+        catch (UriFormatException) { sourceUri = null; }
+        if (sourceUri is not null && string.Equals(
+                sourceUri.GetLeftPart(UriPartial.Authority), OfficialReleaseCatalogOrigin,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            using var stream = typeof(CrimsonLauncher).Assembly.GetManifestResourceStream(
+                "Crimson.data.release-trust.json");
+            if (stream is null)
+                throw new InvalidDataException("The packaged release verification key is missing or invalid.");
+            using var trust = JsonDocument.Parse(stream);
+            var root = trust.RootElement;
+            var origin = root.TryGetProperty("catalog_origin", out var originProp) ? originProp.GetString() : null;
+            var algorithm = root.TryGetProperty("algorithm", out var algorithmProp) ? algorithmProp.GetString() : null;
+            var key = root.TryGetProperty("public_key_hex", out var keyProp) ? keyProp.GetString() : null;
+            if (!root.TryGetProperty("schema", out var schemaProp) || schemaProp.GetInt32() != 1
+                || !string.Equals(origin, OfficialReleaseCatalogOrigin, StringComparison.Ordinal)
+                || !string.Equals(algorithm, "ed25519", StringComparison.Ordinal)
+                || string.IsNullOrWhiteSpace(key) || key.Length != 64 || !key.All(Uri.IsHexDigit))
+                throw new InvalidDataException("The packaged release verification key is missing or invalid.");
+            return key.ToLowerInvariant();
+        }
+
+        throw new InvalidDataException(
+            "Set CRIMSON_MANIFEST_PUBKEY to the trusted Ed25519 release key for this catalog.");
+    }
+
+    private static BrowserPin? LoadBrowserPin()
+    {
+        using var stream = typeof(CrimsonLauncher).Assembly.GetManifestResourceStream(
+            "Crimson.data.browser-pin.json");
+        if (stream is null)
+            throw new InvalidDataException("The packaged browser pin is missing or invalid.");
+        using var doc = JsonDocument.Parse(stream);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The packaged browser pin is missing or invalid.");
+        if (!root.EnumerateObject().Any()) return null;
+
+        var version = root.TryGetProperty("version", out var versionProp) ? versionProp.GetString() : null;
+        var build = root.TryGetProperty("build", out var buildProp) ? buildProp.GetString() : null;
+        var tag = root.TryGetProperty("tag", out var tagProp) ? tagProp.GetString() : null;
+        if (string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(build)
+            || !string.Equals(tag, $"v{version}-{build}", StringComparison.Ordinal))
+            throw new InvalidDataException("The packaged browser pin is missing or invalid.");
+        return new BrowserPin(version, build);
+    }
+
+    private static (string Name, string Url, JsonElement Release)? FindBestMatchingAsset(
+        JsonElement root,
+        string suffix,
+        string? pinnedVersion = null,
+        string? pinnedBuild = null)
     {
         IEnumerable<JsonElement> releases = root.ValueKind == JsonValueKind.Array
             ? root.EnumerateArray()
@@ -1094,6 +1199,9 @@ public static class CrimsonLauncher
                 {
                     continue;
                 }
+                if (pinnedVersion is not null && pinnedBuild is not null
+                    && !string.Equals(name, $"crimson-{pinnedVersion}-{pinnedBuild}{suffix}", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 if (name.Contains("-slim", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2024,7 +2132,7 @@ public static class CrimsonLauncher
             throw new InvalidDataException("Release manifest must be a JSON object.");
 
         var effectivePub = (pubkeyHex ?? Environment.GetEnvironmentVariable(ManifestPubkeyEnvVar)
-            ?? Environment.GetEnvironmentVariable(LicensePubkeyEnvVar) ?? string.Empty).Trim();
+            ?? string.Empty).Trim();
         var sigB64 = root.TryGetProperty("manifest_sig", out var sigProp) && sigProp.ValueKind == JsonValueKind.String
             ? (sigProp.GetString() ?? string.Empty).Trim()
             : string.Empty;

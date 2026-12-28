@@ -5,10 +5,12 @@ Manager for handling multiple Crimson versions side by side
 import os
 import shlex
 import shutil
+import stat
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, BinaryIO, Dict, List, Optional
 
 if TYPE_CHECKING:
     from .pkgman import AvailableVersion
@@ -339,6 +341,81 @@ def find_installed_version(specifier: str) -> Optional[Path]:
     return None
 
 
+def _extract_mac_app(source: BinaryIO, staging: Path, version: str) -> None:
+    """Restore the verified macOS archive inside a fresh, private staging directory."""
+    wrapper = f"crimson-{version}/"
+    app = staging / "Crimson.app"
+    launcher = app / "Contents/MacOS/crimson"
+    links: dict[Path, str] = {}
+    directories: dict[Path, int] = {}
+    with zipfile.ZipFile(source) as archive:
+        for entry in archive.infolist():
+            if entry.filename == wrapper and entry.is_dir():
+                continue
+            name = entry.orig_filename.removeprefix(wrapper).removesuffix("/")
+            parts = name.split("/")
+            if (parts[0] != app.name or any(part in ("", ".", "..") for part in parts)
+                    or any(char in name for char in "\\:\x00")):
+                raise ValueError("Invalid macOS bundle path")
+            dest = staging.joinpath(*parts)
+            mode = entry.external_attr >> 16
+            kind = stat.S_IFMT(mode)
+            if dest in links or dest in directories or (dest == app and not entry.is_dir()):
+                raise ValueError("Invalid or duplicate macOS bundle entry")
+            if entry.is_dir() and kind in (0, stat.S_IFDIR):
+                dest.mkdir(parents=True, exist_ok=True)
+                directories[dest] = mode & 0o777
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if entry.is_dir() or dest.exists():
+                raise ValueError("Conflicting macOS bundle entry")
+            if kind == stat.S_IFLNK:
+                if not 0 < entry.file_size <= 4096:
+                    raise ValueError("Invalid framework link length")
+                target = archive.read(entry).decode("utf-8")
+                if target.startswith("/") or any(char in target for char in "\\:\x00"):
+                    raise ValueError("Invalid framework link target")
+                links[dest] = target
+            elif kind in (0, stat.S_IFREG):
+                if dest == launcher and not (mode & stat.S_IXUSR):
+                    raise ValueError("macOS launcher is not executable")
+                with archive.open(entry) as member, dest.open("xb") as output:
+                    shutil.copyfileobj(member, output)
+                dest.chmod(mode & 0o777)
+            else:
+                raise ValueError("Unsupported macOS bundle entry")
+
+    if not launcher.is_file():
+        raise ValueError("Missing macOS launcher")
+
+    # Resolve against the staged tree before creating any link. A parent component
+    # after Versions/Current must apply to its actual target, not to the alias.
+    for link, target in links.items():
+        if link.exists():
+            raise ValueError("A framework link cannot contain archive entries")
+        path = link.parent
+        pending = target.split("/")[::-1]
+        hops = 0
+        while pending:
+            part = pending.pop()
+            if not path.is_dir() or (part == ".." and path == app):
+                raise ValueError("Framework link leaves the application or is broken")
+            path = path.parent if part == ".." else path / part
+            if path in links:
+                hops += 1
+                if hops > 32:
+                    raise ValueError("Cyclic or excessively deep framework link")
+                pending.extend(reversed(links[path].split("/")))
+                path = path.parent
+        if not path.exists():
+            raise ValueError("Broken framework link")
+
+    for link, target in links.items():
+        os.symlink(target, link)
+    for directory in sorted(directories, reverse=True):
+        directory.chmod(directories[directory])
+
+
 def install_versioned(fetcher, replace: bool = False) -> bool:
     """
     Install to browsers/{repo_name}/{version}-{build}-{sha8}, suffix omitted when no sha.
@@ -426,8 +503,11 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
                     raise
 
                 rprint(f'Extracting Crimson: {install_path}')
-                unzip(temp_file, str(staging_dir))
-                flatten_single_root(staging_dir)
+                if OS_NAME == "mac":
+                    _extract_mac_app(temp_file, staging_dir, fetcher.verstr)
+                else:
+                    unzip(temp_file, str(staging_dir))
+                    flatten_single_root(staging_dir)
 
                 # Preserve build-time metadata (product, split_fonts, fonts_asset, etc.)
                 # written into the archive's own version.json by release-crimson.sh.
@@ -461,7 +541,7 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
 
             part_path.unlink(missing_ok=True)
 
-            if OS_NAME != 'win':
+            if OS_NAME == 'lin':
                 os.system(f'chmod -R 755 {shlex.quote(str(staging_dir))}')  # nosec
 
             # A failed font download must leave the active installation untouched.

@@ -21,6 +21,10 @@ pin shared with Python and TypeScript. Cached binaries and extracted archive
 metadata must match that pin; an unpaired development checkout with an empty
 pin continues to use the catalog's normal selection.
 
+On macOS the installer keeps the framework links and executable permissions
+recorded in the release ZIP. Split font packs stay in the separate
+`fonts-cache/mac` cache so installation leaves a signed `Crimson.app` intact.
+
 ## Open a page
 
 Keep the lease refresher alive until the browser closes. Use the launcher

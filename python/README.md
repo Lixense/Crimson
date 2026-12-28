@@ -21,6 +21,10 @@ crimson download       # browser and matching fonts
 crimson doctor         # verify binary, fonts, Xvfb, CDN config, and fpgen coherence
 ```
 
+On macOS the Python installer restores framework symlinks and Unix permissions
+from the verified archive. It rejects links that leave `Crimson.app` and keeps
+downloaded fonts outside signed applications.
+
 ### TypeScript / Node.js
 
 ```bash

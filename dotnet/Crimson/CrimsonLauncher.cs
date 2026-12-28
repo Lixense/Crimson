@@ -548,7 +548,9 @@ public static class CrimsonLauncher
                 }
             }
 
-            EnsureExecutablePermissions(stagedBinary);
+            if (!OperatingSystem.IsMacOS()) EnsureExecutablePermissions(stagedBinary);
+            else if ((File.GetUnixFileMode(stagedBinary) & UnixFileMode.UserExecute) == 0)
+                throw new InvalidDataException("The macOS browser is missing its executable mode.");
             await EnsureFontsInstalledAsync(http, root, packageDir, downloadUrl, licenseKey, asset.FontsSha256, cancellationToken).ConfigureAwait(false);
             var targetDir = Path.Combine(root, "versions", "downloaded");
             if (Directory.Exists(targetDir))
@@ -1417,33 +1419,80 @@ public static class CrimsonLauncher
 
     private static void ExtractZipSafely(string zipPath, string destinationDir)
     {
-        var destFull = Path.GetFullPath(destinationDir);
-        if (!destFull.EndsWith(Path.DirectorySeparatorChar))
-        {
-            destFull += Path.DirectorySeparatorChar;
-        }
+        static bool SafeRelativePath(string name) =>
+            name.IndexOfAny(['\\', ':', '\0']) < 0 &&
+            name.Split('/').All(part => part is not ("" or "." or ".."));
 
-        var comparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        var root = new DirectoryInfo(destinationDir);
+        if (root.LinkTarget is not null || root.EnumerateFileSystemInfos().Any())
+            throw new InvalidDataException("ZIP extraction requires an empty staging directory.");
+
+        // Validate the entire layout before writing. A link cannot also be a parent
+        // directory, even if the ZIP lists the children before the link itself.
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
         using var archive = ZipFile.OpenRead(zipPath);
         foreach (var entry in archive.Entries)
         {
-            var target = Path.GetFullPath(Path.Combine(destFull, entry.FullName));
-            if (!target.StartsWith(destFull, comparison))
-            {
-                throw new InvalidDataException($"Archive entry '{entry.FullName}' escapes extraction directory.");
-            }
+            var name = entry.FullName;
+            var directory = name.EndsWith('/');
+            var relative = (directory ? name[..^1] : name).Normalize();
+            if (!SafeRelativePath(relative) || !names.Add(relative))
+                throw new InvalidDataException("Invalid or duplicate ZIP entry.");
 
-            if (string.IsNullOrEmpty(entry.Name))
+            var kind = (entry.ExternalAttributes >> 16) & 0xF000;
+            if (kind is 0 or 0x8000 or 0x4000) continue;
+            if (kind != 0xA000 || directory || entry.Length is <= 0 or > 4096 ||
+                !("/" + name).Contains("/Crimson.app/Contents/Frameworks/", StringComparison.Ordinal))
+                throw new InvalidDataException("Unsupported ZIP entry type or framework link.");
+
+            using var stream = entry.Open();
+            var bytes = new byte[(int)entry.Length];
+            stream.ReadExactly(bytes);
+            string link;
+            try { link = new UTF8Encoding(false, true).GetString(bytes); }
+            catch (DecoderFallbackException error) { throw new InvalidDataException("Invalid framework link encoding.", error); }
+            if (!SafeRelativePath(link) || stream.ReadByte() != -1)
+                throw new InvalidDataException("Invalid framework link target.");
+            links.Add(name, link);
+        }
+
+        var aliases = links.Keys.Select(name => name.Normalize()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+            for (var i = name.IndexOf('/'); i >= 0; i = name.IndexOf('/', i + 1))
+                if (aliases.Contains(name[..i]))
+                    throw new InvalidDataException("ZIP entry would be written through a framework link.");
+
+        if (OperatingSystem.IsWindows() && links.Count != 0)
+            throw new InvalidDataException("A macOS framework cannot be installed on Windows.");
+
+        foreach (var entry in archive.Entries)
+        {
+            var target = Path.Combine(root.FullName, entry.FullName);
+            if (entry.FullName.EndsWith('/'))
             {
                 Directory.CreateDirectory(target);
             }
             else
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                entry.ExtractToFile(target, overwrite: true);
+                if (links.ContainsKey(entry.FullName)) continue;
+                entry.ExtractToFile(target, overwrite: false);
+                var mode = (entry.ExternalAttributes >> 16) & 0x1FF;
+                if (!OperatingSystem.IsWindows() && mode != 0)
+                    File.SetUnixFileMode(target, (UnixFileMode)mode);
             }
+        }
+
+        // Framework aliases may point through Versions/Current, itself a link.
+        // Create all aliases last, preserving their signed relative target bytes.
+        foreach (var (name, link) in links)
+            File.CreateSymbolicLink(Path.Combine(root.FullName, name), link);
+        foreach (var name in links.Keys)
+        {
+            var resolved = File.ResolveLinkTarget(Path.Combine(root.FullName, name), returnFinalTarget: true);
+            if (resolved is null || !Path.Exists(resolved.FullName))
+                throw new InvalidDataException("Unresolved framework link.");
         }
     }
 

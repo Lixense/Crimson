@@ -4,7 +4,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
 name = "crimsonbrowser"
-version = "0.2.0.dev2"
+version = "0.2.0.dev3"
 description = "Anti-detect Chromium launcher and SDK for Playwright and Selenium"
 # Crimson's launcher is derived from the Camoufox Python launcher (MIT, daijro
 # and the Camoufox contributors); see LICENSE.

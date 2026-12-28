@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .fingerprints import is_software_renderer
+from .licensing import browser_environment
 
 Gpu = Tuple[str, str]
 
@@ -52,7 +53,8 @@ def host_gpu(
     return _host_gpu(
         str(executable_path),
         bool(headless),
-        tuple(sorted((k, str(v)) for k, v in env.items() if not k.startswith(_LAUNCHER_ENV))),
+        tuple(sorted((k, str(v)) for k, v in browser_environment(env, inherited=env is os.environ).items()
+                     if not k.startswith(_LAUNCHER_ENV))),
         tuple(args),
     )
 
@@ -70,7 +72,7 @@ def _host_gpu(
     # is not. Terminating the child closes its pipe to the Playwright driver,
     # which then shuts the browser down. PYTHONPATH makes the child import this
     # same package.
-    child_env = dict(os.environ)
+    child_env = browser_environment(os.environ, inherited=True)
     child_env['PYTHONPATH'] = os.pathsep.join(
         filter(None, (str(Path(__file__).resolve().parent.parent), child_env.get('PYTHONPATH')))
     )

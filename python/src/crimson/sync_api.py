@@ -4,8 +4,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union, overload
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    Error as PlaywrightError,
     Playwright,
     PlaywrightContextManager,
+    TimeoutError as PlaywrightTimeoutError,
 )
 from typing_extensions import Literal
 
@@ -13,10 +15,19 @@ from camoucore.virtdisplay import VirtualDisplay
 
 from . import _humanize_playwright, driver_defaults
 from .licensing import (
+    browser_launch_options,
     discard_lease_heartbeat_plan,
     stop_lease_heartbeat,
     sync_attach_lease_heartbeat,
     take_lease_heartbeat_plan,
+)
+from .tunnels import (
+    WireGuardConfig,
+    WireGuardTunnel,
+    discard_tunnel_plan,
+    stop_tunnel,
+    sync_attach_tunnel,
+    take_tunnel_plan,
 )
 from .utils import (
     ProxyInput,
@@ -30,6 +41,7 @@ from .utils import (
     launch_options_of,
     new_context_options,
     refuse_context_options,
+    resolve_launch_proxy,
     set_context_identity_params,
     persistent_context_options,
     start_virtual_display,
@@ -136,6 +148,7 @@ def NewBrowser(
         )
     except BaseException:
         if browser is not None:
+            stop_tunnel(browser)
             stop_lease_heartbeat(browser)
         if virtual_display:
             virtual_display.kill()
@@ -163,6 +176,8 @@ def _launch(
         )
         from_options = launch_options(headless=headless, debug=debug, **kwargs)
 
+    from_options = browser_launch_options(from_options)
+
     # Pin the driver (and so the browser it is about to spawn) to as many
     # cores as the identity reports, so measurable parallelism matches
     # navigator.hardwareConcurrency; the driver gets its cores back afterwards.
@@ -170,26 +185,40 @@ def _launch(
     from .utils import driver_pid, pinned_core_count
     from .widevine import maybe_ensure_widevine_for_launch
 
-    maybe_ensure_widevine_for_launch(
-        from_options.get('executable_path'),
-        user_data_dir=from_options.get('user_data_dir'),
-        env=from_options.get('env'),
-    )
-
     heartbeat_plan = take_lease_heartbeat_plan(from_options)
     if kwargs.get('auto_heartbeat') is False:
         heartbeat_plan = None
+    tunnel_plan = take_tunnel_plan(from_options)
 
-    pin_to = pinned_core_count(from_options) if kwargs.get('pin_cpu_cores') else None
-    pid = driver_pid(playwright) if pin_to else None
-    previous = cpu_affinity.pin(pid, pin_to) if pid else None
+    pid: Optional[int] = None
+    previous: Any = None
     attached_heartbeat = False
+    attached_tunnel = False
+    target: Any = None
     try:
+        maybe_ensure_widevine_for_launch(
+            from_options.get('executable_path'),
+            user_data_dir=from_options.get('user_data_dir'),
+            env=from_options.get('env'),
+        )
+        # Patch 0080 pins each renderer independently when cpu:pinCores is set,
+        # keeping the browser, GPU, and NetworkService processes unpinned across
+        # all host cores. Only fall back to driver pinning for legacy configs.
+        pin_in_browser = launch_config(from_options).get('cpu:pinCores') is True
+        pin_to = (
+            pinned_core_count(from_options)
+            if kwargs.get('pin_cpu_cores') and not pin_in_browser
+            else None
+        )
+        pid = driver_pid(playwright) if pin_to else None
+        previous = cpu_affinity.pin(pid, pin_to) if pid else None
         if persistent_context:
             context = playwright.chromium.launch_persistent_context(**persistent_context_options(from_options))
             attach_socks5_request_warning(context, launch_config(from_options))
             driver_defaults.mark(context)
             target = sync_attach_vd(context, virtual_display)
+            sync_attach_tunnel(target, tunnel_plan)
+            attached_tunnel = True
             sync_attach_lease_heartbeat(target, heartbeat_plan)
             attached_heartbeat = True
             return target, launch_os(from_options)
@@ -198,10 +227,16 @@ def _launch(
         browser = playwright.chromium.launch(**from_options)
         attach_context_defaults(browser, from_options)
         target = sync_attach_vd(browser, virtual_display)
+        sync_attach_tunnel(target, tunnel_plan)
+        attached_tunnel = True
         sync_attach_lease_heartbeat(target, heartbeat_plan)
         attached_heartbeat = True
         return target, launch_os(from_options)
     except BaseException:
+        if attached_tunnel:
+            stop_tunnel(target)
+        else:
+            discard_tunnel_plan(tunnel_plan)
         if not attached_heartbeat:
             discard_lease_heartbeat_plan(heartbeat_plan)
         raise
@@ -214,6 +249,7 @@ def NewContext(
     browser: Browser,
     *,
     proxy: Optional[ProxyInput] = None,
+    wireguard_config: Optional[Union[WireGuardConfig, str, Any]] = None,
     geolocation: Optional[Dict[str, float]] = None,
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
@@ -222,6 +258,7 @@ def NewContext(
     webrtc_ip: Optional[str] = None,
     network_profile: Optional[str] = None,
     rotate_identity: Optional[bool] = None,
+    canvas_noise: Optional[bool] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -259,27 +296,122 @@ def NewContext(
             raise NotImplementedError.
     """
     refuse_context_options(context_kwargs)
-    identity, languages = context_identity(
-        launch_options_of(browser), proxy=proxy, os=os, fingerprint=fingerprint, config=config,
-        webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
-        rotate_identity=rotate_identity, fonts=fonts,
-        custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
-        i_know_what_im_doing=i_know_what_im_doing,
-    )
-    options = new_context_options(context_kwargs, identity, proxy, geolocation)
-    # The new context is the one getBrowserContexts gains, and it takes its
-    # identity before its first renderer.
-    with _CONTEXT_LOCK:
-        session = browser.new_browser_cdp_session()
-        try:
-            before = session.send('Target.getBrowserContexts')
-            context = browser.new_context(**options)
-            context_id = created_context_id(before, session.send('Target.getBrowserContexts'))
-            session.send('Target.setBrowserContextIdentity', set_context_identity_params(context_id, identity, languages))
-        finally:
-            session.detach()
-    attach_socks5_request_warning(context, identity)
-    return context
+    resolved_proxy, owned_tunnel = resolve_launch_proxy(proxy, wireguard_config)
+    attached = False
+    try:
+        identity, languages = context_identity(
+            launch_options_of(browser), proxy=resolved_proxy, os=os, fingerprint=fingerprint, config=config,
+            webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
+            rotate_identity=rotate_identity, canvas_noise=canvas_noise, fonts=fonts,
+            custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
+            i_know_what_im_doing=i_know_what_im_doing,
+        )
+        options = new_context_options(context_kwargs, identity, resolved_proxy, geolocation)
+        # The new context is the one getBrowserContexts gains, and it takes its
+        # identity before its first renderer.
+        with _CONTEXT_LOCK:
+            session = browser.new_browser_cdp_session()
+            try:
+                before = session.send('Target.getBrowserContexts')
+                context = browser.new_context(**options)
+                context_id = created_context_id(before, session.send('Target.getBrowserContexts'))
+                session.send('Target.setBrowserContextIdentity', set_context_identity_params(context_id, identity, languages))
+            finally:
+                session.detach()
+        attach_socks5_request_warning(context, identity)
+        sync_attach_tunnel(context, owned_tunnel)
+        attached = True
+        return context
+    except BaseException:
+        if not attached and owned_tunnel is not None:
+            owned_tunnel.stop()
+        raise
+
+
+def wait_until_closed(
+    target: Union[Browser, BrowserContext],
+    *,
+    poll_interval_ms: int = 250,
+    exit_when_no_pages: Optional[bool] = None,
+) -> None:
+    """Keep an interactive sync Playwright ``Browser`` or ``BrowserContext`` alive
+    without blocking Playwright's greenlet dispatcher.
+
+    Calling ``time.sleep()`` inside a ``sync_playwright`` loop freezes protocol
+    callbacks (``on("page")``, route/auth handlers, ``humanize`` hooks, and
+    cross-origin iframe target attachment). This helper pumps the dispatcher via
+    ``wait_for_timeout()`` / ``wait_for_event()`` until the target closes.
+    """
+    is_browser = hasattr(target, 'is_connected') and hasattr(target, 'contexts')
+    if is_browser and not target.is_connected():
+        return
+    if not is_browser and hasattr(target, 'is_closed') and target.is_closed():
+        return
+    event_name = 'disconnected' if is_browser else 'close'
+    closed = False
+    saw_page = False
+
+    def _mark_closed(*_args: Any) -> None:
+        nonlocal closed
+        closed = True
+
+    if hasattr(target, 'on'):
+        target.on(event_name, _mark_closed)
+
+    timeout_ms = max(50, int(poll_interval_ms))
+    auto_exit_empty = (not is_browser) if exit_when_no_pages is None else bool(exit_when_no_pages)
+
+    def _pages_of(obj: Any) -> List[Any]:
+        if is_browser:
+            pages: List[Any] = []
+            for ctx in getattr(obj, 'contexts', ()) or ():
+                pages.extend(getattr(ctx, 'pages', ()) or ())
+            return pages
+        return list(getattr(obj, 'pages', ()) or ())
+
+    try:
+        while not closed:
+            if is_browser and not target.is_connected():
+                break
+            open_pages = [p for p in _pages_of(target) if not (hasattr(p, 'is_closed') and p.is_closed())]
+            if open_pages:
+                saw_page = True
+                try:
+                    open_pages[0].wait_for_timeout(timeout_ms)
+                except PlaywrightTimeoutError:
+                    pass
+                except PlaywrightError:
+                    continue
+                continue
+
+            if auto_exit_empty and saw_page:
+                break
+
+            # Zero open pages: still yield to Playwright's greenlet dispatcher.
+            if not is_browser and hasattr(target, 'wait_for_event'):
+                try:
+                    target.wait_for_event('close', timeout=timeout_ms)
+                    break
+                except PlaywrightTimeoutError:
+                    continue
+                except PlaywrightError:
+                    break
+            contexts = list(getattr(target, 'contexts', ()) or ()) if is_browser else []
+            if contexts and hasattr(contexts[0], 'wait_for_event'):
+                try:
+                    contexts[0].wait_for_event('page', timeout=timeout_ms)
+                except PlaywrightTimeoutError:
+                    continue
+                except PlaywrightError:
+                    continue
+                continue
+            break
+    finally:
+        if hasattr(target, 'remove_listener'):
+            try:
+                target.remove_listener(event_name, _mark_closed)
+            except Exception:
+                pass
 
 
 _CONTEXT_LOCK = threading.Lock()

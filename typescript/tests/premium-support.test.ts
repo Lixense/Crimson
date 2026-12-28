@@ -37,6 +37,7 @@ import {
 	recommendNetworkProfile,
 	redactSupportData,
 	supportBundle,
+	upgradeProxyScheme,
 } from "../src/index.js";
 import { pkgmanDeps } from "../src/pkgman.js";
 import {
@@ -127,6 +128,7 @@ describe("Premium Enterprise & Customer-Support SDK Suite", () => {
 			"preflightProxy",
 			"recommendNetworkProfile",
 			"redactProxyUrl",
+			"upgradeProxyScheme",
 		] as const) {
 			expect(typeof (crimson as Record<string, unknown>)[fnName]).toBe(
 				"function",
@@ -647,11 +649,20 @@ describe("Premium Enterprise & Customer-Support SDK Suite", () => {
 
 	describe("4. preflightProxy (Pre-Flight Proxy & 4G Health Inspector)", () => {
 		it("recommends networkProfile tiers, resolves GeoIP country/timezone, and catches CGNAT/private leaks", async () => {
-			expect(recommendNetworkProfile(25)).toBe("broadband");
-			expect(recommendNetworkProfile(110)).toBe("5g");
-			expect(recommendNetworkProfile(260)).toBe("4g");
-			expect(recommendNetworkProfile(600)).toBe("3g");
-			expect(recommendNetworkProfile(1400)).toBe("2g");
+			// Cold tunnel latency (~5 RTTs) on desktop never recommends 3g/2g
+			expect(recommendNetworkProfile(80)).toBe("broadband");
+			expect(recommendNetworkProfile(220)).toBe("5g");
+			expect(recommendNetworkProfile(600)).toBe("4g");
+			expect(recommendNetworkProfile(1400)).toBe("4g");
+			expect(recommendNetworkProfile(2200)).toBe("4g");
+			expect(recommendNetworkProfile(1800, { mobile: true })).toBe("3g");
+			expect(recommendNetworkProfile(2500, { mobile: true })).toBe("2g");
+			expect(
+				recommendNetworkProfile(320, { mobile: true, coldTunnel: false }),
+			).toBe("3g");
+			expect(
+				recommendNetworkProfile(600, { mobile: true, coldTunnel: false }),
+			).toBe("2g");
 
 			utilsDeps.getGeolocation = async () =>
 				new Geolocation(new Locale("ja", "JP"), 139.69, 35.68, "Asia/Tokyo");
@@ -661,7 +672,7 @@ describe("Premium Enterprise & Customer-Support SDK Suite", () => {
 				{
 					expectedCountry: "jp",
 					probeFn: async () => {
-						await new Promise((r) => setTimeout(r, 180));
+						await new Promise((r) => setTimeout(r, 400));
 						return "198.51.100.20";
 					},
 				},
@@ -807,6 +818,107 @@ describe("Premium Enterprise & Customer-Support SDK Suite", () => {
 			});
 			expect(timeoutRes.ok).toBe(false);
 			expect(timeoutRes.errorCode).toBe("timeout");
+
+			// Dual-stack HTTP + SOCKS5 + RFC 1928 UDP ASSOCIATE detection & scheme upgrade
+			expect(
+				upgradeProxyScheme("http://alice:p%2520s%40cret@198.51.100.10:5010"),
+			).toBe("socks5://alice:p%2520s%40cret@198.51.100.10:5010");
+			expect(upgradeProxyScheme("http://alice:pw@198.51.100.10")).toBe(
+				"socks5://alice:pw@198.51.100.10:80",
+			);
+			expect(
+				upgradeProxyScheme({
+					server: "http://198.51.100.10:5010",
+					username: "u",
+					password: "p",
+				}),
+			).toEqual({
+				server: "socks5://198.51.100.10:5010",
+				username: "u",
+				password: "p",
+			});
+
+			const dualSrv = net.createServer((sock) => {
+				let buf = Buffer.alloc(0);
+				let mode: "unknown" | "socks_auth" | "socks_cmd" | "http" = "unknown";
+				sock.on("data", (chunk) => {
+					buf = Buffer.concat([buf, chunk]);
+					if (mode === "unknown") {
+						if (buf[0] === 0x05) {
+							if (buf.length < 4) return;
+							buf = buf.subarray(4);
+							mode = "socks_auth";
+							sock.write(Buffer.from([0x05, 0x02]));
+						} else {
+							mode = "http";
+						}
+					}
+					if (mode === "http") {
+						const text = buf.toString("latin1");
+						if (!text.includes("\r\n\r\n")) return;
+						const expected = `Basic ${Buffer.from("alice:s@cret").toString("base64")}`;
+						if (!text.includes(`Proxy-Authorization: ${expected}`)) {
+							sock.end(
+								"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+							);
+						} else {
+							sock.end(
+								"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n198.51.100.88",
+							);
+						}
+						return;
+					}
+					if (mode === "socks_auth") {
+						const want = Buffer.from("\x01\x05alice\x06s@cret", "binary");
+						if (buf.length < want.length) return;
+						const got = buf.subarray(0, want.length);
+						buf = buf.subarray(want.length);
+						if (!got.equals(want)) {
+							sock.end(Buffer.from([0x01, 0x01]));
+							return;
+						}
+						mode = "socks_cmd";
+						sock.write(Buffer.from([0x01, 0x00]));
+					}
+					if (mode === "socks_cmd") {
+						if (buf.length < 10) return;
+						// Reply VER=5, REP=0, RSV=0, ATYP=1, 127.0.0.1:16680 (0x4128)
+						sock.write(
+							Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x41, 0x28]),
+						);
+						buf = Buffer.alloc(0);
+					}
+				});
+			});
+			await new Promise<void>((resolve) =>
+				dualSrv.listen(0, "127.0.0.1", resolve),
+			);
+			const dualPort = (dualSrv.address() as net.AddressInfo).port;
+			try {
+				const dualRes = await preflightProxy(
+					`http://alice:s%40cret@127.0.0.1:${dualPort}`,
+					{
+						probeUrl: "http://example.com/ip",
+						probeSocks5: true,
+						timeout: 3.0,
+					},
+				);
+				expect(dualRes.ok).toBe(true);
+				expect(dualRes.scheme).toBe("http");
+				expect(dualRes.supportsSocks5).toBe(true);
+				expect(dualRes.supportsUdp).toBe(true);
+				expect(dualRes.recommendedScheme).toBe("socks5");
+				expect(dualRes.recommendedProxy).toBe(
+					`socks5://[REDACTED]@127.0.0.1:${dualPort}`,
+				);
+				expect(dualRes.estimatedRttMs).toBeGreaterThanOrEqual(50);
+				const serializedDual = JSON.stringify(dualRes);
+				expect(serializedDual).not.toContain("s@cret");
+				expect(serializedDual).not.toContain("s%40cret");
+				expect(serializedDual).not.toContain("alice");
+			} finally {
+				dualSrv.close();
+			}
 		});
 	});
 });

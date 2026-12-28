@@ -12,8 +12,8 @@ downloads by end users:
 3. Local host Google Chrome / Component Updater discovery on matching OS/arch.
 4. Official Google Chrome Component ``.crx3`` download (pinned in
    ``data/widevine.json`` with Mozilla GMP manifest fallback), mandatory
-   cryptographic SHA-512 verification, CRX3 envelope validation, safe ZIP
-   extraction, and quarantine/MOTW cleanup.
+   cryptographic SHA-512 verification, CRX3 envelope validation and safe ZIP
+   extraction.
 """
 
 from __future__ import annotations
@@ -42,7 +42,6 @@ from .pkgman import (
     LAUNCH_FILE,
     LOCAL_DATA,
     OS_NAME,
-    clear_quarantine_and_motw,
     download_lock,
     http_get,
     is_auto_download_enabled,
@@ -464,7 +463,6 @@ def _finalize_widevine_staging(
     if sha512:
         meta["sha512"] = sha512
     (staging / WIDEVINE_METADATA_FILE).write_bytes(orjson.dumps(meta))
-    clear_quarantine_and_motw(staging)
     _promote_staging_dir(staging, dest)
     return dest
 

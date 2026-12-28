@@ -22,10 +22,18 @@ import { attachDriverDefaults } from "./driver_defaults.js";
 import { normalize } from "./humanize.js";
 import {
 	attachLeaseHeartbeat,
+	browserEnvironment,
 	discardLeaseHeartbeatPlan,
 	stopLeaseHeartbeat,
 	takeLeaseHeartbeatPlan,
 } from "./licensing.js";
+import {
+	attachTunnel,
+	discardTunnelPlan,
+	stopTunnel,
+	takeTunnelPlan,
+	type WireGuardConfigInput,
+} from "./tunnels.js";
 import {
 	attachContextDefaults,
 	attachSocks5RequestWarning,
@@ -47,6 +55,7 @@ import {
 	persistentContextOptions,
 	pinnedCoreCount,
 	refuseContextOptions,
+	resolveLaunchProxy,
 	setContextIdentityParams,
 	startVirtualDisplay,
 	warnAddonsWithoutProfile,
@@ -163,6 +172,16 @@ export async function NewBrowser(
 				headless: headlessBool,
 				debug,
 			});
+		} else {
+			const inherited =
+				fromOptions.env == null || fromOptions.env === process.env;
+			fromOptions = {
+				...fromOptions,
+				env: browserEnvironment(fromOptions.env ?? process.env, {
+					inherited,
+					keepConfig: !inherited,
+				}),
+			};
 		}
 		const options = fromOptions;
 		const autoHeartbeatEnabled =
@@ -172,8 +191,12 @@ export async function NewBrowser(
 		// cores as the identity reports, so measurable parallelism matches
 		// navigator.hardwareConcurrency; the driver gets its cores back
 		// afterwards.
+		// Patch 0080 pins each renderer independently when cpu:pinCores is set,
+		// keeping the browser, GPU, and NetworkService processes unpinned across
+		// all host cores. Only fall back to driver pinning for legacy configs.
+		const pinInBrowser = launchConfig(options)["cpu:pinCores"] === true;
 		const pinTo =
-			(kwargs.pin_cpu_cores ?? kwargs.pinCpuCores)
+			(kwargs.pin_cpu_cores ?? kwargs.pinCpuCores) && !pinInBrowser
 				? pinnedCoreCount(options)
 				: null;
 		const launch = () =>
@@ -208,7 +231,10 @@ export async function NewBrowser(
 			kwargs.i_know_what_im_doing ?? kwargs.iKnowWhatImDoing,
 		);
 	} catch (error) {
-		if (launchedBrowser) stopLeaseHeartbeat(launchedBrowser);
+		if (launchedBrowser) {
+			await stopTunnel(launchedBrowser);
+			stopLeaseHeartbeat(launchedBrowser);
+		}
 		virtualDisplay?.kill();
 		throw error;
 	}
@@ -224,7 +250,10 @@ async function launchWith(
 	const heartbeatPlan = autoHeartbeatEnabled
 		? takeLeaseHeartbeatPlan(fromOptions)
 		: null;
+	const tunnelPlan = takeTunnelPlan(fromOptions);
 	let attachedHeartbeat = false;
+	let attachedTunnel = false;
+	let targetRef: Browser | BrowserContext | null = null;
 	try {
 		const userDataDir = fromOptions.user_data_dir ?? fromOptions.userDataDir;
 		const { maybeEnsureWidevineForLaunch } = await import("./widevine.js");
@@ -248,6 +277,9 @@ async function launchWith(
 			attachSocks5RequestWarning(context, launchConfig(fromOptions));
 			attachDriverDefaults(context);
 			const target = await attachVirtualDisplay(context, virtualDisplay);
+			targetRef = target;
+			attachTunnel(target, tunnelPlan);
+			attachedTunnel = true;
 			await attachLeaseHeartbeat(target, heartbeatPlan);
 			attachedHeartbeat = true;
 			return target;
@@ -264,12 +296,20 @@ async function launchWith(
 		const browser = await browserType.launch(fromOptions);
 		attachContextDefaults(browser, fromOptions);
 		const target = await attachVirtualDisplay(browser, virtualDisplay);
+		targetRef = target;
+		attachTunnel(target, tunnelPlan);
+		attachedTunnel = true;
 		await attachLeaseHeartbeat(target, heartbeatPlan);
 		attachedHeartbeat = true;
 		return target;
 	} catch (error) {
+		if (attachedTunnel) {
+			await stopTunnel(targetRef);
+		} else {
+			await discardTunnelPlan(tunnelPlan);
+		}
 		if (!attachedHeartbeat) {
-			discardLeaseHeartbeatPlan(heartbeatPlan);
+			await discardLeaseHeartbeatPlan(heartbeatPlan);
 		}
 		throw error;
 	}
@@ -280,6 +320,10 @@ export interface NewContextOptions
 		Record<string, any> {
 	/** Per-context proxy, as a URL string or Playwright format. */
 	proxy?: ProxyInput;
+	/** Per-context WireGuard / AmneziaWG config. */
+	wireguard_config?: WireGuardConfigInput;
+	/** CamelCase alias of `wireguard_config`. */
+	wireguardConfig?: WireGuardConfigInput;
 	/** Per-context geolocation; the permission is granted with it. */
 	geolocation?: GeolocationOption;
 }
@@ -322,6 +366,8 @@ export async function NewContext(
 	browser: Browser,
 	{
 		proxy,
+		wireguard_config,
+		wireguardConfig,
 		geolocation,
 		os,
 		fingerprint,
@@ -334,6 +380,8 @@ export async function NewContext(
 		networkProfile,
 		rotate_identity,
 		rotateIdentity,
+		canvas_noise,
+		canvasNoise,
 		fonts,
 		custom_fonts_only,
 		customFontsOnly,
@@ -346,49 +394,153 @@ export async function NewContext(
 	}: NewContextOptions = {},
 ): Promise<BrowserContext> {
 	refuseContextOptions(contextOptions);
-	const { identity, languages } = await contextIdentity(
-		launchOptionsOf(browser),
-		{
-			proxy,
-			os,
-			fingerprint,
-			config,
-			webgl_config: webgl_config ?? webglConfig,
-			webrtc_ip: webrtc_ip ?? webrtcIp,
-			network_profile: network_profile ?? networkProfile,
-			rotate_identity: rotate_identity ?? rotateIdentity,
-			fonts,
-			custom_fonts_only: custom_fonts_only ?? customFontsOnly,
-			locale,
-			timezoneId: timezoneId ?? timezone_id,
-			i_know_what_im_doing: i_know_what_im_doing ?? iKnowWhatImDoing,
-		},
-	);
-	const options = newContextOptions(
-		contextOptions,
-		identity,
+	const [resolvedProxy, ownedTunnel] = await resolveLaunchProxy(
 		proxy,
-		geolocation,
+		wireguard_config ?? wireguardConfig,
 	);
-	// The new context is the one getBrowserContexts gains, and it takes its
-	// identity before its first renderer.
-	return serialized(browser, async () => {
-		const session = await browser.newBrowserCDPSession();
-		try {
-			const before = await session.send("Target.getBrowserContexts");
-			const context = await browser.newContext(options);
-			const contextId = createdContextId(
-				before,
-				await session.send("Target.getBrowserContexts"),
-			);
-			await (session as any).send(
-				"Target.setBrowserContextIdentity",
-				setContextIdentityParams(contextId, identity, languages),
-			);
-			attachSocks5RequestWarning(context, identity);
-			return context;
-		} finally {
-			await session.detach();
+	let attached = false;
+	try {
+		const { identity, languages } = await contextIdentity(
+			launchOptionsOf(browser),
+			{
+				proxy: resolvedProxy,
+				os,
+				fingerprint,
+				config,
+				webgl_config: webgl_config ?? webglConfig,
+				webrtc_ip: webrtc_ip ?? webrtcIp,
+				network_profile: network_profile ?? networkProfile,
+				rotate_identity: rotate_identity ?? rotateIdentity,
+				canvas_noise: canvas_noise ?? canvasNoise,
+				fonts,
+				custom_fonts_only: custom_fonts_only ?? customFontsOnly,
+				locale,
+				timezoneId: timezoneId ?? timezone_id,
+				i_know_what_im_doing: i_know_what_im_doing ?? iKnowWhatImDoing,
+			},
+		);
+		const options = newContextOptions(
+			contextOptions,
+			identity,
+			resolvedProxy,
+			geolocation,
+		);
+		// The new context is the one getBrowserContexts gains, and it takes its
+		// identity before its first renderer.
+		return await serialized(browser, async () => {
+			const session = await browser.newBrowserCDPSession();
+			try {
+				const before = await session.send("Target.getBrowserContexts");
+				const context = await browser.newContext(options);
+				const contextId = createdContextId(
+					before,
+					await session.send("Target.getBrowserContexts"),
+				);
+				await (session as any).send(
+					"Target.setBrowserContextIdentity",
+					setContextIdentityParams(contextId, identity, languages),
+				);
+				attachSocks5RequestWarning(context, identity);
+				attachTunnel(context, ownedTunnel);
+				attached = true;
+				return context;
+			} finally {
+				await session.detach();
+			}
+		});
+	} catch (error) {
+		if (!attached && ownedTunnel) {
+			await ownedTunnel.stop();
+		}
+		throw error;
+	}
+}
+
+/**
+ * Await closure of an interactive `Browser` or `BrowserContext` without polling.
+ */
+export async function waitUntilClosed(
+	target: Browser | BrowserContext,
+	options: { exitWhenNoPages?: boolean } = {},
+): Promise<void> {
+	const isBrowser =
+		typeof (target as any).isConnected === "function" &&
+		typeof (target as any).contexts === "function";
+	if (isBrowser && !(target as Browser).isConnected()) {
+		return;
+	}
+	if (
+		!isBrowser &&
+		typeof (target as any).isClosed === "function" &&
+		(target as any).isClosed()
+	) {
+		return;
+	}
+	const eventName = isBrowser ? "disconnected" : "close";
+	const autoExitEmpty = options.exitWhenNoPages ?? !isBrowser;
+	let sawPage = false;
+	const listeners: Array<{
+		emitter: any;
+		event: string;
+		fn: (...args: any[]) => void;
+	}> = [];
+
+	await new Promise<void>((resolve) => {
+		const addListener = (
+			emitter: any,
+			event: string,
+			fn: (...args: any[]) => void,
+		) => {
+			if (typeof emitter?.on === "function") {
+				emitter.on(event, fn);
+				listeners.push({ emitter, event, fn });
+			}
+		};
+		const cleanup = () => {
+			for (const { emitter, event, fn } of listeners) {
+				if (typeof emitter?.removeListener === "function") {
+					try {
+						emitter.removeListener(event, fn);
+					} catch {
+						// Ignore already-disposed emitters during teardown.
+					}
+				}
+			}
+			listeners.length = 0;
+		};
+		const done = () => {
+			cleanup();
+			resolve();
+		};
+		const isPageOpen = (page: any) =>
+			!(typeof page?.isClosed === "function" && page.isClosed());
+		const checkEmpty = () => {
+			if (!autoExitEmpty || !sawPage) return;
+			const pages = isBrowser
+				? (target as Browser).contexts().flatMap((c) => c.pages())
+				: (target as BrowserContext).pages();
+			if (pages.filter(isPageOpen).length === 0) done();
+		};
+		const onPage = (page: any) => {
+			sawPage = true;
+			if (autoExitEmpty) {
+				addListener(page, "close", checkEmpty);
+			}
+		};
+
+		if (typeof (target as any).on === "function") {
+			addListener(target, eventName, done);
+			if (!isBrowser) {
+				for (const p of (target as BrowserContext).pages()) onPage(p);
+				addListener(target, "page", onPage);
+			} else if (autoExitEmpty) {
+				for (const c of (target as Browser).contexts()) {
+					for (const p of c.pages()) onPage(p);
+					addListener(c, "page", onPage);
+				}
+			}
+		} else {
+			resolve();
 		}
 	});
 }

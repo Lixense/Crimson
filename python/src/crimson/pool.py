@@ -45,7 +45,7 @@ from typing import (
 )
 
 from .profiles import ProfileManager
-from .utils import ProxyInput
+from .utils import ProxyInput, normalize_proxy
 
 _UNSET = object()
 
@@ -246,6 +246,16 @@ class ContextPool:
             when creating pooled contexts (e.g. ``locale``, ``timezone_id``,
             ``proxy``).
     """
+
+    @classmethod
+    def for_playwright(cls, browser: Any, **options: Any) -> 'ContextPool':
+        """Pool ordinary Playwright contexts without automatic location lookups."""
+        def create(owner: Any, **kwargs: Any) -> Any:
+            if kwargs.get('proxy') is not None:
+                kwargs['proxy'] = normalize_proxy(kwargs['proxy'])
+            return owner.new_context(**kwargs)
+
+        return cls(browser, new_context_fn=create, **options)
 
     def __init__(
         self,

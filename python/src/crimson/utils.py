@@ -11,6 +11,7 @@ import secrets
 import subprocess  # nosec
 import time
 import warnings
+from contextlib import ExitStack
 from functools import partial, wraps
 from os import environ
 from os.path import abspath
@@ -63,15 +64,21 @@ from .host_rendering import host_gpu
 from .humanize import HumanizeSetting
 from .humanize import normalize as normalize_humanize
 from .licensing import (
+    DEFAULT_LICENSE_URL,
     LeaseHeartbeatPlan,
     LeaseResult,
+    LicenseClient,
     LicenseError,
     acquire_lease,
+    browser_environment,
+    compute_device_id,
     create_temp_lease_file,
     load_activated_license,
+    terminal_login,
     parse_lease,
     register_lease_heartbeat_plan,
     seal_config_chunks,
+    unseal_config_chunks,
     write_lease_file_atomic,
 )
 from camoucore.ip import Proxy, public_ip, public_ipv6, valid_ipv4, valid_ipv6
@@ -89,18 +96,30 @@ from .pkgman import (
     warn_if_package_outdated,
 )
 from .switches import (
+    DESKTOP_OS_IGNORED_DEFAULT_ARGS,
     IGNORED_DEFAULT_ARGS,
-    PLAYWRIGHT_HEADLESS_BLINK_SETTINGS,
     LAUNCHER_DISABLED_FEATURES,
     PLAYWRIGHT_DISABLED_FEATURES,
+    PLAYWRIGHT_ENABLED_FEATURES,
+    PLAYWRIGHT_HEADLESS_IGNORED_ARGS,
+    SOCKS5_HTTPS_SVCB_FEATURE,
     audit_switches,
     merge_list_switches,
 )
 from camoucore.virtdisplay import VirtualDisplay
+from .tunnels import (
+    WireGuardConfig,
+    WireGuardTunnel,
+    extract_tunnel_spec,
+    is_active_tunnel_proxy,
+    is_masque_proxy,
+    is_tunnel_proxy,
+    register_tunnel_plan,
+)
 from .webgl import chrome_gpus, readout_names, usable_gpu
 
 ListOrString: TypeAlias = Union[Tuple[str, ...], List[str], str]
-ProxyInput: TypeAlias = Union[str, Dict[str, str]]
+ProxyInput: TypeAlias = Union[str, Path, Dict[str, Any], WireGuardTunnel, WireGuardConfig]
 ExtensionPathsInput: TypeAlias = Union[str, Path, Sequence[Union[str, Path]]]
 
 _GPU_CONFIG_PREFIXES: Tuple[str, ...] = ('webGl:', 'webGl2:', 'webGpu:')
@@ -585,11 +604,35 @@ def _crimson_config_blob(from_options: Dict[str, Any]) -> str:
 def launch_config(from_options: Dict[str, Any]) -> Dict[str, Any]:
     """The config a set of launch options carries in its environment."""
     blob = _crimson_config_blob(from_options)
-    try:
-        config = orjson.loads(blob) if blob else {}
-    except orjson.JSONDecodeError:
+    if blob:
+        try:
+            config = orjson.loads(blob)
+        except orjson.JSONDecodeError:
+            return {}
+        return config if isinstance(config, dict) else {}
+
+    env = from_options.get('env') or {}
+    if not any(re.fullmatch(r'CRIMSON_CONFIG_SEALED_\d+', str(k)) for k in env):
         return {}
-    return config if isinstance(config, dict) else {}
+    raw_lease = str(env.get('CRIMSON_LEASE') or '').strip()
+    if not raw_lease:
+        lease_file = str(env.get('CRIMSON_LEASE_FILE') or '').strip()
+        if lease_file:
+            try:
+                raw_lease = Path(lease_file).read_text(encoding='utf-8').strip()
+            except OSError:
+                raw_lease = ''
+    if not raw_lease:
+        return {}
+    try:
+        lease_payload, _, _ = parse_lease(raw_lease)
+        sealed_key = str(lease_payload.get('sealed_key') or '')
+        nonce = str(lease_payload.get('nonce') or '')
+        if not sealed_key or not nonce:
+            return {}
+        return unseal_config_chunks(env, sealed_key=sealed_key, nonce=nonce)
+    except (LicenseError, ValueError, TypeError):
+        return {}
 
 
 def launch_os(from_options: Dict[str, Any]) -> str:
@@ -930,12 +973,12 @@ def refuse_context_options(context_kwargs: Dict[str, Any]) -> None:
     refuse_per_context_identity(context_kwargs)
 
 
-def launch_languages(from_options: Dict[str, Any]) -> Optional[List[str]]:
-    """The language list these launch options give the browser."""
+def launch_languages(from_options: Dict[str, Any]) -> List[str]:
+    """Use the requested language list or Chromium's recorded default for a new context."""
     for arg in from_options.get('args') or []:
         if str(arg).startswith('--accept-lang='):
             return str(arg).split('=', 1)[1].split(',')
-    return None
+    return list(CHROME_LANGUAGES['lists'][CHROME_LANGUAGES['fallback']])
 
 
 def launch_full_version(from_options: Dict[str, Any]) -> str:
@@ -964,14 +1007,33 @@ NETWORK_PROFILE_PRESETS: Dict[str, Tuple[int, float, str]] = {
 }
 
 
+def estimate_tunnel_rtt_ms(
+    cold_probe_ms: Union[int, float],
+    *,
+    single_rtt_ms: Optional[Union[int, float]] = None,
+) -> int:
+    """Estimate single-hop RTT (quantized to Chrome's 50ms steps).
+
+    Prefers a directly measured single-round-trip latency (`single_rtt_ms`,
+    such as STUN UDP or TLS handshake RTT) when available; otherwise divides a
+    cold multi-step proxy probe (~5 RTTs) by 5.
+    """
+    if single_rtt_ms is not None and not isinstance(single_rtt_ms, bool):
+        val = float(single_rtt_ms)
+        if math.isfinite(val) and val > 0:
+            return max(50, int(round(val / 50.0)) * 50)
+    return max(50, int(round(float(cold_probe_ms) / 250.0)) * 50)
+
+
 def apply_network_profile_or_rtt(
     config: Dict[str, Any],
     *,
     network_profile: Optional[str],
     measured_rtt_ms: Optional[int],
+    single_rtt_ms: Optional[Union[int, float]] = None,
 ) -> None:
     """Populate `connection.rtt`, `connection.downlink`, and `connection.effectiveType`
-    from an explicit `network_profile` or a piggybacked proxy GeoIP RTT measurement."""
+    from an explicit `network_profile`, a single-hop RTT, or a cold proxy GeoIP RTT."""
     if network_profile is not None:
         key = str(network_profile).strip().lower()
         if key != 'auto':
@@ -987,21 +1049,38 @@ def apply_network_profile_or_rtt(
             config.setdefault('connection.effectiveType', ect)
             return
 
-    if measured_rtt_ms is None:
+    if measured_rtt_ms is None and single_rtt_ms is None:
         return
-    # `public_ip` through a proxy performs TCP + TLS + HTTP request/response (~2-3 RTTs);
-    # clamp to realistic HTTP RTT bounds so unit-test mocks (~0ms) never under-report.
-    est_rtt = max(50, min(2000, int(round(measured_rtt_ms * 0.45))))
-    if est_rtt >= 1400:
-        dl, ect = 0.05, 'slow-2g'
-    elif est_rtt >= 450:
-        dl, ect = 0.25, '2g'
-    elif est_rtt >= 270:
-        dl, ect = 1.4, '3g'
-    elif est_rtt >= 130:
-        dl, ect = 5.5, '4g'
+    raw_rtt = estimate_tunnel_rtt_ms(
+        measured_rtt_ms if measured_rtt_ms is not None else 0,
+        single_rtt_ms=single_rtt_ms,
+    )
+    if not config.get('userAgentData.mobile'):
+        # Desktop Chrome on broadband/Wi-Fi reports effectiveType="4g"; clamping
+        # auto RTT to <= 200ms keeps Chrome's per-origin RoundRtt(±20%) < 270ms
+        # so rtt, downlink, and effectiveType="4g" stay coherent on every origin.
+        est_rtt = min(200, raw_rtt)
+        if est_rtt >= 200:
+            dl = 5.5
+        elif est_rtt >= 150:
+            dl = 8.5
+        else:
+            dl = 10.0
+        ect = '4g'
     else:
-        dl, ect = 10.0, '4g'
+        est_rtt = min(2000, raw_rtt)
+        if est_rtt >= 1400:
+            dl, ect = 0.05, 'slow-2g'
+        elif est_rtt >= 450:
+            dl, ect = 0.25, '2g'
+        elif est_rtt >= 270:
+            dl, ect = 1.4, '3g'
+        elif est_rtt >= 200:
+            dl, ect = 5.5, '4g'
+        elif est_rtt >= 150:
+            dl, ect = 8.5, '4g'
+        else:
+            dl, ect = 10.0, '4g'
     config.setdefault('connection.rtt', est_rtt)
     config.setdefault('connection.downlink', dl)
     config.setdefault('connection.effectiveType', ect)
@@ -1018,6 +1097,7 @@ def context_identity(
     webrtc_ip: Optional[str] = None,
     network_profile: Optional[str] = None,
     rotate_identity: Optional[bool] = None,
+    canvas_noise: Optional[bool] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -1053,9 +1133,22 @@ def context_identity(
             if key == 'timezone' or key.startswith(('geolocation:', 'webrtc:', 'connection.')):
                 config.setdefault(key, value)
         locale = locale or launch_languages(from_options)
-    canvas_noise = 'canvas:farblingToken' in launch
-    launch_rotated = 'webGl:farblingToken' in launch
+    launch_canvas_noise = 'canvas:farblingToken' in launch
+    launch_rotated = any(
+        k in launch for k in ('webGl:farblingToken', 'AudioContext:profileToken', 'fonts:metricToken')
+    )
+    launch_native_gpu = (
+        'webGl:vendor' not in launch and 'webGl:renderer' not in launch and webgl_config is None
+    )
     effective_rotate = bool(rotate_identity) if rotate_identity is not None else (launch_rotated or isinstance(webgl_config, str))
+    if canvas_noise is not None:
+        effective_canvas_noise = bool(canvas_noise)
+    elif launch_rotated or launch_native_gpu:
+        effective_canvas_noise = launch_canvas_noise
+    elif effective_rotate:
+        effective_canvas_noise = True
+    else:
+        effective_canvas_noise = launch_canvas_noise
     # An unfarbled canvas is the host's, so a context claims the launch's GPU
     # (the host's, where fpgen has it) unless multi-identity rotation is active.
     launch_gpu = (launch.get('webGl:vendor'), launch.get('webGl:renderer'))
@@ -1068,6 +1161,7 @@ def context_identity(
         proxy=normalized_proxy,
         block_webrtc=WEBRTC_BLOCK_SWITCH in (from_options.get('args') or []),
         webrtc_ip=webrtc_ip,
+        native_gpu=True if launch_native_gpu else None,
         network_profile=network_profile,
         rotate_identity=effective_rotate,
         locale=locale,
@@ -1083,8 +1177,8 @@ def context_identity(
         i_know_what_im_doing=i_know_what_im_doing,
         browser_binary=from_options['executable_path'],
         launch=launch,
-        canvas_noise=True if effective_rotate else canvas_noise,
-        host_canvas=None if (canvas_noise or effective_rotate) else (lambda: launch_gpu),
+        canvas_noise=effective_canvas_noise,
+        host_canvas=None if (effective_canvas_noise or effective_rotate or launch_native_gpu) else (lambda: launch_gpu),
     )
     identity.update({k: launch[k] for k in BROWSER_KEYS if k in launch})
     if socks5_credentials:
@@ -1147,6 +1241,26 @@ def created_context_id(before: Dict[str, Any], after: Dict[str, Any]) -> str:
     if len(new) != 1:
         raise RuntimeError(f'Expected one new browser context, found {len(new)}: was another made at the same time?')
     return new.pop()
+
+
+def launch_command_args(from_options: Dict[str, Any]) -> List[str]:
+    """Chromium CLI flags corresponding to a ``launch_options()`` dict.
+
+    Playwright passes ``headless``, ``proxy``, and ``user_data_dir`` outside
+    ``args``; standalone process launches and Selenium need them as switches.
+    """
+    arguments: List[str] = list(from_options.get('args') or [])
+    if from_options.get('headless') is True and not any(a.startswith('--headless') for a in arguments):
+        arguments.append('--headless=new')
+    proxy = from_options.get('proxy')
+    if isinstance(proxy, dict) and proxy.get('server'):
+        arguments.append(f"--proxy-server={proxy['server']}")
+        if proxy.get('bypass'):
+            arguments.append(f"--proxy-bypass-list={proxy['bypass']}")
+    resolved_user_data_dir = from_options.get('user_data_dir')
+    if resolved_user_data_dir and not any(a.startswith('--user-data-dir=') for a in arguments):
+        arguments.append(f'--user-data-dir={resolved_user_data_dir}')
+    return arguments
 
 
 def persistent_context_options(from_options: Dict[str, Any]) -> Dict[str, Any]:
@@ -1343,12 +1457,26 @@ def normalize_proxy(proxy: Optional[ProxyInput]) -> Optional[Dict[str, str]]:
     `user:pass@` credentials into `username`/`password` cleanly.
 
     Supports `socks5://user:pass@host:port`, `socks5h://user:pass@host:port`,
-    `http://user:pass@host:port`, `https://user:pass@host:port`, and Playwright
-    proxy dicts (both with separate credentials and with inline credentials in
-    `server`).
+    `http://user:pass@host:port`, `https://user:pass@host:port`,
+    `quic://host:port` (MASQUE CONNECT-UDP), `masque://host:port` (normalized
+    to `quic://`), and pass-through of managed tunnel specs (`WireGuardTunnel`,
+    `wg://`, `wireguard://`, `awg://`, `amneziawg://`, or `.conf` paths).
     """
     if not proxy:
         return None
+    launch_proxy_fn = getattr(proxy, 'launch_proxy', None)
+    if callable(launch_proxy_fn) and not isinstance(proxy, (str, Path, dict)):
+        return normalize_proxy(launch_proxy_fn())
+    if isinstance(proxy, WireGuardTunnel):
+        return normalize_proxy(proxy.proxy)
+    if isinstance(proxy, WireGuardConfig):
+        return {'server': 'wg://inline'}
+    if isinstance(proxy, Path):
+        return {'server': str(proxy)}
+    if is_tunnel_proxy(proxy):
+        if isinstance(proxy, str):
+            return {'server': proxy.strip()}
+        return dict(proxy)  # type: ignore[arg-type]
     if isinstance(proxy, str):
         result: Dict[str, str] = {'server': proxy.strip()}
     else:
@@ -1356,8 +1484,12 @@ def normalize_proxy(proxy: Optional[ProxyInput]) -> Optional[Dict[str, str]]:
     server = str(result.get('server') or '').strip()
     if not server:
         return result
-    if server.lower().startswith('socks5h://'):
+    low_server = server.lower()
+    if low_server.startswith('socks5h://'):
         server = 'socks5://' + server[len('socks5h://'):]
+        result['server'] = server
+    elif low_server.startswith('masque://'):
+        server = 'quic://' + server[len('masque://'):]
         result['server'] = server
     if '@' in server:
         has_scheme = '://' in server
@@ -1378,6 +1510,36 @@ def normalize_proxy(proxy: Optional[ProxyInput]) -> Optional[Dict[str, str]]:
             if parsed.password is not None and not result.get('password'):
                 result['password'] = unquote(parsed.password)
     return result
+
+
+def resolve_launch_proxy(
+    proxy: Optional[ProxyInput] = None,
+    wireguard_config: Optional[Union[WireGuardConfig, str, Path, Dict[str, Any]]] = None,
+) -> Tuple[Optional[Dict[str, str]], Optional[WireGuardTunnel]]:
+    """Resolve ``proxy`` and/or ``wireguard_config`` into a browser-ready proxy
+    dict and an optional Crimson-owned :class:`WireGuardTunnel` to tear down on
+    close or launch failure."""
+    if proxy is not None and wireguard_config is not None:
+        raise ValueError('Pass either `proxy` or `wireguard_config`, not both.')
+
+    target: Any = wireguard_config if wireguard_config is not None else proxy
+    if not target:
+        return None, None
+
+    if isinstance(target, WireGuardTunnel):
+        if target.is_running:
+            return normalize_proxy(target.proxy), None
+        target.start()
+        return normalize_proxy(target.proxy), target
+
+    if wireguard_config is not None or is_tunnel_proxy(target):
+        wg_cfg, tunnel_opts = extract_tunnel_spec(target)
+        tunnel_opts.pop('prefer_amneziawg', None)
+        tunnel = WireGuardTunnel(wg_cfg, **tunnel_opts)
+        tunnel.start()
+        return normalize_proxy(tunnel.proxy), tunnel
+
+    return normalize_proxy(target), None
 
 
 def socks5_proxy_key(server: str) -> str:
@@ -1681,6 +1843,7 @@ def draw_identity(
     native_gpu: Optional[bool] = None,
     network_profile: Optional[str] = None,
     rotate_identity: Optional[bool] = None,
+    is_remote_tunnel: bool = False,
 ) -> Tuple[Dict[str, Any], Optional[List[str]], str]:
     """A whole identity: the config, its language list, and its OS.
 
@@ -1705,6 +1868,12 @@ def draw_identity(
     if geoip:
         geoip_allowed()  # Assert that geoip is allowed
         if geoip is True:
+            if proxy and is_masque_proxy(proxy):
+                raise ValueError(
+                    'geoip=True cannot probe exit IP directly through a quic:// MASQUE proxy. '
+                    'Pass geoip=False with explicit locale/timezone/webrtc_ip, or use a local '
+                    'WireGuard/SOCKS5 bridge.'
+                )
             t_ip = time.monotonic()
             geoip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
             elapsed_ms = int(round((time.monotonic() - t_ip) * 1000))
@@ -1752,7 +1921,11 @@ def draw_identity(
             config.setdefault('webrtc:ipv4' if valid_ipv4(geoip) else 'webrtc:ipv6', geoip)
     elif (
         proxy
-        and not _is_loopback_proxy(proxy.get('server', ''))
+        and (
+            is_remote_tunnel
+            or is_active_tunnel_proxy(proxy.get('server', ''))
+            or not _is_loopback_proxy(proxy.get('server', ''))
+        )
         and not is_domain_set(config, 'geolocation:')
     ):
         # This is a very bad idea; the warning cannot be silenced.
@@ -1763,6 +1936,11 @@ def draw_identity(
             if not block_webrtc and not is_domain_set(config, 'webrtc:'):
                 auto_ip = resolved_ip
                 if auto_ip is None:
+                    if proxy and is_masque_proxy(proxy):
+                        raise ValueError(
+                            'webrtc_ip="auto" cannot probe exit IP directly through a quic:// MASQUE proxy. '
+                            'Pass an explicit IP address, geoip=False, or use a local WireGuard/SOCKS5 bridge.'
+                        )
                     auto_ip = public_ip(Proxy(**proxy).as_string()) if proxy else public_ip()
                 reject_non_public_geoip(auto_ip, via_proxy=bool(proxy))
                 config.setdefault('webrtc:ipv4' if valid_ipv4(auto_ip) else 'webrtc:ipv6', auto_ip)
@@ -1770,12 +1948,6 @@ def draw_identity(
             if not (isinstance(webrtc_ip, str) and (valid_ipv4(webrtc_ip) or valid_ipv6(webrtc_ip))):
                 raise ValueError(f'webrtc_ip must be a valid IPv4/IPv6 address or "auto", got {webrtc_ip!r}')
             config['webrtc:ipv4' if valid_ipv4(webrtc_ip) else 'webrtc:ipv6'] = webrtc_ip
-
-    apply_network_profile_or_rtt(
-        config,
-        network_profile=network_profile,
-        measured_rtt_ms=measured_rtt_ms,
-    )
 
     if locale:
         locale_config = {}
@@ -1860,6 +2032,11 @@ def draw_identity(
     if cpu_claim:
         config.setdefault('userAgentData.architecture', cpu_claim[0])
     clienthints.fill_client_hints(config, target_os, full_version)
+    apply_network_profile_or_rtt(
+        config,
+        network_profile=network_profile,
+        measured_rtt_ms=measured_rtt_ms,
+    )
 
     # The core count a page can measure is the host's, unless the browser is
     # pinned to the drawn one.
@@ -1904,7 +2081,7 @@ def draw_identity(
     # the tell a page can see (ci/tribal-rules.yml: no-readback-noise) unless
     # the caller explicitly opted into multi-identity rotation.
     if canvas_noise is None:
-        if effective_rotate:
+        if effective_rotate and not native_gpu:
             canvas_noise = True
         else:
             canvas_noise = target_os != OS_NAME
@@ -1913,11 +2090,14 @@ def draw_identity(
     if canvas_noise:
         config.setdefault('canvas:farblingToken', secrets.token_hex(16))
     if effective_rotate:
-        config.setdefault('webGl:farblingToken', secrets.token_hex(16))
-        config.setdefault('AudioContext:profileToken', secrets.token_hex(16))
-        config.setdefault('fonts:metricToken', secrets.token_hex(16))
-        if launch is None and pin_cpu_cores:
-            config.setdefault('cpu:pinCores', True)
+        if canvas_noise and not native_gpu:
+            config.setdefault('webGl:farblingToken', secrets.token_hex(16))
+        if not native_gpu:
+            config.setdefault('AudioContext:profileToken', secrets.token_hex(16))
+        if canvas_noise and not native_gpu:
+            config.setdefault('fonts:metricToken', secrets.token_hex(16))
+    if launch is None and pin_cpu_cores:
+        config.setdefault('cpu:pinCores', True)
 
     # ---- geometry ----------------------------------------------------------
     if launch is not None:
@@ -2016,6 +2196,7 @@ def launch_options(
     chromium_prefs: Optional[Dict[str, Any]] = None,
     firefox_user_prefs: Optional[Dict[str, Any]] = None,
     proxy: Optional[ProxyInput] = None,
+    wireguard_config: Optional[Union[WireGuardConfig, str, Path, Dict[str, Any]]] = None,
     webrtc_ip: Optional[str] = None,
     native_gpu: Optional[bool] = None,
     network_profile: Optional[str] = None,
@@ -2225,7 +2406,123 @@ def launch_options(
                 seen_addons.add(resolved_ext)
                 addons.append(ext_str)
     args = list(args or [])
-    normalized_proxy = normalize_proxy(proxy)
+    normalized_proxy, owned_tunnel = resolve_launch_proxy(proxy, wireguard_config)
+    with ExitStack() as rollback:
+        if owned_tunnel is not None:
+            rollback.callback(owned_tunnel.stop)
+        result = _build_launch_options_body(
+            rollback=rollback,
+            config=config,
+            os=os,
+            block_images=block_images,
+            block_webrtc=block_webrtc,
+            block_webgl=block_webgl,
+            disable_coop=disable_coop,
+            instant_animations=instant_animations,
+            show_cursor=show_cursor,
+            webgl_config=webgl_config,
+            cpu=cpu,
+            geoip=geoip,
+            geoip_db=geoip_db,
+            humanize=humanize,
+            locale=locale,
+            addons=addons,
+            fonts=fonts,
+            custom_fonts_only=custom_fonts_only,
+            exclude_addons=exclude_addons,
+            screen=screen,
+            window=window,
+            fingerprint=fingerprint,
+            preset=preset,
+            chrome_version=chrome_version,
+            headless=headless,
+            allow_addon_new_tab=allow_addon_new_tab,
+            executable_path=executable_path,
+            browser=browser,
+            chromium_prefs=chromium_prefs,
+            normalized_proxy=normalized_proxy,
+            owned_tunnel=owned_tunnel,
+            webrtc_ip=webrtc_ip,
+            native_gpu=native_gpu,
+            network_profile=network_profile,
+            rotate_identity=rotate_identity,
+            license_key=license_key,
+            license_url=license_url,
+            lease=lease,
+            lease_file=lease_file,
+            seal_config=seal_config,
+            auto_heartbeat=auto_heartbeat,
+            enable_cache=enable_cache,
+            args=args,
+            env=env,
+            i_know_what_im_doing=i_know_what_im_doing,
+            debug=debug,
+            virtual_display=virtual_display,
+            virtual_display_size=virtual_display_size,
+            pin_cpu_cores=pin_cpu_cores,
+            canvas_noise=canvas_noise,
+            allow_os_mismatch=allow_os_mismatch,
+            launch_options=launch_options,
+        )
+        rollback.pop_all()
+        return result
+
+
+def _build_launch_options_body(
+    *,
+    rollback: ExitStack,
+    config: Dict[str, Any],
+    os: Optional[ListOrString],
+    block_images: Optional[bool],
+    block_webrtc: Optional[bool],
+    block_webgl: Optional[bool],
+    disable_coop: Optional[bool],
+    instant_animations: Optional[bool],
+    show_cursor: Optional[bool],
+    webgl_config: Optional[Union[Tuple[str, str], str]],
+    cpu: Optional[Dict[str, str]],
+    geoip: Optional[Union[str, bool]],
+    geoip_db: Optional[str],
+    humanize: HumanizeSetting,
+    locale: Optional[Union[str, List[str]]],
+    addons: List[str],
+    fonts: Optional[List[str]],
+    custom_fonts_only: Optional[bool],
+    exclude_addons: Optional[List[DefaultAddons]],
+    screen: Optional[Screen],
+    window: Optional[Tuple[int, int]],
+    fingerprint: Optional[Dict[str, Any]],
+    preset: Optional[PresetIdentity],
+    chrome_version: Optional[int],
+    headless: Optional[bool],
+    allow_addon_new_tab: Optional[bool],
+    executable_path: Optional[Union[str, Path]],
+    browser: Optional[str],
+    chromium_prefs: Optional[Dict[str, Any]],
+    normalized_proxy: Optional[Dict[str, str]],
+    owned_tunnel: Optional[WireGuardTunnel],
+    webrtc_ip: Optional[str],
+    native_gpu: Optional[bool],
+    network_profile: Optional[str],
+    rotate_identity: Optional[bool],
+    license_key: Optional[str],
+    license_url: Optional[str],
+    lease: Optional[str],
+    lease_file: Optional[Union[str, Path]],
+    seal_config: Optional[bool],
+    auto_heartbeat: bool,
+    enable_cache: Optional[bool],
+    args: List[str],
+    env: Optional[Dict[str, Union[str, float, bool]]],
+    i_know_what_im_doing: Optional[bool],
+    debug: Optional[bool],
+    virtual_display: Optional[Union[str, VirtualDisplay]],
+    virtual_display_size: Optional[Tuple[int, int]],
+    pin_cpu_cores: Optional[bool],
+    canvas_noise: Optional[bool],
+    allow_os_mismatch: Optional[bool],
+    launch_options: Dict[str, Any],
+) -> Dict[str, Any]:
     browser_proxy, socks5_credentials = split_socks5_credentials(normalized_proxy)
     read_certificate_paths(config)
 
@@ -2246,11 +2543,13 @@ def launch_options(
     # Keep per-launch overrides isolated from the process environment and from
     # mappings supplied by callers. In particular, DISPLAY must not outlive the
     # virtual display that owns it.
-    env = dict(environ) if env is None else dict(env)
-    if license_key:
-        env['CRIMSON_LICENSE_KEY'] = license_key
-    if license_url:
-        env['CRIMSON_LICENSE_URL'] = license_url
+    launcher_env = dict(environ) if env is None else dict(env)
+    env = browser_environment(launcher_env, inherited=env is None or env is environ)
+    if not (lease or lease_file or executable_path or environ.get('CRIMSON_EXECUTABLE_PATH')
+            or env.get('CRIMSON_LEASE') or env.get('CRIMSON_LEASE_FILE')
+            or license_key or license_url
+            or launcher_env.get('CRIMSON_LICENSE_KEY') or launcher_env.get('CRIMSON_LICENSE_URL')):
+        terminal_login(first_launch=True)
     ensure_browser_profile_dir(env)
 
     # ---- the binary --------------------------------------------------------
@@ -2314,31 +2613,45 @@ def launch_options(
     activated_lic = load_activated_license(install_dir=INSTALL_DIR) or {}
     active_lease = (lease or str(env.get('CRIMSON_LEASE') or '')).strip()
     effective_license_key = (
-        license_key or str(env.get('CRIMSON_LICENSE_KEY') or activated_lic.get('license_key') or '')
+        license_key or str(launcher_env.get('CRIMSON_LICENSE_KEY') or activated_lic.get('license_key') or '')
     ).strip()
     effective_license_url = (
-        license_url or str(env.get('CRIMSON_LICENSE_URL') or activated_lic.get('license_url') or '')
-    ).strip()
+        license_url or str(launcher_env.get('CRIMSON_LICENSE_URL') or activated_lic.get('license_url') or '')
+    ).strip() or (DEFAULT_LICENSE_URL if effective_license_key else '')
     effective_pubkey = (
-        str(env.get('CRIMSON_LICENSE_PUBKEY') or activated_lic.get('pubkey_hex') or '').strip() or None
+        str(launcher_env.get('CRIMSON_LICENSE_PUBKEY') or activated_lic.get('pubkey_hex') or '').strip() or None
     )
-    if effective_license_key and 'CRIMSON_LICENSE_KEY' not in env:
-        env['CRIMSON_LICENSE_KEY'] = effective_license_key
-    if effective_license_url and 'CRIMSON_LICENSE_URL' not in env:
-        env['CRIMSON_LICENSE_URL'] = effective_license_url
+    if effective_license_key and 'CRIMSON_DEVICE_ID' not in env:
+        env['CRIMSON_DEVICE_ID'] = compute_device_id(effective_license_key)
 
+    # Online activations represent an account. A cached session belongs to a single browser.
+    saved_file = None if effective_license_key else activated_lic.get('lease_file')
     target_lease_file = (
         lease_file
         if lease_file is not None
-        else (env.get('CRIMSON_LEASE_FILE') or activated_lic.get('lease_file'))
+        else (env.get('CRIMSON_LEASE_FILE') or saved_file)
     )
     if not active_lease and target_lease_file:
         lf_candidate = Path(str(target_lease_file))
         if lf_candidate.is_file():
             try:
-                active_lease = lf_candidate.read_text(encoding='utf-8').strip()
+                candidate_lease = lf_candidate.read_text(encoding='utf-8').strip()
             except OSError:
-                active_lease = ''
+                candidate_lease = ''
+            # Discard an expired/corrupt cached lease on disk when we have a
+            # license key + URL so the launcher acquires a fresh lease instead
+            # of passing a stale activated.lease and crashing with exit 77.
+            if candidate_lease and effective_license_key and effective_license_url:
+                try:
+                    c_payload, _, _ = parse_lease(candidate_lease)
+                    c_exp = float(c_payload.get('exp') or 0)
+                    c_grace = max(0.0, float(c_payload.get('grace') or 0))
+                    if time.time() <= c_exp + c_grace:
+                        active_lease = candidate_lease
+                except (LicenseError, ValueError, TypeError):
+                    active_lease = ''
+            else:
+                active_lease = candidate_lease
 
     lease_result: Optional[LeaseResult] = None
     if not active_lease and effective_license_key and effective_license_url:
@@ -2349,18 +2662,19 @@ def launch_options(
         if effective_pubkey:
             acquire_kwargs['pubkey_hex'] = effective_pubkey
         lease_result = acquire_lease(**acquire_kwargs)
+        client = LicenseClient(**acquire_kwargs)
+        rollback.callback(lambda: client.release_lease(lease_result.session_id) if lease_result else None)
         active_lease = lease_result.lease
+        env.pop('CRIMSON_LEASE_FILE', None)
     if active_lease:
         env['CRIMSON_LEASE'] = active_lease
 
-    if target_lease_file:
-        target_lease_path = str(target_lease_file)
-        # Never overwrite an inherited env/activated CRIMSON_LEASE_FILE when a caller
-        # passed a one-off `lease=` string; only write when `lease_file` was explicitly
-        # requested or a fresh dynamic lease was acquired from the license server.
-        if active_lease and (lease_file is not None or lease_result is not None):
-            write_lease_file_atomic(target_lease_path, active_lease)
-        env['CRIMSON_LEASE_FILE'] = target_lease_path
+    helper_ran = False
+
+    def read_host():
+        nonlocal helper_ran
+        helper_ran = True
+        return host_gpu(browser_binary, headless is True, env, args)
 
     # A real display bounds the screen the identity may claim; so does a
     # virtual one of fixed size, which the real window has to fit on. One the
@@ -2405,9 +2719,25 @@ def launch_options(
         # A display the launcher owns is sized to the identity, so it cannot
         # render the probe before the draw. Native GPU passthrough needs no probe.
         host_canvas=None if canvas_noise is not None or owned_display or native_gpu or rotate_identity or isinstance(webgl_config, str) else (
-            lambda: host_gpu(browser_binary, headless is True, env, args)
+            read_host
         ),
+        is_remote_tunnel=owned_tunnel is not None,
     )
+
+    # An online reservation belongs to one process, even after the helper exits.
+    if helper_ran and lease_result and lease_result.payload.get('context'):
+        if not client.release_lease(lease_result.session_id):
+            raise LicenseError('Failed to release the temporary browser session.')
+        lease_result = None
+        lease_result = acquire_lease(**acquire_kwargs)
+        active_lease = lease_result.lease
+        env['CRIMSON_LEASE'] = active_lease
+    if target_lease_file:
+        target_lease_path = str(target_lease_file)
+        # Never publish a helper grant or replace an inherited file with a one-off lease.
+        if active_lease and (lease_file is not None or lease_result is not None):
+            write_lease_file_atomic(target_lease_path, active_lease)
+        env['CRIMSON_LEASE_FILE'] = target_lease_path
 
     # ---- browser behaviour ------------------------------------------------
     config.setdefault('allowAddonNewtab', bool(allow_addon_new_tab))
@@ -2433,10 +2763,25 @@ def launch_options(
     if enable_cache is False:
         args.append('--disk-cache-size=1')
 
+    socks5_host: Optional[str] = None
+    if (
+        browser_proxy
+        and browser_proxy.get('server')
+        and Proxy.parse_server(browser_proxy['server'])[0] == 'socks5'
+        and (
+            owned_tunnel is not None
+            or is_active_tunnel_proxy(browser_proxy['server'])
+            or not _is_loopback_proxy(browser_proxy['server'])
+        )
+    ):
+        socks5_host = socks5_proxy_key(browser_proxy['server']).rsplit(':', 1)[0]
+
     add_default_addons(addons, exclude_addons)
     if addons:
         confirm_paths(addons)
         args.append('--load-extension=' + ','.join(abspath(path) for path in addons))
+    if socks5_host:
+        args.append('--enable-features=' + ','.join([*PLAYWRIGHT_ENABLED_FEATURES, SOCKS5_HTTPS_SVCB_FEATURE]))
     # A repeated --disable-features replaces Playwright's own list (Chromium
     # reads the last one), so that list is restated with the launcher's.
     disabled = [*PLAYWRIGHT_DISABLED_FEATURES, *LAUNCHER_DISABLED_FEATURES]
@@ -2507,7 +2852,7 @@ def launch_options(
     env.update(get_env_vars(config, target_os, path=browser_binary))
 
     # ---- config sealing ----------------------------------------------------
-    env_seal_flag = str(env.get('CRIMSON_SEAL_CONFIG', '')).strip().lower() in ('1', 'true', 'yes')
+    env_seal_flag = str(launcher_env.get('CRIMSON_SEAL_CONFIG', '')).strip().lower() in ('1', 'true', 'yes')
     should_seal = seal_config if seal_config is not None else (env_seal_flag or bool(active_lease))
     if should_seal:
         if not active_lease:
@@ -2547,9 +2892,43 @@ def launch_options(
     if ignored is True:
         ignore_default_args: Any = True
     else:
+        desktop_ignored: List[str] = []
+        if OS_NAME in ('win', 'mac'):
+            explicit_no_sandbox = (
+                launch_options.get('chromium_sandbox') is False
+                or launch_options.get('chromiumSandbox') is False
+                or '--no-sandbox' in launch_args
+            )
+            for flag in DESKTOP_OS_IGNORED_DEFAULT_ARGS:
+                if flag == '--no-sandbox' and explicit_no_sandbox:
+                    continue
+                if flag not in launch_args:
+                    desktop_ignored.append(flag)
+            # Platform-specific keyring switches unused on this OS.
+            unused_keyring = (
+                ('--password-store=basic', '--use-mock-keychain')
+                if OS_NAME == 'win'
+                else ('--password-store=basic',)
+            )
+            desktop_ignored.extend(flag for flag in unused_keyring if flag not in launch_args)
+        socks5_ignored: List[str] = []
+        if socks5_host:
+            for rule in (
+                f'--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE {socks5_host}"',
+                f'--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {socks5_host}',
+            ):
+                if rule not in launch_args:
+                    socks5_ignored.append(rule)
         ignore_default_args = list(dict.fromkeys([
-            *IGNORED_DEFAULT_ARGS, *([PLAYWRIGHT_HEADLESS_BLINK_SETTINGS] if headless is True else []), *(ignored or [])
+            *IGNORED_DEFAULT_ARGS,
+            *([*PLAYWRIGHT_HEADLESS_IGNORED_ARGS] if headless is True else []),
+            *desktop_ignored,
+            *socks5_ignored,
+            *(ignored or []),
         ]))
+
+    if owned_tunnel is not None and browser_proxy and browser_proxy.get('server'):
+        register_tunnel_plan(browser_proxy['server'], owned_tunnel)
 
     return {
         'executable_path': browser_binary,

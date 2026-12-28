@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+    <RootNamespace>Crimson</RootNamespace>
+    <AssemblyName>Crimson</AssemblyName>
+    <!-- A CodeView record would expose the build machine's absolute PDB path. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+
+    <!-- NuGet package metadata -->
+    <IsPackable>true</IsPackable>
+    <PackageId>CrimsonBrowser</PackageId>
+    <Version>0.2.0</Version>
+    <Authors>CrimsonBrowser (packages@crimsonbrowser.com)</Authors>
+    <Company>CrimsonBrowser</Company>
+    <Description>.NET 8 launcher client for CrimsonBrowser anti-detect Chromium (Playwright and Selenium WebDriver compatible).</Description>
+    <PackageTags>crimson;crimsonbrowser;chromium;playwright;selenium;anti-detect;automation;browser</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Lixense/Crimson</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

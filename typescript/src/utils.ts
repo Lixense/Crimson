@@ -69,13 +69,19 @@ import { hostGpu } from "./host_rendering.js";
 import { type HumanizeSetting, normalize } from "./humanize.js";
 import {
 	acquireLease,
+	browserEnvironment,
+	computeDeviceId,
 	createTempLeaseFile,
+	DEFAULT_LICENSE_URL,
 	type LeaseResult,
+	LicenseClient,
 	LicenseError,
 	loadActivatedLicense,
 	parseLease,
 	registerLeaseHeartbeatPlan,
 	sealConfigChunks,
+	terminalLogin,
+	unsealConfigChunks,
 	writeLeaseFileAtomic,
 } from "./licensing.js";
 import { INSTALL_DIR, loadDataFile, OS_NAME } from "./paths.js";
@@ -97,6 +103,7 @@ import {
 	orjsonDumps,
 	PyFloat,
 	pyRepr,
+	pyRound,
 	pyStr,
 	pyStrRepr,
 	pyTruthy,
@@ -105,17 +112,35 @@ import {
 } from "./pycompat.js";
 import {
 	auditSwitches,
+	DESKTOP_OS_IGNORED_DEFAULT_ARGS,
 	IGNORED_DEFAULT_ARGS,
 	LAUNCHER_DISABLED_FEATURES,
 	mergeListSwitches,
 	PLAYWRIGHT_DISABLED_FEATURES,
-	PLAYWRIGHT_HEADLESS_BLINK_SETTINGS,
+	PLAYWRIGHT_ENABLED_FEATURES,
+	PLAYWRIGHT_HEADLESS_IGNORED_ARGS,
+	SOCKS5_HTTPS_SVCB_FEATURE,
 } from "./switches.js";
+import {
+	extractTunnelSpec,
+	isActiveTunnelProxy,
+	isMasqueProxy,
+	isTunnelProxy,
+	registerTunnelPlan,
+	type WireGuardConfigData,
+	type WireGuardConfigInput,
+	WireGuardTunnel,
+} from "./tunnels.js";
 import { LeakWarning, loadWarnings, warn } from "./warnings.js";
 import { chromeGpus, readoutNames, usableGpu } from "./webgl.js";
 
 type ListOrString = string | readonly string[];
-export type ProxyInput = string | ProxyConfig;
+export type ProxyInput =
+	| string
+	| ProxyConfig
+	| WireGuardTunnel
+	| WireGuardConfigData
+	| Record<string, any>;
 export type ExtensionPathsInput = string | readonly string[];
 type Config = Record<string, any>;
 export type TargetOS = clienthints.OsKey;
@@ -891,9 +916,37 @@ export function crimsonConfigBlob(fromOptions: Config): string {
 /** The config a set of launch options carries in its environment. */
 export function launchConfig(fromOptions: Config): Config {
 	const blob = crimsonConfigBlob(fromOptions);
-	if (!blob) return {};
+	if (blob) {
+		try {
+			const config = JSON.parse(blob);
+			return isPlainObject(config) ? config : {};
+		} catch {
+			return {};
+		}
+	}
+
+	const env: Record<string, any> = fromOptions.env ?? {};
+	if (!Object.keys(env).some((k) => /^CRIMSON_CONFIG_SEALED_\d+$/.test(k))) {
+		return {};
+	}
+	let rawLease = String(env.CRIMSON_LEASE ?? "").trim();
+	if (!rawLease) {
+		const leaseFile = String(env.CRIMSON_LEASE_FILE ?? "").trim();
+		if (leaseFile) {
+			try {
+				rawLease = fs.readFileSync(leaseFile, "utf8").trim();
+			} catch {
+				rawLease = "";
+			}
+		}
+	}
+	if (!rawLease) return {};
 	try {
-		const config = JSON.parse(blob);
+		const { payload } = parseLease(rawLease);
+		const sealedKey = String(payload.sealed_key ?? "");
+		const nonce = String(payload.nonce ?? "");
+		if (!sealedKey || !nonce) return {};
+		const config = unsealConfigChunks(env, { sealedKey, nonce });
 		return isPlainObject(config) ? config : {};
 	} catch {
 		return {};
@@ -1312,14 +1365,14 @@ export function refuseContextOptions(contextOptions: Config): void {
 	refusePerContextIdentity(contextOptions);
 }
 
-/** The language list these launch options give the browser. */
-export function launchLanguages(fromOptions: Config): string[] | null {
+/** Use the requested language list or Chromium's recorded default for a new context. */
+export function launchLanguages(fromOptions: Config): string[] {
 	for (const arg of fromOptions.args ?? []) {
 		if (String(arg).startsWith("--accept-lang=")) {
 			return String(arg).split("=").slice(1).join("=").split(",");
 		}
 	}
-	return null;
+	return [...CHROME_LANGUAGES.lists[CHROME_LANGUAGES.fallback]];
 }
 
 /**
@@ -1356,6 +1409,8 @@ export interface ContextIdentityOptions {
 	networkProfile?: string | null;
 	rotate_identity?: boolean | null;
 	rotateIdentity?: boolean | null;
+	canvas_noise?: boolean | null;
+	canvasNoise?: boolean | null;
 	fonts?: string[] | null;
 	custom_fonts_only?: boolean | null;
 	customFontsOnly?: boolean | null;
@@ -1399,14 +1454,40 @@ export const NETWORK_PROFILE_PRESETS: Record<
 	"slow-2g": [1800, new PyFloat(0.05), "slow-2g"],
 };
 
+/**
+ * Estimate single-hop RTT (quantized to Chrome's 50ms steps).
+ *
+ * Prefers a directly measured single-round-trip latency (`singleRttMs`, such as
+ * STUN UDP or TLS handshake RTT) when available; otherwise divides a cold
+ * multi-step proxy probe (~5 RTTs) by 5.
+ */
+export function estimateTunnelRttMs(
+	coldProbeMs: number,
+	options?: { singleRttMs?: number | null; single_rtt_ms?: number | null },
+): number {
+	const rawSingle = options?.singleRttMs ?? options?.single_rtt_ms;
+	if (
+		typeof rawSingle === "number" &&
+		Number.isFinite(rawSingle) &&
+		rawSingle > 0
+	) {
+		return Math.max(50, pyRound(rawSingle / 50) * 50);
+	}
+	return Math.max(50, pyRound(coldProbeMs / 250) * 50);
+}
+
 export function applyNetworkProfileOrRtt(
 	config: Config,
 	{
 		network_profile,
 		measuredRttMs,
+		singleRttMs,
+		single_rtt_ms,
 	}: {
 		network_profile?: string | null;
 		measuredRttMs?: number | null;
+		singleRttMs?: number | null;
+		single_rtt_ms?: number | null;
 	},
 ): void {
 	if (network_profile !== undefined && network_profile !== null) {
@@ -1428,25 +1509,53 @@ export function applyNetworkProfileOrRtt(
 			return;
 		}
 	}
-	if (measuredRttMs === undefined || measuredRttMs === null) return;
-	const estRtt = Math.max(50, Math.min(2000, Math.round(measuredRttMs * 0.45)));
+	const effSingle = singleRttMs ?? single_rtt_ms;
+	if (
+		(measuredRttMs === undefined || measuredRttMs === null) &&
+		(effSingle === undefined || effSingle === null)
+	) {
+		return;
+	}
+	const rawRtt = estimateTunnelRttMs(measuredRttMs ?? 0, {
+		singleRttMs: effSingle,
+	});
+	let estRtt: number;
 	let dl: PyFloat;
 	let ect: string;
-	if (estRtt >= 1400) {
-		dl = new PyFloat(0.05);
-		ect = "slow-2g";
-	} else if (estRtt >= 450) {
-		dl = new PyFloat(0.25);
-		ect = "2g";
-	} else if (estRtt >= 270) {
-		dl = new PyFloat(1.4);
-		ect = "3g";
-	} else if (estRtt >= 130) {
-		dl = new PyFloat(5.5);
+	if (!pyTruthy(config["userAgentData.mobile"])) {
+		// Desktop Chrome on broadband/Wi-Fi reports effectiveType="4g"; clamping
+		// auto RTT to <= 200ms keeps Chrome's per-origin RoundRtt(±20%) < 270ms
+		// so rtt, downlink, and effectiveType="4g" stay coherent on every origin.
+		estRtt = Math.min(200, rawRtt);
+		if (estRtt >= 200) {
+			dl = new PyFloat(5.5);
+		} else if (estRtt >= 150) {
+			dl = new PyFloat(8.5);
+		} else {
+			dl = new PyFloat(10.0);
+		}
 		ect = "4g";
 	} else {
-		dl = new PyFloat(10.0);
-		ect = "4g";
+		estRtt = Math.min(2000, rawRtt);
+		if (estRtt >= 1400) {
+			dl = new PyFloat(0.05);
+			ect = "slow-2g";
+		} else if (estRtt >= 450) {
+			dl = new PyFloat(0.25);
+			ect = "2g";
+		} else if (estRtt >= 270) {
+			dl = new PyFloat(1.4);
+			ect = "3g";
+		} else if (estRtt >= 200) {
+			dl = new PyFloat(5.5);
+			ect = "4g";
+		} else if (estRtt >= 150) {
+			dl = new PyFloat(8.5);
+			ect = "4g";
+		} else {
+			dl = new PyFloat(10.0);
+			ect = "4g";
+		}
 	}
 	setDefault(config, "connection.rtt", estRtt);
 	setDefault(config, "connection.downlink", dl);
@@ -1468,6 +1577,8 @@ export async function contextIdentity(
 		networkProfile,
 		rotate_identity,
 		rotateIdentity,
+		canvas_noise,
+		canvasNoise,
 		fonts,
 		custom_fonts_only,
 		customFontsOnly,
@@ -1495,6 +1606,7 @@ export async function contextIdentity(
 	const resolvedWebrtcIp = webrtc_ip ?? webrtcIp;
 	const resolvedNetworkProfile = network_profile ?? networkProfile;
 	const resolvedRotateIdentity = rotate_identity ?? rotateIdentity;
+	const resolvedCanvasNoise = canvas_noise ?? canvasNoise;
 	const resolvedCustomFontsOnly = custom_fonts_only ?? customFontsOnly;
 	const resolvedTimezoneId = timezoneId ?? timezone_id;
 	const resolvedIKnow = i_know_what_im_doing ?? iKnowWhatImDoing;
@@ -1517,12 +1629,29 @@ export async function contextIdentity(
 		}
 		contextLocale = pyTruthy(locale) ? locale : launchLanguages(fromOptions);
 	}
-	const canvasNoise = "canvas:farblingToken" in launch;
-	const launchRotated = "webGl:farblingToken" in launch;
+	const launchCanvasNoise = "canvas:farblingToken" in launch;
+	const launchRotated =
+		"webGl:farblingToken" in launch ||
+		"AudioContext:profileToken" in launch ||
+		"fonts:metricToken" in launch;
+	const launchNativeGpu =
+		!("webGl:vendor" in launch) &&
+		!("webGl:renderer" in launch) &&
+		(resolvedWebglConfig === undefined || resolvedWebglConfig === null);
 	const effectiveRotate =
 		resolvedRotateIdentity !== undefined && resolvedRotateIdentity !== null
 			? Boolean(resolvedRotateIdentity)
 			: launchRotated || typeof resolvedWebglConfig === "string";
+	let effectiveCanvasNoise: boolean;
+	if (resolvedCanvasNoise !== undefined && resolvedCanvasNoise !== null) {
+		effectiveCanvasNoise = Boolean(resolvedCanvasNoise);
+	} else if (launchRotated || launchNativeGpu) {
+		effectiveCanvasNoise = launchCanvasNoise;
+	} else if (effectiveRotate) {
+		effectiveCanvasNoise = true;
+	} else {
+		effectiveCanvasNoise = launchCanvasNoise;
+	}
 	// An unfarbled canvas is the host's, so a context claims the launch's GPU
 	// (the host's, where fpgen has it) unless multi-identity rotation is active.
 	const launchGpu: [string, string] = [
@@ -1536,6 +1665,7 @@ export async function contextIdentity(
 		proxy: normalizedProxy,
 		block_webrtc: (fromOptions.args ?? []).includes(WEBRTC_BLOCK_SWITCH),
 		webrtc_ip: resolvedWebrtcIp,
+		native_gpu: launchNativeGpu ? true : null,
 		network_profile: resolvedNetworkProfile,
 		rotate_identity: effectiveRotate,
 		locale: contextLocale,
@@ -1549,8 +1679,11 @@ export async function contextIdentity(
 		i_know_what_im_doing: Boolean(resolvedIKnow),
 		browserBinary: fromOptions.executablePath,
 		launch,
-		canvas_noise: effectiveRotate ? true : canvasNoise,
-		hostCanvas: canvasNoise || effectiveRotate ? null : async () => launchGpu,
+		canvas_noise: effectiveCanvasNoise,
+		hostCanvas:
+			effectiveCanvasNoise || effectiveRotate || launchNativeGpu
+				? null
+				: async () => launchGpu,
 	});
 	for (const key of BROWSER_KEYS) {
 		if (key in launch) config[key] = launch[key];
@@ -1634,6 +1767,39 @@ export function createdContextId(before: Config, after: Config): string {
 		);
 	}
 	return created[0];
+}
+
+/**
+ * Chromium CLI flags corresponding to a `launchOptions()` object.
+ * Playwright passes `headless`, `proxy`, and `userDataDir` outside `args`;
+ * standalone process launches and Selenium need them as switches.
+ */
+export function launchCommandArgs(fromOptions: Config): string[] {
+	const args = [...((fromOptions.args as string[] | undefined) ?? [])];
+	if (
+		fromOptions.headless === true &&
+		!args.some((a) => a.startsWith("--headless"))
+	) {
+		args.push("--headless=new");
+	}
+	const proxy = fromOptions.proxy as
+		| { server?: string; bypass?: string }
+		| undefined;
+	if (proxy?.server) {
+		args.push(`--proxy-server=${proxy.server}`);
+		if (proxy.bypass) {
+			args.push(`--proxy-bypass-list=${proxy.bypass}`);
+		}
+	}
+	const resolvedUserDataDir =
+		fromOptions.userDataDir ?? fromOptions.user_data_dir;
+	if (
+		resolvedUserDataDir &&
+		!args.some((a) => a.startsWith("--user-data-dir="))
+	) {
+		args.push(`--user-data-dir=${String(resolvedUserDataDir)}`);
+	}
+	return args;
 }
 
 /**
@@ -1917,17 +2083,50 @@ export const SOCKS5_DEFAULT_PORT = 1080;
 /**
  * Normalize a proxy URL string or Playwright ProxyConfig dict, extracting
  * inline `user:pass@` credentials into `username` / `password` cleanly.
+ *
+ * Supports `http://`, `https://`, `socks5://`, `socks5h://` (normalized to
+ * `socks5://`), `quic://` (MASQUE CONNECT-UDP), `masque://` (normalized to
+ * `quic://`), and pass-through of managed tunnel specs (`WireGuardTunnel`,
+ * `wg://`, `wireguard://`, `awg://`, `amneziawg://`, or `.conf` paths).
  */
 export function normalizeProxy(
 	proxy: ProxyInput | null | undefined,
 ): ProxyConfig | null {
 	if (!proxy) return null;
+	if (typeof proxy === "object" && proxy !== null) {
+		const candidate = proxy as Record<string, unknown>;
+		const unwrap = candidate.launchProxy ?? candidate.launch_proxy;
+		if (typeof unwrap === "function") {
+			return normalizeProxy(unwrap.call(proxy) as ProxyInput);
+		}
+	}
+	if (proxy instanceof WireGuardTunnel) {
+		return normalizeProxy(proxy.proxy);
+	}
+	if (isTunnelProxy(proxy)) {
+		if (typeof proxy === "string") return { server: proxy.trim() };
+		const pObj = proxy as Record<string, unknown>;
+		if (
+			typeof pObj.privateKey === "string" &&
+			Array.isArray(pObj.addresses) &&
+			Array.isArray(pObj.peers)
+		) {
+			return { server: "wg://inline" };
+		}
+		return { ...(proxy as ProxyConfig) };
+	}
 	const result: ProxyConfig =
-		typeof proxy === "string" ? { server: proxy.trim() } : { ...proxy };
+		typeof proxy === "string"
+			? { server: proxy.trim() }
+			: { ...(proxy as ProxyConfig) };
 	let server = String(result.server ?? "").trim();
 	if (!server) return result;
-	if (server.toLowerCase().startsWith("socks5h://")) {
+	const lowServer = server.toLowerCase();
+	if (lowServer.startsWith("socks5h://")) {
 		server = `socks5://${server.slice("socks5h://".length)}`;
+		result.server = server;
+	} else if (lowServer.startsWith("masque://")) {
+		server = `quic://${server.slice("masque://".length)}`;
 		result.server = server;
 	}
 	if (server.includes("@")) {
@@ -1947,6 +2146,39 @@ export function normalizeProxy(
 		}
 	}
 	return result;
+}
+
+/**
+ * Resolve `proxy` and/or `wireguardConfig` into a browser-ready proxy config
+ * and an optional Crimson-owned `WireGuardTunnel` to stop on close or failure.
+ */
+export async function resolveLaunchProxy(
+	proxy?: ProxyInput | null,
+	wireguardConfig?: WireGuardConfigInput | null,
+): Promise<[ProxyConfig | null, WireGuardTunnel | null]> {
+	if (proxy && wireguardConfig) {
+		throw new ValueError("Pass either `proxy` or `wireguardConfig`, not both.");
+	}
+	const target: unknown = wireguardConfig ?? proxy;
+	if (!target) return [null, null];
+
+	if (target instanceof WireGuardTunnel) {
+		if (target.isRunning) {
+			return [normalizeProxy(target.proxy), null];
+		}
+		await target.start();
+		return [normalizeProxy(target.proxy), target];
+	}
+
+	if (wireguardConfig || isTunnelProxy(target)) {
+		const [wgCfg, tunnelOpts] = extractTunnelSpec(target);
+		const { preferAmneziawg: _ignored, ...startOpts } = tunnelOpts;
+		const tunnel = new WireGuardTunnel(wgCfg, startOpts);
+		await tunnel.start();
+		return [normalizeProxy(tunnel.proxy), tunnel];
+	}
+
+	return [normalizeProxy(target as ProxyInput), null];
 }
 
 /**
@@ -2439,6 +2671,11 @@ export interface LaunchOptions {
 	 * the proxy's RFC 1929 challenge with them. They travel in the config's
 	 * environment variables, never on the command line. */
 	proxy?: ProxyInput;
+	/** Managed userspace WireGuard / AmneziaWG config (`.conf` path, INI text,
+	 * `wg://` URL, or config object). Spawns an unprivileged local SOCKS5 bridge. */
+	wireguard_config?: WireGuardConfigInput;
+	/** CamelCase alias of `wireguard_config`. */
+	wireguardConfig?: WireGuardConfigInput;
 	/** Explicit WebRTC IP address, or `"auto"` to inject the resolved exit IP
 	 * (reusing `geoip`'s resolved IP with zero extra network call). */
 	webrtc_ip?: string;
@@ -2456,7 +2693,7 @@ export interface LaunchOptions {
 	rotate_identity?: boolean;
 	/** CamelCase alias of `rotate_identity`. */
 	rotateIdentity?: boolean;
-	/** License key forwarded to the browser via `CRIMSON_LICENSE_KEY`. */
+	/** Launcher-only license key exchanged for a signed lease. */
 	license_key?: string;
 	/** CamelCase alias of `license_key`. */
 	licenseKey?: string;
@@ -2558,6 +2795,7 @@ export interface DrawIdentityOptions {
 	native_gpu?: boolean | null;
 	network_profile?: string | null;
 	rotate_identity?: boolean | null;
+	isRemoteTunnel?: boolean;
 }
 
 /** Reads the (vendor, renderer) this host's canvas renders on. */
@@ -2605,6 +2843,7 @@ export async function drawIdentity(
 		native_gpu,
 		network_profile,
 		rotate_identity,
+		isRemoteTunnel = false,
 	}: DrawIdentityOptions,
 ): Promise<{ languages: string[] | null; targetOs: clienthints.OsKey }> {
 	const callerKeys = new Set(Object.keys(config));
@@ -2619,6 +2858,12 @@ export async function drawIdentity(
 		utilsDeps.geoipAllowed(); // Assert that geoip is allowed
 		let ip = geoip as string | true;
 		if (ip === true) {
+			if (proxy && isMasqueProxy(proxy)) {
+				throw new ValueError(
+					"geoip=true cannot probe exit IP directly through a quic:// MASQUE proxy. " +
+						"Pass geoip=false with explicit locale/timezone/webrtcIp, or use a local WireGuard/SOCKS5 bridge.",
+				);
+			}
 			const tIp = performance.now();
 			ip = await utilsDeps.publicIp(
 				proxy ? ProxyHelper.asString(proxy) : undefined,
@@ -2674,7 +2919,9 @@ export async function drawIdentity(
 			setDefault(config, validIPv4(ip) ? "webrtc:ipv4" : "webrtc:ipv6", ip);
 	} else if (
 		pyTruthy(proxy) &&
-		!isLoopbackProxy(String(proxy?.server ?? "")) &&
+		(isRemoteTunnel ||
+			isActiveTunnelProxy(proxy?.server) ||
+			!isLoopbackProxy(String(proxy?.server ?? ""))) &&
 		!isDomainSet(config, "geolocation:")
 	) {
 		// This is a very bad idea; the warning cannot be silenced.
@@ -2684,11 +2931,18 @@ export async function drawIdentity(
 	if (webrtc_ip !== undefined && webrtc_ip !== null) {
 		if (String(webrtc_ip).toLowerCase() === "auto") {
 			if (!block_webrtc && !isDomainSet(config, "webrtc:")) {
-				const autoIp =
-					resolvedIp ??
-					(await utilsDeps.publicIp(
+				let autoIp = resolvedIp;
+				if (autoIp === null) {
+					if (proxy && isMasqueProxy(proxy)) {
+						throw new ValueError(
+							'webrtcIp="auto" cannot probe exit IP directly through a quic:// MASQUE proxy. ' +
+								"Pass an explicit IP address, geoip=false, or use a local WireGuard/SOCKS5 bridge.",
+						);
+					}
+					autoIp = await utilsDeps.publicIp(
 						proxy ? ProxyHelper.asString(proxy) : undefined,
-					));
+					);
+				}
 				rejectNonPublicGeoip(autoIp, Boolean(proxy));
 				setDefault(
 					config,
@@ -2708,11 +2962,6 @@ export async function drawIdentity(
 			config[validIPv4(webrtc_ip) ? "webrtc:ipv4" : "webrtc:ipv6"] = webrtc_ip;
 		}
 	}
-
-	applyNetworkProfileOrRtt(config, {
-		network_profile,
-		measuredRttMs,
-	});
 
 	if (pyTruthy(locale)) {
 		localeConfig = {};
@@ -2843,6 +3092,10 @@ export async function drawIdentity(
 			: null;
 	if (cpuClaim) setDefault(config, "userAgentData.architecture", cpuClaim[0]);
 	clienthints.fillClientHints(config, targetOs, fullVersion);
+	applyNetworkProfileOrRtt(config, {
+		network_profile,
+		measuredRttMs,
+	});
 
 	// The core count a page can measure is the host's, unless the browser is
 	// pinned to the drawn one.
@@ -2898,7 +3151,7 @@ export async function drawIdentity(
 	// the tell a page can see (ci/tribal-rules.yml: no-readback-noise).
 	let farble = canvas_noise;
 	if (farble === undefined || farble === null) {
-		if (effectiveRotate) {
+		if (effectiveRotate && !native_gpu) {
 			farble = true;
 		} else {
 			farble = targetOs !== utilsDeps.osName();
@@ -2909,12 +3162,22 @@ export async function drawIdentity(
 	if (farble)
 		setDefault(config, "canvas:farblingToken", utilsDeps.farblingToken());
 	if (effectiveRotate) {
-		setDefault(config, "webGl:farblingToken", utilsDeps.farblingToken());
-		setDefault(config, "AudioContext:profileToken", utilsDeps.farblingToken());
-		setDefault(config, "fonts:metricToken", utilsDeps.farblingToken());
-		if (!launch && pin_cpu_cores) {
-			setDefault(config, "cpu:pinCores", true);
+		if (farble && !native_gpu) {
+			setDefault(config, "webGl:farblingToken", utilsDeps.farblingToken());
 		}
+		if (!native_gpu) {
+			setDefault(
+				config,
+				"AudioContext:profileToken",
+				utilsDeps.farblingToken(),
+			);
+		}
+		if (farble && !native_gpu) {
+			setDefault(config, "fonts:metricToken", utilsDeps.farblingToken());
+		}
+	}
+	if (!launch && pin_cpu_cores) {
+		setDefault(config, "cpu:pinCores", true);
 	}
 
 	// ---- geometry ----------------------------------------------------------
@@ -3031,6 +3294,7 @@ const CAMEL_TO_SNAKE_LAUNCH_KEYS: Readonly<Record<string, string>> = {
 	executablePath: "executable_path",
 	chromiumPrefs: "chromium_prefs",
 	firefoxUserPrefs: "firefox_user_prefs",
+	wireguardConfig: "wireguard_config",
 	webrtcIp: "webrtc_ip",
 	nativeGpu: "native_gpu",
 	networkProfile: "network_profile",
@@ -3110,6 +3374,7 @@ export async function launchOptions(
 		chromium_prefs,
 		firefox_user_prefs,
 		proxy,
+		wireguard_config,
 		webrtc_ip,
 		native_gpu,
 		network_profile,
@@ -3178,450 +3443,582 @@ export async function launchOptions(
 		}
 	}
 	args = [...(args ?? [])];
-	const normalizedProxy = normalizeProxy(proxy);
-	const [browserProxy, socks5Credentials] =
-		splitSocks5Credentials(normalizedProxy);
-	readCertificatePaths(config);
-
-	headless ??= false;
-	i_know_what_im_doing ??= false;
-	if (native_gpu) {
-		if (pyTruthy(webgl_config) || block_webgl) {
-			throw new ValueError(
-				"native_gpu=True cannot be combined with webgl_config or block_webgl",
-			);
-		}
-		if (utilsDeps.osName() !== "win" && !i_know_what_im_doing) {
-			throw new ValueError(
-				"native_gpu=True is only supported on native Windows hosts. " +
-					"Pass i_know_what_im_doing=True to force native GPU passthrough on this host.",
-			);
-		}
-	}
-	normalize(humanize);
-
-	// Keep per-launch overrides isolated from the process environment and from
-	// mappings supplied by callers. In particular, DISPLAY must not outlive the
-	// virtual display that owns it.
-	const environ = utilsDeps.environ();
-	env = env == null ? ({ ...environ } as EnvVars) : { ...env };
-	if (license_key) env.CRIMSON_LICENSE_KEY = license_key;
-	if (license_url) env.CRIMSON_LICENSE_URL = license_url;
-	utilsDeps.ensureBrowserProfileDir(env);
-
-	// ---- the binary --------------------------------------------------------
-	// CRIMSON_EXECUTABLE_PATH points every launch at a specific build without
-	// threading the path through each call site.
-	const envExecutable = (environ.CRIMSON_EXECUTABLE_PATH ?? "").trim();
-	if (browser) {
-		if (executable_path || envExecutable) {
-			throw new ValueError(
-				`browser=${pyRepr(browser)} selects an installed build, but ` +
-					`${executable_path ? "executable_path" : "CRIMSON_EXECUTABLE_PATH"} ` +
-					"names a binary too. Pass one of them.",
-			);
-		}
-		executable_path = utilsDeps.selectedLaunchPath(browser);
-	} else if (executable_path == null && envExecutable) {
-		executable_path = envExecutable;
-	}
-	let browserBinary: string;
-	if (executable_path != null) {
-		browserBinary = path.resolve(String(executable_path));
-	} else {
-		// Python's launch_path() downloads the browser when none is installed;
-		// here that download is async, so it is awaited first.
-		await utilsDeps.ensureCrimsonInstalled();
-		browserBinary = utilsDeps.launchPath();
-	}
-	utilsDeps.warnIfPackageOutdated();
-
-	// ---- display -----------------------------------------------------------
-	const ownedDisplay =
-		virtual_display instanceof VirtualDisplay ? virtual_display : null;
-	let displaySize = virtual_display_size;
-	if (ownedDisplay?.fixed) displaySize = ownedDisplay.size;
-	if (virtual_display) {
-		if (!ownedDisplay) env.DISPLAY = virtual_display as string;
-		// The virtual display is X11. A host session that exports
-		// WAYLAND_DISPLAY would otherwise send the window to the real desktop.
-		env.GDK_BACKEND = "x11";
-		delete env.WAYLAND_DISPLAY;
-		args.unshift("--ozone-platform=x11");
-	}
-
-	// ---- the identity ------------------------------------------------------
-	if (!i_know_what_im_doing) warnManualConfig(config);
-
-	let osOption: ListOrString | null | undefined = os;
-	if (preset) {
-		if (
-			pyTruthy(os) ||
-			pyTruthy(webgl_config) ||
-			(fingerprint !== undefined && fingerprint !== null)
-		) {
-			throw new ValueError(
-				"fingerprint_preset names the OS and GPU; it cannot be combined with os, " +
-					"webgl_config or fingerprint",
-			);
-		}
-		osOption = preset.os;
-		webgl_config = preset.webglConfig;
-	}
-	if (cpu !== undefined && cpu !== null) {
-		osOption = osesForCpu(
-			cpu,
-			pyTruthy(osOption)
-				? (osOption as ListOrString)
-				: [...ALLOWED_OS_TARGETS[utilsDeps.osName()]],
-		);
-	}
-	if (pyTruthy(osOption)) {
-		checkValidOs(osOption as ListOrString);
-		checkOsPolicy(
-			typeof osOption === "string" ? [osOption] : [...(osOption as string[])],
-			allow_os_mismatch,
-		);
-	} else if (pyTruthy(webgl_config) && typeof webgl_config !== "string") {
-		throw new ValueError("OS must be set when using webgl_config");
-	} else if (!allow_os_mismatch) {
-		osOption = [...ALLOWED_OS_TARGETS[utilsDeps.osName()]];
-	}
-
-	// The identity has to match the Chromium that actually runs.
-	let fullVersion = resolveVersion(browserBinary);
-	const ownMilestone = Number.parseInt(fullVersion.split(".", 1)[0], 10);
-	if (
-		chrome_version !== undefined &&
-		chrome_version !== null &&
-		Math.trunc(Number(chrome_version)) !== ownMilestone
-	) {
-		LeakWarning.warn(loadWarnings().chrome_version, i_know_what_im_doing);
-		fullVersion = `${Math.trunc(Number(chrome_version))}.0.0.0`;
-	}
-
-	// A real display bounds the screen the identity may claim; so does a
-	// virtual one of fixed size, which the real window has to fit on. One the
-	// launcher sizes is fitted to the identity instead.
-	let displayBound: Screen | null = null;
-	if (headless !== true) {
-		if (pyTruthy(displaySize)) {
-			const [width, height] = displaySize as [number, number];
-			displayBound = new Screen({ maxWidth: width, maxHeight: height });
-		} else if (!virtual_display && utilsDeps.hasDisplay(env)) {
-			const display = utilsDeps.largestDisplay();
-			if (display) {
-				displayBound = new Screen({
-					maxWidth: display.width,
-					maxHeight: display.height,
-				});
-			}
-		}
-	}
-
-	// ---- early lease acquisition (must precede hostGpu probe in drawIdentity) ----
-	const activatedLic =
-		loadActivatedLicense({ installDir: utilsDeps.installDir() }) ?? {};
-	let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
-	const effectiveLicenseKey = String(
-		license_key ?? env.CRIMSON_LICENSE_KEY ?? activatedLic.license_key ?? "",
-	).trim();
-	const effectiveLicenseUrl = String(
-		license_url ?? env.CRIMSON_LICENSE_URL ?? activatedLic.license_url ?? "",
-	).trim();
-	const effectivePubkey =
-		String(
-			env.CRIMSON_LICENSE_PUBKEY ?? activatedLic.pubkey_hex ?? "",
-		).trim() || undefined;
-	if (effectiveLicenseKey && env.CRIMSON_LICENSE_KEY === undefined) {
-		env.CRIMSON_LICENSE_KEY = effectiveLicenseKey;
-	}
-	if (effectiveLicenseUrl && env.CRIMSON_LICENSE_URL === undefined) {
-		env.CRIMSON_LICENSE_URL = effectiveLicenseUrl;
-	}
-
-	const targetLeaseFile =
-		lease_file !== undefined
-			? lease_file
-			: (env.CRIMSON_LEASE_FILE ?? activatedLic.lease_file);
-	if (!activeLease && targetLeaseFile) {
-		const candidatePath = String(targetLeaseFile);
-		if (fs.existsSync(candidatePath)) {
-			try {
-				activeLease = fs.readFileSync(candidatePath, "utf8").trim();
-			} catch {
-				activeLease = "";
-			}
-		}
-	}
-
-	let leaseResult: LeaseResult | null = null;
-	if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
-		leaseResult = await utilsDeps.acquireLease({
-			licenseKey: effectiveLicenseKey,
-			licenseUrl: effectiveLicenseUrl,
-			...(effectivePubkey ? { pubkeyHex: effectivePubkey } : {}),
-		});
-		activeLease = leaseResult.lease;
-	}
-	if (activeLease) {
-		env.CRIMSON_LEASE = activeLease;
-	}
-
-	if (targetLeaseFile) {
-		const targetLeasePath = String(targetLeaseFile);
-		// Never overwrite an inherited env/activated CRIMSON_LEASE_FILE when a caller
-		// passed a one-off `lease` string; only write when `lease_file` was explicitly
-		// requested or a fresh dynamic lease was acquired from the license server.
-		if (activeLease && (lease_file !== undefined || leaseResult !== null)) {
-			writeLeaseFileAtomic(targetLeasePath, activeLease);
-		}
-		env.CRIMSON_LEASE_FILE = targetLeasePath;
-	}
-
-	const { languages, targetOs } = await drawIdentity(config, {
-		os: osOption,
-		webgl_config,
-		geoip,
-		geoip_db,
-		proxy: normalizedProxy,
-		block_webrtc,
-		webrtc_ip,
-		native_gpu,
-		network_profile,
-		rotate_identity,
-		locale,
-		fingerprint,
-		screen: screen ? toScreen(screen) : null,
-		window,
-		fonts,
-		custom_fonts_only,
-		pin_cpu_cores,
-		fullVersion,
-		allow_os_mismatch,
-		i_know_what_im_doing,
-		browserBinary,
-		displayBound,
-		virtualDisplay: Boolean(virtual_display),
-		cpu,
-		recorded: preset?.config,
-		canvas_noise,
-		// A display the launcher owns is sized to the identity, so it cannot
-		// render the probe before the draw. Native GPU passthrough needs no probe.
-		hostCanvas:
-			(canvas_noise !== undefined && canvas_noise !== null) ||
-			ownedDisplay ||
-			native_gpu ||
-			rotate_identity ||
-			typeof webgl_config === "string"
-				? null
-				: () => utilsDeps.hostGpu(browserBinary, headless === true, env, args),
-	});
-
-	// ---- browser behaviour ------------------------------------------------
-	setDefault(config, "allowAddonNewtab", Boolean(allow_addon_new_tab));
-	if (instant_animations) {
-		LeakWarning.warn(loadWarnings().instant_animations, i_know_what_im_doing);
-		config.instantAnimations = true;
-	}
-	if (show_cursor) config.showcursor = true;
-	if (socks5Credentials) config["proxy:socks5Credentials"] = socks5Credentials;
-
-	// ---- switches ----------------------------------------------------------
-	if (block_images) {
-		LeakWarning.warn(loadWarnings().block_images, i_know_what_im_doing);
-		args.push("--blink-settings=imagesEnabled=false");
-	}
-	// A proxied context's WebRTC already leaves through the proxy (patch 0031);
-	// this keeps it to TCP through the proxy, with no UDP at all.
-	if (block_webrtc) {
-		args.push(WEBRTC_BLOCK_SWITCH);
-	}
-	if (block_webgl) {
-		LeakWarning.warn(loadWarnings().block_webgl, i_know_what_im_doing);
-		args.push("--disable-webgl", "--disable-webgl2");
-	}
-	if (enable_cache === false) args.push("--disk-cache-size=1");
-
-	utilsDeps.addDefaultAddons(addons, exclude_addons);
-	if (addons.length) {
-		utilsDeps.confirmPaths(addons);
-		args.push(
-			`--load-extension=${addons.map((p) => path.resolve(p)).join(",")}`,
-		);
-	}
-	// A repeated --disable-features replaces Playwright's own list (Chromium
-	// reads the last one), so that list is restated with the launcher's.
-	const disabled = [
-		...PLAYWRIGHT_DISABLED_FEATURES,
-		...LAUNCHER_DISABLED_FEATURES,
-	];
-	if (disable_coop) {
-		LeakWarning.warn(loadWarnings().disable_coop, i_know_what_im_doing);
-		disabled.push("CrossOriginOpenerPolicy");
-	}
-	if (debug) args.push("--enable-logging=stderr");
-	// Chrome 137+ ignores --load-extension unless this feature is off.
-	if (addons.length) disabled.push("DisableLoadExtensionCommandLineSwitch");
-	args.push(`--disable-features=${disabled.join(",")}`);
-
-	const audit = auditSwitches(args, !i_know_what_im_doing);
-	let launchArgs = audit.args;
-	if (debug) {
-		for (const [arg, reason] of audit.dropped) {
-			utilsDeps.print(`[crimson] dropped ${arg}: ${reason}`);
-		}
-	}
-
-	// The switches the audit refuses from a caller are the ones the launcher
-	// derives from the identity, so the window, the UI language and the
-	// Accept-Language header cannot disagree with it.
-	// Chrome rounds the window through device pixels, so the switches carry the
-	// input it reads back as the claimed window.
-	const dpr = num(config["window.devicePixelRatio"] || 1);
-	const outerWidth = config["window.outerWidth"];
-	const outerHeight = config["window.outerHeight"];
-	const screenX = config["window.screenX"];
-	const screenY = config["window.screenY"];
-	const hasPosition =
-		screenX !== null &&
-		screenX !== undefined &&
-		screenY !== null &&
-		screenY !== undefined;
-	if (pyTruthy(outerWidth) && pyTruthy(outerHeight)) {
-		const [x, width] = windowSwitchBounds(
-			Math.trunc(num(screenX || 0)),
-			Math.trunc(num(outerWidth)),
-			dpr,
-		);
-		const [y, height] = windowSwitchBounds(
-			Math.trunc(num(screenY || 0)),
-			Math.trunc(num(outerHeight)),
-			dpr,
-		);
-		launchArgs.push(`--window-size=${width},${height}`);
-		if (hasPosition) launchArgs.push(`--window-position=${x},${y}`);
-	} else if (hasPosition) {
-		launchArgs.push(
-			`--window-position=${Math.trunc(num(screenX))},${Math.trunc(num(screenY))}`,
-		);
-	}
-	if (languages && pyTruthy(languages)) {
-		launchArgs.push(`--lang=${languages[0]}`);
-		launchArgs.push(`--accept-lang=${languages.join(",")}`);
-		if (utilsDeps.osName() === "lin") {
-			// Chromium on Linux takes its UI locale from the environment.
-			env.LANGUAGE = languages[0].replaceAll("-", "_");
-		}
-	}
-	launchArgs = mergeListSwitches(launchArgs);
-
-	// ---- chromium_prefs ----------------------------------------------------
-	if (pyTruthy(chromium_prefs)) {
-		const userDataDir = passthrough.user_data_dir ?? passthrough.userDataDir;
-		if (!userDataDir) {
-			throw new ValueError(
-				"chromium_prefs are written to the profile, so they need a persistent context: pass " +
-					"persistent_context=True and user_data_dir=. For a non-persistent launch, use `args` " +
-					"(command-line switches) instead.",
-			);
-		}
-		writeChromiumPrefs(String(userDataDir), chromium_prefs as Config);
-	}
-
-	// ---- environment -------------------------------------------------------
-	if (ownedDisplay) {
-		const dpr = num(config["window.devicePixelRatio"] || 1);
-		const width = config["screen.width"] || config["window.outerWidth"];
-		const height = config["screen.height"] || config["window.outerHeight"];
-		if (width && height)
-			ownedDisplay.fit(Math.ceil(width * dpr), Math.ceil(height * dpr));
-		env.DISPLAY = await ownedDisplay.get();
-	}
-	if (debug) {
-		// Python pretty-prints with pprint(); the layout differs, the content
-		// does not.
-		utilsDeps.print("[DEBUG] Config:");
-		utilsDeps.print(
-			inspect(maskedConfig(config), { depth: null, sorted: true }),
-		);
-	}
-	Object.assign(env, getEnvVars(config, targetOs, browserBinary));
-
-	// ---- config sealing ----------------------------------------------------
-	const envSealFlag = ["1", "true", "yes"].includes(
-		String(env.CRIMSON_SEAL_CONFIG ?? "")
-			.trim()
-			.toLowerCase(),
+	const [normalizedProxy, ownedTunnel] = await resolveLaunchProxy(
+		proxy,
+		wireguard_config,
 	);
-	const shouldSeal =
-		seal_config !== undefined
-			? seal_config
-			: envSealFlag || Boolean(activeLease);
-	if (shouldSeal) {
-		if (!activeLease) {
-			throw new LicenseError(
-				"seal_config=true requires an active lease (pass lease, set CRIMSON_LEASE, " +
-					"or provide both licenseKey and licenseUrl).",
+	let returnSeat: (() => Promise<boolean>) | undefined;
+	try {
+		const [browserProxy, socks5Credentials] =
+			splitSocks5Credentials(normalizedProxy);
+		readCertificatePaths(config);
+
+		headless ??= false;
+		i_know_what_im_doing ??= false;
+		if (native_gpu) {
+			if (pyTruthy(webgl_config) || block_webgl) {
+				throw new ValueError(
+					"native_gpu=True cannot be combined with webgl_config or block_webgl",
+				);
+			}
+			if (utilsDeps.osName() !== "win" && !i_know_what_im_doing) {
+				throw new ValueError(
+					"native_gpu=True is only supported on native Windows hosts. " +
+						"Pass i_know_what_im_doing=True to force native GPU passthrough on this host.",
+				);
+			}
+		}
+		normalize(humanize);
+
+		// Keep per-launch overrides isolated from the process environment and from
+		// mappings supplied by callers. In particular, DISPLAY must not outlive the
+		// virtual display that owns it.
+		const environ = utilsDeps.environ();
+		const launcherEnv = env ?? environ;
+		env = browserEnvironment(launcherEnv, {
+			inherited: env == null || env === process.env,
+		});
+		utilsDeps.ensureBrowserProfileDir(env);
+
+		// ---- the binary --------------------------------------------------------
+		// CRIMSON_EXECUTABLE_PATH points every launch at a specific build without
+		// threading the path through each call site.
+		const envExecutable = (environ.CRIMSON_EXECUTABLE_PATH ?? "").trim();
+		if (
+			!(
+				lease ||
+				lease_file ||
+				executable_path ||
+				envExecutable ||
+				env.CRIMSON_LEASE ||
+				env.CRIMSON_LEASE_FILE ||
+				license_key ||
+				license_url ||
+				launcherEnv.CRIMSON_LICENSE_KEY ||
+				launcherEnv.CRIMSON_LICENSE_URL
+			)
+		) {
+			await terminalLogin(true);
+		}
+		if (browser) {
+			if (executable_path || envExecutable) {
+				throw new ValueError(
+					`browser=${pyRepr(browser)} selects an installed build, but ` +
+						`${executable_path ? "executable_path" : "CRIMSON_EXECUTABLE_PATH"} ` +
+						"names a binary too. Pass one of them.",
+				);
+			}
+			executable_path = utilsDeps.selectedLaunchPath(browser);
+		} else if (executable_path == null && envExecutable) {
+			executable_path = envExecutable;
+		}
+		let browserBinary: string;
+		if (executable_path != null) {
+			browserBinary = path.resolve(String(executable_path));
+		} else {
+			// Python's launch_path() downloads the browser when none is installed;
+			// here that download is async, so it is awaited first.
+			await utilsDeps.ensureCrimsonInstalled();
+			browserBinary = utilsDeps.launchPath();
+		}
+		utilsDeps.warnIfPackageOutdated();
+
+		// ---- display -----------------------------------------------------------
+		const ownedDisplay =
+			virtual_display instanceof VirtualDisplay ? virtual_display : null;
+		let displaySize = virtual_display_size;
+		if (ownedDisplay?.fixed) displaySize = ownedDisplay.size;
+		if (virtual_display) {
+			if (!ownedDisplay) env.DISPLAY = virtual_display as string;
+			// The virtual display is X11. A host session that exports
+			// WAYLAND_DISPLAY would otherwise send the window to the real desktop.
+			env.GDK_BACKEND = "x11";
+			delete env.WAYLAND_DISPLAY;
+			args.unshift("--ozone-platform=x11");
+		}
+
+		// ---- the identity ------------------------------------------------------
+		if (!i_know_what_im_doing) warnManualConfig(config);
+
+		let osOption: ListOrString | null | undefined = os;
+		if (preset) {
+			if (
+				pyTruthy(os) ||
+				pyTruthy(webgl_config) ||
+				(fingerprint !== undefined && fingerprint !== null)
+			) {
+				throw new ValueError(
+					"fingerprint_preset names the OS and GPU; it cannot be combined with os, " +
+						"webgl_config or fingerprint",
+				);
+			}
+			osOption = preset.os;
+			webgl_config = preset.webglConfig;
+		}
+		if (cpu !== undefined && cpu !== null) {
+			osOption = osesForCpu(
+				cpu,
+				pyTruthy(osOption)
+					? (osOption as ListOrString)
+					: [...ALLOWED_OS_TARGETS[utilsDeps.osName()]],
 			);
 		}
-		const { payload: leasePayload } = parseLease(activeLease);
-		const sealedEnv = sealConfigChunks(config, {
-			sealedKey: String(leasePayload.sealed_key ?? ""),
-			nonce: String(leasePayload.nonce ?? ""),
-		});
-		for (const key of Object.keys(env)) {
-			if (/^CRIMSON_CONFIG_\d+$/.test(key)) delete env[key];
+		if (pyTruthy(osOption)) {
+			checkValidOs(osOption as ListOrString);
+			checkOsPolicy(
+				typeof osOption === "string" ? [osOption] : [...(osOption as string[])],
+				allow_os_mismatch,
+			);
+		} else if (pyTruthy(webgl_config) && typeof webgl_config !== "string") {
+			throw new ValueError("OS must be set when using webgl_config");
+		} else if (!allow_os_mismatch) {
+			osOption = [...ALLOWED_OS_TARGETS[utilsDeps.osName()]];
 		}
-		Object.assign(env, sealedEnv);
-	}
 
-	// ---- automatic heartbeat plan (no background timer started here) -------
-	if (auto_heartbeat !== false && leaseResult !== null && activeLease) {
-		let resolvedLeaseFile: string;
-		let ownsLeaseFile: boolean;
+		// The identity has to match the Chromium that actually runs.
+		let fullVersion = resolveVersion(browserBinary);
+		const ownMilestone = Number.parseInt(fullVersion.split(".", 1)[0], 10);
+		if (
+			chrome_version !== undefined &&
+			chrome_version !== null &&
+			Math.trunc(Number(chrome_version)) !== ownMilestone
+		) {
+			LeakWarning.warn(loadWarnings().chrome_version, i_know_what_im_doing);
+			fullVersion = `${Math.trunc(Number(chrome_version))}.0.0.0`;
+		}
+
+		// A real display bounds the screen the identity may claim; so does a
+		// virtual one of fixed size, which the real window has to fit on. One the
+		// launcher sizes is fitted to the identity instead.
+		let displayBound: Screen | null = null;
+		if (headless !== true) {
+			if (pyTruthy(displaySize)) {
+				const [width, height] = displaySize as [number, number];
+				displayBound = new Screen({ maxWidth: width, maxHeight: height });
+			} else if (!virtual_display && utilsDeps.hasDisplay(env)) {
+				const display = utilsDeps.largestDisplay();
+				if (display) {
+					displayBound = new Screen({
+						maxWidth: display.width,
+						maxHeight: display.height,
+					});
+				}
+			}
+		}
+
+		// ---- early lease acquisition (must precede hostGpu probe in drawIdentity) ----
+		const activatedLic =
+			loadActivatedLicense({ installDir: utilsDeps.installDir() }) ?? {};
+		let activeLease = String(lease ?? env.CRIMSON_LEASE ?? "").trim();
+		const effectiveLicenseKey = String(
+			license_key ??
+				launcherEnv.CRIMSON_LICENSE_KEY ??
+				activatedLic.license_key ??
+				"",
+		).trim();
+		const effectiveLicenseUrl =
+			String(
+				license_url ??
+					launcherEnv.CRIMSON_LICENSE_URL ??
+					activatedLic.license_url ??
+					"",
+			).trim() || (effectiveLicenseKey ? DEFAULT_LICENSE_URL : "");
+		const effectivePubkey =
+			String(
+				launcherEnv.CRIMSON_LICENSE_PUBKEY ?? activatedLic.pubkey_hex ?? "",
+			).trim() || undefined;
+		if (effectiveLicenseKey && env.CRIMSON_DEVICE_ID === undefined) {
+			env.CRIMSON_DEVICE_ID = computeDeviceId(effectiveLicenseKey);
+		}
+
+		// Online activations represent an account. A cached session belongs to a single browser.
+		const savedFile = effectiveLicenseKey ? undefined : activatedLic.lease_file;
+		const targetLeaseFile =
+			lease_file !== undefined
+				? lease_file
+				: (env.CRIMSON_LEASE_FILE ?? savedFile);
+		if (!activeLease && targetLeaseFile) {
+			const candidatePath = String(targetLeaseFile);
+			if (fs.existsSync(candidatePath)) {
+				let candidateLease = "";
+				try {
+					candidateLease = fs.readFileSync(candidatePath, "utf8").trim();
+				} catch {
+					candidateLease = "";
+				}
+				// Discard an expired/corrupt cached lease on disk when we have a
+				// license key + URL so the launcher acquires a fresh lease instead
+				// of passing a stale activated.lease and crashing with exit 77.
+				if (candidateLease && effectiveLicenseKey && effectiveLicenseUrl) {
+					try {
+						const { payload: cPayload } = parseLease(candidateLease);
+						const cExp = Number(cPayload.exp ?? 0);
+						const cGrace = Math.max(0, Number(cPayload.grace ?? 0));
+						if (Date.now() / 1000 <= cExp + cGrace) {
+							activeLease = candidateLease;
+						}
+					} catch {
+						activeLease = "";
+					}
+				} else {
+					activeLease = candidateLease;
+				}
+			}
+		}
+
+		let leaseResult: LeaseResult | null = null;
+		const takeSeat = async () => {
+			const account = {
+				licenseKey: effectiveLicenseKey,
+				licenseUrl: effectiveLicenseUrl,
+				...(effectivePubkey ? { pubkeyHex: effectivePubkey } : {}),
+			};
+			const grant = await utilsDeps.acquireLease(account);
+			returnSeat = () => new LicenseClient(account).releaseLease(grant.sessionId);
+			return grant;
+		};
+		if (!activeLease && effectiveLicenseKey && effectiveLicenseUrl) {
+			leaseResult = await takeSeat();
+			activeLease = leaseResult.lease;
+		}
+		if (activeLease) {
+			env.CRIMSON_LEASE = activeLease;
+		}
+
+		if (leaseResult) delete env.CRIMSON_LEASE_FILE;
+		let helperRan = false;
+
+		const { languages, targetOs } = await drawIdentity(config, {
+			os: osOption,
+			webgl_config,
+			geoip,
+			geoip_db,
+			proxy: normalizedProxy,
+			block_webrtc,
+			webrtc_ip,
+			native_gpu,
+			network_profile,
+			rotate_identity,
+			locale,
+			fingerprint,
+			screen: screen ? toScreen(screen) : null,
+			window,
+			fonts,
+			custom_fonts_only,
+			pin_cpu_cores,
+			fullVersion,
+			allow_os_mismatch,
+			i_know_what_im_doing,
+			browserBinary,
+			displayBound,
+			virtualDisplay: Boolean(virtual_display),
+			cpu,
+			recorded: preset?.config,
+			canvas_noise,
+			// A display the launcher owns is sized to the identity, so it cannot
+			// render the probe before the draw. Native GPU passthrough needs no probe.
+			hostCanvas:
+				(canvas_noise !== undefined && canvas_noise !== null) ||
+				ownedDisplay ||
+				native_gpu ||
+				rotate_identity ||
+				typeof webgl_config === "string"
+					? null
+					: () => {
+							helperRan = true;
+							return utilsDeps.hostGpu(
+								browserBinary,
+								headless === true,
+								env as EnvVars,
+								args,
+							);
+						},
+			isRemoteTunnel: ownedTunnel !== null,
+		});
+
+		// An online reservation belongs to one process, even after the helper exits.
+		if (helperRan && leaseResult?.payload.context) {
+			if (!(await returnSeat?.())) {
+				throw new LicenseError("Failed to release the temporary browser session.");
+			}
+			returnSeat = undefined;
+			leaseResult = await takeSeat();
+			activeLease = leaseResult.lease;
+			env.CRIMSON_LEASE = activeLease;
+		}
 		if (targetLeaseFile) {
-			resolvedLeaseFile = String(targetLeaseFile);
-			ownsLeaseFile = false;
-		} else {
-			resolvedLeaseFile = createTempLeaseFile(activeLease);
-			env.CRIMSON_LEASE_FILE = resolvedLeaseFile;
-			ownsLeaseFile = true;
+			const targetLeasePath = String(targetLeaseFile);
+			// Never publish a helper grant or replace an inherited file with a one-off lease.
+			if (activeLease && (lease_file !== undefined || leaseResult !== null)) {
+				writeLeaseFileAtomic(targetLeasePath, activeLease);
+			}
+			env.CRIMSON_LEASE_FILE = targetLeasePath;
 		}
-		registerLeaseHeartbeatPlan({
-			licenseKey: effectiveLicenseKey,
-			licenseUrl: effectiveLicenseUrl,
-			leaseResult,
-			leaseFile: resolvedLeaseFile,
-			ownsLeaseFile,
-			...(effectivePubkey ? { pubkeyHex: effectivePubkey } : {}),
-		});
+
+		// ---- browser behaviour ------------------------------------------------
+		setDefault(config, "allowAddonNewtab", Boolean(allow_addon_new_tab));
+		if (instant_animations) {
+			LeakWarning.warn(loadWarnings().instant_animations, i_know_what_im_doing);
+			config.instantAnimations = true;
+		}
+		if (show_cursor) config.showcursor = true;
+		if (socks5Credentials)
+			config["proxy:socks5Credentials"] = socks5Credentials;
+
+		// ---- switches ----------------------------------------------------------
+		if (block_images) {
+			LeakWarning.warn(loadWarnings().block_images, i_know_what_im_doing);
+			args.push("--blink-settings=imagesEnabled=false");
+		}
+		// A proxied context's WebRTC already leaves through the proxy (patch 0031);
+		// this keeps it to TCP through the proxy, with no UDP at all.
+		if (block_webrtc) {
+			args.push(WEBRTC_BLOCK_SWITCH);
+		}
+		if (block_webgl) {
+			LeakWarning.warn(loadWarnings().block_webgl, i_know_what_im_doing);
+			args.push("--disable-webgl", "--disable-webgl2");
+		}
+		if (enable_cache === false) args.push("--disk-cache-size=1");
+
+		let socks5Host: string | null = null;
+		if (
+			browserProxy?.server &&
+			ProxyHelper.parseServer(browserProxy.server).schema === "socks5" &&
+			(ownedTunnel !== null ||
+				isActiveTunnelProxy(browserProxy.server) ||
+				!isLoopbackProxy(browserProxy.server))
+		) {
+			const key = socks5ProxyKey(browserProxy.server);
+			socks5Host = key.slice(0, key.lastIndexOf(":"));
+		}
+
+		utilsDeps.addDefaultAddons(addons, exclude_addons);
+		if (addons.length) {
+			utilsDeps.confirmPaths(addons);
+			args.push(
+				`--load-extension=${addons.map((p) => path.resolve(p)).join(",")}`,
+			);
+		}
+		if (socks5Host) {
+			args.push(
+				`--enable-features=${[...PLAYWRIGHT_ENABLED_FEATURES, SOCKS5_HTTPS_SVCB_FEATURE].join(",")}`,
+			);
+		}
+		// A repeated --disable-features replaces Playwright's own list (Chromium
+		// reads the last one), so that list is restated with the launcher's.
+		const disabled = [
+			...PLAYWRIGHT_DISABLED_FEATURES,
+			...LAUNCHER_DISABLED_FEATURES,
+		];
+		if (disable_coop) {
+			LeakWarning.warn(loadWarnings().disable_coop, i_know_what_im_doing);
+			disabled.push("CrossOriginOpenerPolicy");
+		}
+		if (debug) args.push("--enable-logging=stderr");
+		// Chrome 137+ ignores --load-extension unless this feature is off.
+		if (addons.length) disabled.push("DisableLoadExtensionCommandLineSwitch");
+		args.push(`--disable-features=${disabled.join(",")}`);
+
+		const audit = auditSwitches(args, !i_know_what_im_doing);
+		let launchArgs = audit.args;
+		if (debug) {
+			for (const [arg, reason] of audit.dropped) {
+				utilsDeps.print(`[crimson] dropped ${arg}: ${reason}`);
+			}
+		}
+
+		// The switches the audit refuses from a caller are the ones the launcher
+		// derives from the identity, so the window, the UI language and the
+		// Accept-Language header cannot disagree with it.
+		// Chrome rounds the window through device pixels, so the switches carry the
+		// input it reads back as the claimed window.
+		const dpr = num(config["window.devicePixelRatio"] || 1);
+		const outerWidth = config["window.outerWidth"];
+		const outerHeight = config["window.outerHeight"];
+		const screenX = config["window.screenX"];
+		const screenY = config["window.screenY"];
+		const hasPosition =
+			screenX !== null &&
+			screenX !== undefined &&
+			screenY !== null &&
+			screenY !== undefined;
+		if (pyTruthy(outerWidth) && pyTruthy(outerHeight)) {
+			const [x, width] = windowSwitchBounds(
+				Math.trunc(num(screenX || 0)),
+				Math.trunc(num(outerWidth)),
+				dpr,
+			);
+			const [y, height] = windowSwitchBounds(
+				Math.trunc(num(screenY || 0)),
+				Math.trunc(num(outerHeight)),
+				dpr,
+			);
+			launchArgs.push(`--window-size=${width},${height}`);
+			if (hasPosition) launchArgs.push(`--window-position=${x},${y}`);
+		} else if (hasPosition) {
+			launchArgs.push(
+				`--window-position=${Math.trunc(num(screenX))},${Math.trunc(num(screenY))}`,
+			);
+		}
+		if (languages && pyTruthy(languages)) {
+			launchArgs.push(`--lang=${languages[0]}`);
+			launchArgs.push(`--accept-lang=${languages.join(",")}`);
+			if (utilsDeps.osName() === "lin") {
+				// Chromium on Linux takes its UI locale from the environment.
+				env.LANGUAGE = languages[0].replaceAll("-", "_");
+			}
+		}
+		launchArgs = mergeListSwitches(launchArgs);
+
+		// ---- chromium_prefs ----------------------------------------------------
+		if (pyTruthy(chromium_prefs)) {
+			const userDataDir = passthrough.user_data_dir ?? passthrough.userDataDir;
+			if (!userDataDir) {
+				throw new ValueError(
+					"chromium_prefs are written to the profile, so they need a persistent context: pass " +
+						"persistent_context=True and user_data_dir=. For a non-persistent launch, use `args` " +
+						"(command-line switches) instead.",
+				);
+			}
+			writeChromiumPrefs(String(userDataDir), chromium_prefs as Config);
+		}
+
+		// ---- environment -------------------------------------------------------
+		if (ownedDisplay) {
+			const dpr = num(config["window.devicePixelRatio"] || 1);
+			const width = config["screen.width"] || config["window.outerWidth"];
+			const height = config["screen.height"] || config["window.outerHeight"];
+			if (width && height)
+				ownedDisplay.fit(Math.ceil(width * dpr), Math.ceil(height * dpr));
+			env.DISPLAY = await ownedDisplay.get();
+		}
+		if (debug) {
+			// Python pretty-prints with pprint(); the layout differs, the content
+			// does not.
+			utilsDeps.print("[DEBUG] Config:");
+			utilsDeps.print(
+				inspect(maskedConfig(config), { depth: null, sorted: true }),
+			);
+		}
+		Object.assign(env, getEnvVars(config, targetOs, browserBinary));
+
+		// ---- config sealing ----------------------------------------------------
+		const envSealFlag = ["1", "true", "yes"].includes(
+			String(launcherEnv.CRIMSON_SEAL_CONFIG ?? "")
+				.trim()
+				.toLowerCase(),
+		);
+		const shouldSeal =
+			seal_config !== undefined
+				? seal_config
+				: envSealFlag || Boolean(activeLease);
+		if (shouldSeal) {
+			if (!activeLease) {
+				throw new LicenseError(
+					"seal_config=true requires an active lease (pass lease, set CRIMSON_LEASE, " +
+						"or provide both licenseKey and licenseUrl).",
+				);
+			}
+			const { payload: leasePayload } = parseLease(activeLease);
+			const sealedEnv = sealConfigChunks(config, {
+				sealedKey: String(leasePayload.sealed_key ?? ""),
+				nonce: String(leasePayload.nonce ?? ""),
+			});
+			for (const key of Object.keys(env)) {
+				if (/^CRIMSON_CONFIG_\d+$/.test(key)) delete env[key];
+			}
+			Object.assign(env, sealedEnv);
+		}
+
+		// ---- automatic heartbeat plan (no background timer started here) -------
+		if (auto_heartbeat !== false && leaseResult !== null && activeLease) {
+			let resolvedLeaseFile: string;
+			let ownsLeaseFile: boolean;
+			if (targetLeaseFile) {
+				resolvedLeaseFile = String(targetLeaseFile);
+				ownsLeaseFile = false;
+			} else {
+				resolvedLeaseFile = createTempLeaseFile(activeLease);
+				env.CRIMSON_LEASE_FILE = resolvedLeaseFile;
+				ownsLeaseFile = true;
+			}
+			registerLeaseHeartbeatPlan({
+				licenseKey: effectiveLicenseKey,
+				licenseUrl: effectiveLicenseUrl,
+				leaseResult,
+				leaseFile: resolvedLeaseFile,
+				ownsLeaseFile,
+				...(effectivePubkey ? { pubkeyHex: effectivePubkey } : {}),
+			});
+		}
+
+		const ignored =
+			passthrough.ignore_default_args ?? passthrough.ignoreDefaultArgs;
+		delete passthrough.ignore_default_args;
+		delete passthrough.ignoreDefaultArgs;
+		const desktopIgnored: string[] = [];
+		const hostOs = utilsDeps.osName();
+		if (hostOs === "win" || hostOs === "mac") {
+			const explicitNoSandbox =
+				passthrough.chromium_sandbox === false ||
+				passthrough.chromiumSandbox === false ||
+				launchArgs.includes("--no-sandbox");
+			for (const flag of DESKTOP_OS_IGNORED_DEFAULT_ARGS) {
+				if (flag === "--no-sandbox" && explicitNoSandbox) continue;
+				if (!launchArgs.includes(flag)) desktopIgnored.push(flag);
+			}
+			// Platform-specific keyring switches unused on this OS.
+			const unusedKeyring =
+				hostOs === "win"
+					? ["--password-store=basic", "--use-mock-keychain"]
+					: ["--password-store=basic"];
+			for (const flag of unusedKeyring) {
+				if (!launchArgs.includes(flag)) desktopIgnored.push(flag);
+			}
+		}
+		const socks5Ignored: string[] = [];
+		if (socks5Host) {
+			for (const rule of [
+				`--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE ${socks5Host}"`,
+				`--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE ${socks5Host}`,
+			]) {
+				if (!launchArgs.includes(rule)) socks5Ignored.push(rule);
+			}
+		}
+		const ignoreDefaultArgs: true | string[] =
+			ignored === true
+				? true
+				: [
+						...new Set<string>([
+							...IGNORED_DEFAULT_ARGS,
+							...(headless === true ? PLAYWRIGHT_HEADLESS_IGNORED_ARGS : []),
+							...desktopIgnored,
+							...socks5Ignored,
+							...(ignored || []),
+						]),
+					];
+
+		if (ownedTunnel && browserProxy?.server) {
+			registerTunnelPlan(browserProxy.server, ownedTunnel);
+		}
+
+		return {
+			executablePath: browserBinary,
+			args: launchArgs,
+			env,
+			headless,
+			ignoreDefaultArgs,
+			...(pyTruthy(browserProxy) ? { proxy: browserProxy } : {}),
+			...passthrough,
+		};
+	} catch (error) {
+		await returnSeat?.();
+		if (ownedTunnel) {
+			await ownedTunnel.stop();
+		}
+		throw error;
 	}
-
-	const ignored =
-		passthrough.ignore_default_args ?? passthrough.ignoreDefaultArgs;
-	delete passthrough.ignore_default_args;
-	delete passthrough.ignoreDefaultArgs;
-	const ignoreDefaultArgs: true | string[] =
-		ignored === true
-			? true
-			: [
-					...new Set<string>([
-						...IGNORED_DEFAULT_ARGS,
-						...(headless === true ? [PLAYWRIGHT_HEADLESS_BLINK_SETTINGS] : []),
-						...(ignored || []),
-					]),
-				];
-
-	return {
-		executablePath: browserBinary,
-		args: launchArgs,
-		env,
-		headless,
-		ignoreDefaultArgs,
-		...(pyTruthy(browserProxy) ? { proxy: browserProxy } : {}),
-		...passthrough,
-	};
 }
 
 /**

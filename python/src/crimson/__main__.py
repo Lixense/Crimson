@@ -2,10 +2,12 @@
 CLI package manager for Crimson
 """
 
+import re
 from collections import Counter
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from os import environ
+from pathlib import Path
 from typing import Any, List, NoReturn, Optional, Tuple
 
 import requests
@@ -34,7 +36,6 @@ from .multiversion import (
     load_config,
     load_repo_cache,
     print_tree,
-    remove_incompatible_data,
     remove_version,
     save_config,
     save_repo_cache,
@@ -42,10 +43,13 @@ from .multiversion import (
 from .browser_pin import BrowserPin, effective_pin, load_pin
 from .pkgman import (
     INSTALL_DIR,
+    LAUNCHER_CONSTANTS,
+    OS_NAME,
     AvailableVersion,
     CrimsonFetcher,
     RepoConfig,
     Version,
+    download_archives,
     format_asset_date,
     incompatible_message,
     installed_verstr,
@@ -241,8 +245,20 @@ class CrimsonUpdate(CrimsonFetcher):
 
 
 @click.group()
+@click.version_option(package_name="crimsonbrowser", prog_name="crimson")
 def cli() -> None:
     pass
+
+
+@cli.command(name="login")
+def login():
+    """Activate a key or sign up for an email-verified free trial."""
+    from .licensing import LicenseError, terminal_login
+
+    try:
+        terminal_login()
+    except LicenseError as exc:
+        _fail(str(exc))
 
 
 @cli.command(name="sync")
@@ -267,18 +283,7 @@ def sync(spoof_os, spoof_arch):
     _do_sync(spoof_os=spoof_os, spoof_arch=spoof_arch)
 
 
-@cli.command(name="fetch")
-@click.argument("version", default=None, required=False)
-def fetch(version):
-    """
-    Install the active version, or a specific version
-
-    \b
-    Examples:
-      crimson fetch                         # install active version
-      crimson fetch official/152.0.7977.42-alpha.1  # install specific version
-    """
-    remove_incompatible_data()
+def _install_browser(version: Optional[str] = None) -> None:
     config = load_config()
     pin = None if version else effective_pin(config)
 
@@ -312,6 +317,74 @@ def fetch(version):
             rprint("Release not found (404). Asset may have been removed.", fg="red")
             _fail("Run 'crimson sync' to refresh available versions.")
         _fail(f"Error: {msg}")
+
+
+def _installed_languages(active: Path) -> List[str]:
+    # macOS stores Chromium strings inside versioned framework resources.
+    tags = {p.stem for p in (active / "locales").glob("*.pak") if p.is_file()}
+    frameworks = active / "Crimson.app/Contents/Frameworks"
+    tags.update(
+        p.parent.stem
+        for p in frameworks.glob("*.framework/Versions/*/Resources/*.lproj/locale.pak")
+        if p.is_file()
+    )
+    return sorted({
+        "en-US" if tag == "en" else tag.replace("_", "-")
+        for tag in tags
+        if re.fullmatch(r"[a-z]{2,3}(?:[-_](?:[A-Z]{2}|[0-9]{3}))?", tag)
+    })
+
+
+@cli.command(name="download")
+@click.argument("target", required=False, type=click.Choice([*LAUNCHER_CONSTANTS["downloadTargets"], "language"]))
+@click.argument("locale", required=False)
+@click.option("--output", "-o", type=click.Path(file_okay=False, path_type=Path), help="Save verified ZIPs without installing.")
+@click.option("--core-only", is_flag=True, help="Export only the browser ZIP, without the separate font pack.")
+def download(target, locale, output, core_only):
+    """Install locally, export another platform, or check bundled languages."""
+    from .multiversion import get_active_path
+
+    if locale and target != "language":
+        raise click.UsageError("A locale goes after 'download language'.")
+    if target == "language":
+        if output or core_only:
+            raise click.UsageError("Language resources are part of the local browser.")
+        active = get_active_path()
+        languages = _installed_languages(active) if active else LAUNCHER_CONSTANTS["browserLocales"]
+        if not active:
+            click.echo("Paired browser not installed. Run 'crimson download' to install it.")
+        if not languages:
+            _fail("No bundled language resources found.")
+        if not locale:
+            click.echo("Bundled languages: " + ", ".join(languages))
+            return
+        requested = locale.replace("_", "-").lower()
+        match = next((tag for tag in languages if tag.lower() == requested), None)
+        if not match:
+            _fail("Unknown language. Run 'crimson download language' to list bundled languages.")
+        label = "Already bundled" if active else "Included in the paired build"
+        click.echo(f"{label}: {match}. Use locale='{match}' at launch.")
+        return
+
+    host = (OS_NAME, RepoConfig.get_default().get_arch())
+    os_short, arch = LAUNCHER_CONSTANTS["downloadTargets"][target] if target else host
+    if not output and not core_only and (os_short, arch) == host:
+        _install_browser()
+        return
+    try:
+        download_archives(os_short, arch, output or Path("crimson-downloads"), core_only)
+    except Exception as exc:
+        _fail(f"Download failed: {exc}")
+
+
+cli.add_command(download, "install")
+
+
+@cli.command(name="fetch")
+@click.argument("version", default=None, required=False)
+def fetch(version):
+    """Install a browser version and provision optional runtime components."""
+    _install_browser(version)
     if ALLOW_GEOIP:
         download_mmdb()
     ensure_fpgen_model()
@@ -394,6 +467,8 @@ def _synced_build(
                 for v in latest_per_build(repo_data.get("versions", []))
                 if v.get("is_prerelease", False) == is_pre
             ]
+            if not latest and not config.get("channel") and not is_pre:
+                latest = latest_per_build(repo_data.get("versions", []))
             ver_data = latest[0] if latest else None
 
     if ver_data is None:
@@ -917,6 +992,131 @@ def test(url: Optional[str] = None, executable_path: Optional[str] = None) -> No
         if url:
             page.goto(url)
         page.pause()
+
+
+@cli.command(name="open")
+@click.option("--executable-path", default=None, help="Path to the Crimson executable")
+@click.option("--lease-file", default=None, help="Path to a Crimson license lease file")
+@click.option("--proxy", default=None, help="Proxy URL (http/https/socks5/anytls/wg/awg)")
+@click.option("--geoip/--no-geoip", default=False, help="Derive timezone/locale/geolocation/WebRTC from proxy exit IP")
+@click.option("--os", "target_os", default=None, type=click.Choice(["windows", "macos", "linux"]), help="Target OS identity")
+@click.option("--locale", default=None, help="Explicit locale tag(s), e.g. en-US")
+@click.option("--user-data-dir", default=None, help="Persistent profile directory")
+@click.option("--exclude-addon", "exclude_addons", multiple=True, help="Default addon name to exclude (repeatable)")
+@click.option("--humanize", is_flag=True, help="Enable humanized input hooks (Playwright mode only)")
+@click.option("--standalone", is_flag=True, help="Spawn Crimson directly without Playwright CDP pipe")
+@click.option("--headless", is_flag=True, help="Launch headless")
+@click.option("--debug", is_flag=True, help="Enable verbose browser logging")
+@click.argument("urls", nargs=-1)
+def open_cmd(
+    urls: Tuple[str, ...],
+    executable_path: Optional[str],
+    lease_file: Optional[str],
+    proxy: Optional[str],
+    geoip: bool,
+    target_os: Optional[str],
+    locale: Optional[str],
+    user_data_dir: Optional[str],
+    exclude_addons: Tuple[str, ...],
+    humanize: bool,
+    standalone: bool,
+    headless: bool,
+    debug: bool,
+) -> None:
+    """
+    Launch an interactive Crimson session and clean up any managed tunnel on close
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    from .licensing import (
+        discard_lease_heartbeat_plan,
+        start_lease_heartbeat,
+        take_lease_heartbeat_plan,
+    )
+    from .sync_api import Crimson, wait_until_closed
+    from .tunnels import discard_tunnel_plan, take_tunnel_plan
+    from .utils import launch_command_args, launch_options
+
+    temp_profile_dir: Optional[str] = None
+    if not user_data_dir:
+        # Avoid ChromeProcessSingleton IPC delegation in --standalone mode and
+        # ensure Playwright exits cleanly when the human closes the last tab.
+        temp_profile_dir = tempfile.mkdtemp(prefix="crimson-open-")
+        user_data_dir = temp_profile_dir
+
+    opts_kwargs: dict[str, Any] = {
+        "headless": headless,
+        "debug": debug,
+        "env": dict(environ),
+        "user_data_dir": user_data_dir,
+    }
+    if executable_path:
+        opts_kwargs["executable_path"] = executable_path
+    if lease_file:
+        opts_kwargs["lease_file"] = lease_file
+    if proxy:
+        opts_kwargs["proxy"] = proxy
+    if geoip:
+        opts_kwargs["geoip"] = True
+    if target_os:
+        opts_kwargs["os"] = target_os
+    if locale:
+        opts_kwargs["locale"] = locale
+    if exclude_addons:
+        opts_kwargs["exclude_addons"] = list(exclude_addons)
+
+    try:
+        if standalone:
+            if humanize:
+                _fail("--humanize requires Playwright mode (omit --standalone).")
+            built = launch_options(**opts_kwargs)
+            tunnel_plan = take_tunnel_plan(built)
+            heartbeat_plan = take_lease_heartbeat_plan(built)
+            heartbeat_cleanup = None
+            proc: Optional[subprocess.Popen[bytes]] = None
+            try:
+                cmd = [str(built["executable_path"]), *launch_command_args(built), *urls]
+                proc_env = {str(k): str(v) for k, v in (built.get("env") or {}).items() if v is not None}
+                if heartbeat_plan is not None:
+                    _, heartbeat_cleanup = start_lease_heartbeat(heartbeat_plan)
+                proc = subprocess.Popen(cmd, env=proc_env)  # nosec
+                try:
+                    rc = proc.wait()
+                except KeyboardInterrupt:
+                    proc.terminate()
+                    try:
+                        rc = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        rc = proc.wait()
+                if rc:
+                    raise SystemExit(rc)
+            finally:
+                if heartbeat_cleanup is not None:
+                    heartbeat_cleanup()
+                elif heartbeat_plan is not None:
+                    discard_lease_heartbeat_plan(heartbeat_plan)
+                discard_tunnel_plan(tunnel_plan)
+            return
+
+        if humanize:
+            opts_kwargs["humanize"] = True
+        opts_kwargs["persistent_context"] = True
+
+        with Crimson(**opts_kwargs) as handle:
+            page = handle.pages[0] if handle.pages else handle.new_page()
+            for idx, url in enumerate(urls):
+                p = page if idx == 0 else handle.new_page()
+                p.goto(url)
+            try:
+                wait_until_closed(handle, exit_when_no_pages=True)
+            except KeyboardInterrupt:
+                pass
+    finally:
+        if temp_profile_dir:
+            shutil.rmtree(temp_profile_dir, ignore_errors=True)
 
 
 @cli.command(name="server")
@@ -1641,6 +1841,291 @@ def profiles_import_cmd(
     rprint(f"Imported profile '{imported.profile_id}'", fg="green")
 
 
+@cli.command(name="proxy-check")
+@click.argument("proxy_or_file", required=False, default=None)
+@click.option("--pool", "pool_path", default=None, help="Rank a .txt proxy pool file concurrently and pick the cleanest exit")
+@click.option("--concurrency", default=8, show_default=True, type=int, help="Max concurrent probes in --pool mode")
+@click.option(
+    "--min-grade",
+    type=click.Choice(["A+", "A", "B", "C"]),
+    default="B",
+    show_default=True,
+    help="Minimum acceptable stealth grade in --pool mode",
+)
+@click.option("--top", default=None, type=int, help="Limit output to the top N ranked proxies in --pool mode")
+@click.option("--best", is_flag=True, help="Output only the single best eligible proxy in --pool mode")
+@click.option("--require-quic", is_flag=True, help="Require verified UDP/STUN QUIC relay support in --pool mode")
+@click.option(
+    "--os",
+    "target_os",
+    type=click.Choice(["windows", "macos", "linux"]),
+    default=None,
+    help="Target browser identity OS to verify against exit TCP stack (JA4T)",
+)
+@click.option("--country", "expected_country", default=None, help="Expected 2-letter ISO exit country (e.g. US, DE)")
+@click.option("--timeout", default=10.0, show_default=True, type=float, help="Probe timeout in seconds")
+@click.option("--probe-url", default=None, help="Custom exit-IP probe URL")
+@click.option("--stealth-url", default=None, help="Custom passive TCP/TLS fingerprint telemetry URL")
+@click.option("--no-stealth", is_flag=True, help="Skip passive TCP/TLS JA4T and split-RTT telemetry probe")
+@click.option("--no-intel", is_flag=True, help="Skip direct HTTPS IP reputation checks")
+@click.option("--ipapi-key", default=None, envvar="CRIMSON_IPAPI_IS_KEY", help="Optional ipapi.is API key (or CRIMSON_IPAPI_IS_KEY env var)")
+@click.option("--spur-token", default=None, envvar="CRIMSON_SPUR_TOKEN", help="Optional Spur v2 API token (or CRIMSON_SPUR_TOKEN env var)")
+@click.option("--synthient-key", default=None, envvar="CRIMSON_SYNTHIENT_KEY", help="Optional Synthient v4 API key (or CRIMSON_SYNTHIENT_KEY env var)")
+@click.option("--stun", "probe_udp_stun", is_flag=True, help="Also verify end-to-end UDP relay reachability via STUN")
+@click.option("--json", "as_json", is_flag=True, help="Output redacted diagnostic report as JSON")
+def proxy_check_cmd(
+    proxy_or_file: Optional[str],
+    pool_path: Optional[str],
+    concurrency: int,
+    min_grade: str,
+    top: Optional[int],
+    best: bool,
+    require_quic: bool,
+    target_os: Optional[str],
+    expected_country: Optional[str],
+    timeout: float,
+    probe_url: Optional[str],
+    stealth_url: Optional[str],
+    no_stealth: bool,
+    no_intel: bool,
+    ipapi_key: Optional[str],
+    spur_token: Optional[str],
+    synthient_key: Optional[str],
+    probe_udp_stun: bool,
+    as_json: bool,
+) -> None:
+    """
+    Grade a proxy URL or .txt proxy list for SOCKS5/UDP, JA4T OS match, and RTT ratio
+    """
+    import json
+    from pathlib import Path
+
+    from .support import parse_proxy_list_text, preflight_proxy, rank_proxies
+    from .tunnels import is_tunnel_proxy
+
+    if pool_path:
+        p_file = Path(pool_path.strip())
+        if not p_file.is_file():
+            if as_json:
+                click.echo(json.dumps({"ok": False, "error": f"Proxy pool file not found: {pool_path}"}, indent=2))
+                raise SystemExit(1)
+            _fail(f"Proxy pool file not found: {pool_path}")
+        try:
+            ranked = rank_proxies(
+                p_file,
+                target_os=target_os,
+                expected_country=expected_country,
+                min_grade=min_grade,  # type: ignore[arg-type]
+                require_quic=require_quic,
+                max_concurrency=max(1, concurrency),
+                top=1 if best else top,
+                timeout=timeout,
+                probe_url=probe_url,
+                stealth_probe_url=stealth_url,
+                probe_stealth=not no_stealth,
+                probe_udp_stun=bool(probe_udp_stun or require_quic),
+                probe_ip_intel=not no_intel,
+                ipapi_is_key=ipapi_key,
+                spur_token=spur_token,
+                synthient_key=synthient_key,
+            )
+        except Exception as exc:
+            if as_json:
+                click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                raise SystemExit(1)
+            _fail(f"Failed to rank proxy pool '{pool_path}': {exc}")
+
+        if best:
+            eligible_entries = [e for e in ranked if e.eligible]
+            winner = eligible_entries[0] if eligible_entries else None
+            if as_json:
+                click.echo(
+                    json.dumps(
+                        {
+                            "ok": winner is not None,
+                            "best": winner.to_dict() if winner is not None else None,
+                        },
+                        indent=2,
+                    )
+                )
+            elif winner is not None:
+                click.secho(
+                    f"[{winner.stealth_grade} {winner.stealth_score}/100] ",
+                    fg="green",
+                    bold=True,
+                    nl=False,
+                )
+                click.echo(f"{winner.proxy} (scheme={winner.recommended_scheme}, rtt~{winner.result.estimated_rtt_ms}ms)")
+            else:
+                rprint("No eligible proxies matched pool criteria.", fg="red")
+            if winner is None:
+                raise SystemExit(1)
+            return
+
+        eligible_count = sum(1 for e in ranked if e.eligible)
+        if as_json:
+            grade_counts: Counter[str] = Counter(e.stealth_grade for e in ranked)
+            click.echo(
+                json.dumps(
+                    {
+                        "ok": eligible_count > 0,
+                        "total": len(ranked),
+                        "eligible": eligible_count,
+                        "rejected": len(ranked) - eligible_count,
+                        "grades": dict(grade_counts),
+                        "results": [e.to_dict() for e in ranked],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            for e in ranked:
+                color = "green" if e.eligible and e.stealth_grade in ("A+", "A") else ("yellow" if e.eligible else "red")
+                status_tag = "ELIGIBLE" if e.eligible else f"REJECT:{','.join(e.reject_reasons)}"
+                click.secho(f"#{e.rank} [{e.stealth_grade} {e.stealth_score}/100] ", fg=color, bold=True, nl=False)
+                click.echo(
+                    f"{e.proxy} | {status_tag} | rtt~{e.result.estimated_rtt_ms or '-'}ms | "
+                    f"quic={'yes' if e.result.supports_quic is True else ('no' if e.result.supports_quic is False else '-')}"
+                )
+        if eligible_count == 0:
+            raise SystemExit(1)
+        return
+
+    if not proxy_or_file or not proxy_or_file.strip():
+        _fail("Provide a proxy URL, a .txt proxy list file, or --pool <path>.")
+
+    raw_arg = proxy_or_file.strip()
+    candidate_path = Path(raw_arg)
+    is_file = False
+    if "://" not in raw_arg and not is_tunnel_proxy(raw_arg) and (candidate_path.is_file() or raw_arg.lower().endswith(".txt")):
+        if not candidate_path.is_file():
+            if as_json:
+                click.echo(json.dumps({"ok": False, "error": f"Proxy list file not found: {raw_arg}"}, indent=2))
+                raise SystemExit(1)
+            _fail(f"Proxy list file not found: {raw_arg}")
+        is_file = True
+        try:
+            proxies = parse_proxy_list_text(candidate_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            if as_json:
+                click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                raise SystemExit(1)
+            _fail(f"Failed to read proxy list '{raw_arg}': {exc}")
+        if not proxies:
+            if as_json:
+                click.echo(json.dumps({"ok": False, "error": "Proxy list file contains no proxy entries", "results": []}, indent=2))
+                raise SystemExit(1)
+            _fail("Proxy list file contains no proxy entries.")
+    else:
+        proxies = [raw_arg]
+
+    results = []
+    for item in proxies:
+        res = preflight_proxy(
+            item,
+            timeout=timeout,
+            expected_country=expected_country,
+            probe_url=probe_url,
+            probe_socks5=True,
+            probe_stealth=not no_stealth,
+            target_os=target_os,
+            stealth_probe_url=stealth_url,
+            probe_udp_stun=probe_udp_stun,
+            probe_ip_intel=not no_intel,
+            ipapi_is_key=ipapi_key,
+            spur_token=spur_token,
+            synthient_key=synthient_key,
+        )
+        results.append(res.to_dict())
+
+    all_ok = all(bool(r.get("ok")) for r in results)
+    if as_json:
+        if not is_file and len(results) == 1:
+            click.echo(json.dumps(results[0], indent=2))
+        else:
+            grade_counts: Counter[str] = Counter(str(r.get("stealth_grade") or "ungraded") for r in results)
+            click.echo(
+                json.dumps(
+                    {
+                        "ok": all_ok,
+                        "total": len(results),
+                        "passed": sum(1 for r in results if r.get("ok")),
+                        "failed": sum(1 for r in results if not r.get("ok")),
+                        "grades": dict(grade_counts),
+                        "results": results,
+                    },
+                    indent=2,
+                )
+            )
+        if not all_ok:
+            raise SystemExit(1)
+        return
+
+    for idx, r in enumerate(results):
+        if idx > 0:
+            click.echo()
+        grade = r.get("stealth_grade") or ("OK" if r.get("ok") else "F")
+        grade_color = (
+            "green"
+            if grade in ("A+", "A", "OK")
+            else ("yellow" if grade == "B" else "red")
+        )
+        click.secho(f"[{grade}] ", fg=grade_color, bold=True, nl=False)
+        click.echo(f"{r.get('proxy') or '(invalid proxy)'}")
+        if r.get("ok"):
+            loc = r.get("country") or "-"
+            if r.get("timezone"):
+                loc = f"{loc} ({r['timezone']})"
+            udp_state = (
+                "yes"
+                if r.get("supports_udp") is True
+                else ("no" if r.get("supports_udp") is False else "untested")
+            )
+            s5_state = (
+                "yes"
+                if r.get("supports_socks5") is True
+                else ("no" if r.get("supports_socks5") is False else "untested")
+            )
+            click.echo(
+                f"  Exit IP: {r.get('exit_ip')} | Location: {loc} | Latency: {r.get('latency_ms')}ms "
+                f"(network_profile={r.get('network_profile')})"
+            )
+            click.echo(
+                f"  Transport: scheme={r.get('scheme')} | SOCKS5={s5_state} | UDP ASSOCIATE={udp_state}"
+                + (f" | QUIC/STUN={'yes' if r.get('supports_quic') else 'no'}" if r.get("supports_quic") is not None else "")
+            )
+            if not no_stealth:
+                ratio_txt = f"{r['rtt_ratio']:.2f}" if isinstance(r.get("rtt_ratio"), (int, float)) else "-"
+                tcp_txt = f"{r['tcp_rtt_ms']}ms" if r.get("tcp_rtt_ms") is not None else "-"
+                tls_txt = f"{r['tls_rtt_ms']}ms" if r.get("tls_rtt_ms") is not None else "-"
+                mismatch_txt = (
+                    "MISMATCH"
+                    if r.get("ja4t_mismatch") is True
+                    else ("match" if r.get("ja4t_mismatch") is False else "unknown")
+                )
+                click.echo(
+                    f"  Stealth: exit_tcp_os={r.get('exit_tcp_os') or 'unknown'} "
+                    f"(target_os={r.get('target_os') or '-'}, {mismatch_txt}) | "
+                    f"TCP RTT={tcp_txt}, TLS RTT={tls_txt}, Ratio={ratio_txt}"
+                )
+            rep = r.get("ip_reputation")
+            if isinstance(rep, dict) and rep.get("sources"):
+                flags_txt = ",".join(rep.get("flags") or []) or "clean"
+                risk_txt = f"{rep['risk_score']}/100" if rep.get("risk_score") is not None else "-"
+                click.echo(
+                    f"  Intel: {flags_txt} | risk={risk_txt} | sources={','.join(rep['sources'])}"
+                )
+            for rec in r.get("recommendations") or []:
+                rprint(f"  Action: {rec}", fg="yellow")
+        else:
+            rprint(f"  Error ({r.get('error_code')}): {r.get('diagnosis')}", fg="red")
+            if r.get("remediation"):
+                click.echo(f"  Action: {r['remediation']}")
+
+    if not all_ok:
+        raise SystemExit(1)
+
+
 @cli.command(name="manager")
 @click.option("--host", default="127.0.0.1", show_default=True, help="Bind address (loopback by default)")
 @click.option("--port", default=8765, show_default=True, type=int, help="TCP port to listen on")
@@ -1671,6 +2156,12 @@ def manager_cmd(
     except Exception as exc:
         _fail(f"Failed to start Crimson Manager: {exc}")
 
+    if allow_remote:
+        rprint(
+            "Warning: --allow-remote exposes the Manager UI without TLS or user auth; "
+            "place it behind a reverse proxy with authentication.",
+            fg="yellow",
+        )
     rprint(f"Crimson Customer & Profile Manager listening on {server.url}", fg="green")
     click.echo("Press Ctrl+C to stop.")
     if open_browser:
@@ -1681,6 +2172,224 @@ def manager_cmd(
         pass
     finally:
         server.close()
+
+
+@cli.command(name="record")
+@click.argument("url", required=False, default=None)
+@click.option("-o", "--output", default=None, help="Output JSON path (defaults to recording.json when --bundle-dir is omitted)")
+@click.option("--bundle-dir", default=None, help="Optional AutomatiQ-style directory bundle path")
+@click.option("--executable-path", default=None, help="Path to the Crimson executable")
+@click.option("--lease-file", default=None, help="Path to a Crimson license lease file")
+@click.option("--proxy", default=None, help="Proxy URL (http/https/socks5/anytls/wg/awg)")
+@click.option("--geoip/--no-geoip", default=False, help="Derive timezone/locale/geolocation/WebRTC from proxy exit IP")
+@click.option("--os", "target_os", default=None, type=click.Choice(["windows", "macos", "linux"]), help="Target OS identity")
+@click.option("--locale", default=None, help="Explicit locale tag(s), e.g. en-US")
+@click.option("--user-data-dir", default=None, help="Persistent profile directory")
+@click.option("--headless", is_flag=True, help="Launch headless")
+@click.option("--no-redact-passwords", is_flag=True, help="Store raw password input values instead of [REDACTED]")
+@click.option("--no-redact-secrets", is_flag=True, help="Store raw Authorization/Cookie headers and secret JSON/form keys")
+@click.option("--max-body-bytes", default=262_144, show_default=True, type=int, help="Maximum captured HTTP/WS payload bytes per entry")
+def record_cmd(
+    url: Optional[str],
+    output: Optional[str],
+    bundle_dir: Optional[str],
+    executable_path: Optional[str],
+    lease_file: Optional[str],
+    proxy: Optional[str],
+    geoip: bool,
+    target_os: Optional[str],
+    locale: Optional[str],
+    user_data_dir: Optional[str],
+    headless: bool,
+    no_redact_passwords: bool,
+    no_redact_secrets: bool,
+    max_body_bytes: int,
+) -> None:
+    """
+    Record user actions, correlated HTTP requests, and WebSockets to JSON (crimson.recording.v1)
+    """
+    import shutil
+    import tempfile
+
+    from .recorder import CrimsonRecorder
+    from .sync_api import Crimson, wait_until_closed
+
+    out_path = output if (output is not None or bundle_dir is not None) else "recording.json"
+    temp_profile_dir: Optional[str] = None
+    if not user_data_dir:
+        temp_profile_dir = tempfile.mkdtemp(prefix="crimson-record-")
+        user_data_dir = temp_profile_dir
+
+    opts_kwargs: dict[str, Any] = {
+        "headless": headless,
+        "env": dict(environ),
+        "user_data_dir": user_data_dir,
+        "persistent_context": True,
+    }
+    if executable_path:
+        opts_kwargs["executable_path"] = executable_path
+    if lease_file:
+        opts_kwargs["lease_file"] = lease_file
+    if proxy:
+        opts_kwargs["proxy"] = proxy
+    if geoip:
+        opts_kwargs["geoip"] = True
+    if target_os:
+        opts_kwargs["os"] = target_os
+    if locale:
+        opts_kwargs["locale"] = locale
+
+    data: Optional[dict[str, Any]] = None
+    try:
+        with Crimson(**opts_kwargs) as handle:
+            recorder = CrimsonRecorder(
+                handle,
+                output=out_path,
+                bundle_dir=bundle_dir,
+                redact_passwords=not no_redact_passwords,
+                redact_secrets=not no_redact_secrets,
+                max_body_bytes=max_body_bytes,
+                target_os=target_os,
+            )
+            try:
+                if url:
+                    recorder.start_page().goto(url)
+                else:
+                    recorder.start()
+                rprint("Recording started. Close the browser window or press Ctrl+C to save.", fg="green")
+                try:
+                    wait_until_closed(handle, exit_when_no_pages=True)
+                except KeyboardInterrupt:
+                    pass
+            finally:
+                data = recorder.stop()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if temp_profile_dir:
+            shutil.rmtree(temp_profile_dir, ignore_errors=True)
+
+    if data is not None:
+        summary = data.get("summary") or {}
+        dest_parts = []
+        if out_path:
+            dest_parts.append(out_path)
+        if bundle_dir:
+            dest_parts.append(bundle_dir)
+        rprint(
+            f"Saved recording ({summary.get('total_steps', 0)} steps, "
+            f"{summary.get('total_requests', 0)} requests, "
+            f"{summary.get('websocket_frames', 0)} WS frames) -> {', '.join(dest_parts)}",
+            fg="green",
+        )
+
+
+@cli.command(name="replay")
+@click.argument("recording_path")
+@click.option("--executable-path", default=None, help="Path to the Crimson executable")
+@click.option("--lease-file", default=None, help="Path to a Crimson license lease file")
+@click.option("--proxy", default=None, help="Proxy URL (http/https/socks5/anytls/wg/awg)")
+@click.option("--geoip/--no-geoip", default=False, help="Derive timezone/locale/geolocation/WebRTC from proxy exit IP")
+@click.option("--os", "target_os", default=None, type=click.Choice(["windows", "macos", "linux"]), help="Target OS identity")
+@click.option("--locale", default=None, help="Explicit locale tag(s), e.g. en-US")
+@click.option("--headless", is_flag=True, help="Launch headless")
+@click.option("--no-humanize", is_flag=True, help="Disable humanized input during replay")
+@click.option("--var", "vars_kv", multiple=True, help="Override template/redacted variable as KEY=VALUE (repeatable)")
+@click.option("--timeout-ms", default=10_000, show_default=True, type=int, help="Per-step locator timeout in milliseconds")
+@click.option("--step-delay-ms", default=150, show_default=True, type=int, help="Delay between replayed steps in milliseconds")
+@click.option("--strict", is_flag=True, help="Fail immediately on the first missing selector or redacted variable")
+def replay_cmd(
+    recording_path: str,
+    executable_path: Optional[str],
+    lease_file: Optional[str],
+    proxy: Optional[str],
+    geoip: bool,
+    target_os: Optional[str],
+    locale: Optional[str],
+    headless: bool,
+    no_humanize: bool,
+    vars_kv: Tuple[str, ...],
+    timeout_ms: int,
+    step_delay_ms: int,
+    strict: bool,
+) -> None:
+    """
+    Replay a crimson.recording.v1 JSON file or bundle directory
+    """
+    import json
+
+    from .recorder import replay_recording
+    from .sync_api import Crimson
+
+    variables: dict[str, str] = {}
+    for item in vars_kv:
+        if "=" not in item:
+            _fail(f"Invalid --var entry {item!r}; expected KEY=VALUE.")
+        k, v = item.split("=", 1)
+        variables[k] = v
+
+    opts_kwargs: dict[str, Any] = {
+        "headless": headless,
+        "env": dict(environ),
+        "humanize": not no_humanize,
+    }
+    if executable_path:
+        opts_kwargs["executable_path"] = executable_path
+    if lease_file:
+        opts_kwargs["lease_file"] = lease_file
+    if proxy:
+        opts_kwargs["proxy"] = proxy
+    if geoip:
+        opts_kwargs["geoip"] = True
+    if target_os:
+        opts_kwargs["os"] = target_os
+    if locale:
+        opts_kwargs["locale"] = locale
+
+    with Crimson(**opts_kwargs) as browser:
+        context = browser.new_context()
+        result = replay_recording(
+            context,
+            recording_path,
+            humanize=not no_humanize,
+            variables=variables,
+            timeout_ms=timeout_ms,
+            step_delay_ms=step_delay_ms,
+            strict=strict,
+        )
+    click.echo(json.dumps(result, indent=2))
+    if not result.get("ok"):
+        raise SystemExit(1)
+
+
+@cli.command(name="codegen")
+@click.argument("recording_path")
+@click.option("--lang", type=click.Choice(["python", "typescript"]), default="python", show_default=True, help="Target language")
+@click.option("-o", "--output", default=None, help="Write generated script to this path (prints to stdout when omitted)")
+def codegen_cmd(
+    recording_path: str,
+    lang: str,
+    output: Optional[str],
+) -> None:
+    """
+    Compile a crimson.recording.v1 recording into a standalone crimsonbrowser script
+    """
+    from pathlib import Path
+
+    from .recorder import generate_script
+
+    try:
+        code = generate_script(recording_path, lang=lang)  # type: ignore[arg-type]
+    except Exception as exc:
+        _fail(f"Codegen failed: {exc}")
+
+    if output:
+        dest = Path(output)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(code, encoding="utf-8")
+        rprint(f"Generated {lang} script -> {dest}", fg="green")
+    else:
+        click.echo(code, nl=False)
 
 
 if __name__ == "__main__":

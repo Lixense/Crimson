@@ -329,6 +329,10 @@ def _check_fonts(binary_path: Optional[Path]) -> DoctorCheck:
 
     fonts_dir = build_file(binary_path, "fonts")
     fontconfig_dir = build_file(binary_path, "fontconfig")
+    if not fonts_dir.is_dir():
+        cached_fonts = INSTALL_DIR / "fonts-cache" / OS_NAME / "fonts"
+        if cached_fonts.is_dir():
+            fonts_dir = cached_fonts
     total_fonts = 0
     per_os: Dict[str, int] = {}
 

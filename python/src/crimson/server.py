@@ -1,4 +1,5 @@
 import re
+import os
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,16 @@ from crimson.gpudisplay import GpuDisplay, prove_gpu
 from crimson.humanize import driven_channels
 from crimson.licensing import (
     LeaseHeartbeatPlan,
+    browser_launch_options,
+    browser_environment,
     discard_lease_heartbeat_plan,
     start_lease_heartbeat,
     take_lease_heartbeat_plan,
+)
+from crimson.tunnels import (
+    WireGuardTunnel,
+    discard_tunnel_plan,
+    take_tunnel_plan,
 )
 from crimson.utils import launch_options, start_virtual_display
 from camoucore.virtdisplay import VirtualDisplay
@@ -87,7 +95,8 @@ def launch_server(**kwargs) -> NoReturn:
     try:
         config = launch_options(**kwargs)
         lease_plan = take_lease_heartbeat_plan(config) if kwargs.get('auto_heartbeat') is not False else None
-        _serve(config, virtual_display, lease_plan=lease_plan)
+        tunnel_plan = take_tunnel_plan(config)
+        _serve(config, virtual_display, lease_plan=lease_plan, tunnel_plan=tunnel_plan)
     finally:
         if virtual_display:
             virtual_display.kill()
@@ -124,6 +133,7 @@ def _serve(
     virtual_display: Optional[VirtualDisplay] = None,
     *,
     lease_plan: Optional[LeaseHeartbeatPlan] = None,
+    tunnel_plan: Optional[WireGuardTunnel] = None,
 ) -> NoReturn:
     """Run launchServer.js with `config` until the Node process exits."""
     from .widevine import maybe_ensure_widevine_for_launch
@@ -137,7 +147,7 @@ def _serve(
         nodejs = get_nodejs()
         gpu_display = virtual_display if isinstance(virtual_display, GpuDisplay) else None
 
-        data = orjson.dumps(to_camel_case_dict(config))
+        data = orjson.dumps(to_camel_case_dict(browser_launch_options(config)))
 
         # The Playwright driver's package directory, which bundles playwright-core.
         driver_package = Path(nodejs).parent / "package"
@@ -152,9 +162,11 @@ def _serve(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE if gpu_display else None,
             text=True,
+            env=browser_environment(os.environ, inherited=True),
         )
     except BaseException:
         discard_lease_heartbeat_plan(lease_plan)
+        discard_tunnel_plan(tunnel_plan)
         raise
 
     # Send one newline-delimited configuration frame, then keep the pipe open.
@@ -212,6 +224,7 @@ def _serve(
             lease_cleanup()
         elif lease_plan is not None:
             discard_lease_heartbeat_plan(lease_plan)
+        discard_tunnel_plan(tunnel_plan)
 
     # Add an explicit exception to satisfy the NoReturn type hint.
     raise RuntimeError(

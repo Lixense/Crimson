@@ -35,7 +35,6 @@ import { FileNotFoundError } from "./exceptions.js";
 import {
 	BROWSERS_DIR,
 	type CachedVersion,
-	COMPAT_FLAG,
 	CONFIG_FILE,
 	findInstall,
 	getActivePath,
@@ -53,17 +52,23 @@ import {
 	saveConfig,
 	saveRepoCache,
 } from "./multiversion.js";
-import { INSTALL_DIR, rprint, style } from "./paths.js";
+import {
+	INSTALL_DIR,
+	LAUNCHER_CONSTANTS,
+	OS_NAME,
+	rprint,
+	style,
+} from "./paths.js";
 import {
 	AvailableVersion,
 	CrimsonFetcher,
+	downloadArchives,
 	formatAssetDate,
 	type IncompatibleBuild,
 	incompatibleMessage,
 	installedPackageVersion,
 	installedVerStr,
 	interfaceSupported,
-	LOCK_FILENAME,
 	listAvailableVersions,
 	RepoConfig,
 	resolvedPlaywrightVersionRaw,
@@ -501,9 +506,12 @@ async function syncedBuild(
 		repo = repoData(cache, repoName);
 		if (repo) {
 			const isPre = ctype === "prerelease";
-			const latest = latestPerBuild(repo.versions ?? []).filter(
+			let latest = latestPerBuild(repo.versions ?? []).filter(
 				(v) => (v.is_prerelease ?? false) === isPre,
 			);
+			if (!latest.length && !config.channel && !isPre) {
+				latest = latestPerBuild(repo.versions ?? []);
+			}
 			verData = latest[0] ?? null;
 		}
 	}
@@ -590,6 +598,14 @@ const program = new Command();
 program.name("crimson").version(LIBRARY_VERSION);
 
 program
+	.command("login")
+	.description("Activate a key or sign up for an email-verified free trial")
+	.action(async () => {
+		const { terminalLogin } = await import("./licensing.js");
+		await terminalLogin();
+	});
+
+program
 	.command("sync")
 	.description("Sync available versions from remote repositories")
 	.addOption(
@@ -613,72 +629,149 @@ program
 		);
 	});
 
+async function installBrowser(version?: string): Promise<void> {
+	const config = loadConfig();
+	const pin = version ? null : effectivePin(config);
+
+	let repoName: string | null = null;
+	let spec: string | null = null;
+	let tag: string | null = null;
+	if (version) {
+		const parts = version.toLowerCase().split("/");
+		if (parts.length === 1) {
+			repoName = RepoConfig.getDefaultName();
+			spec = parts[0];
+		} else if (parts.length === 2 || parts.length === 3) {
+			repoName = parts[0];
+			spec = parts[parts.length - 1];
+		} else {
+			fail(
+				"Format: version-build, repo/version-build, or repo/channel/version-build",
+			);
+		}
+		spec = spec.replace(/^v+/, "");
+		tag = `v${spec}`;
+	} else if (pin) {
+		// This library release pairs with exactly one browser build.
+		repoName = pin.repoName;
+		spec = pinSpec(pin);
+		tag = pin.tag;
+	}
+
+	const [repoConfig, selected] =
+		(repoName && spec && tag && (await taggedBuild(repoName, tag, spec))) ||
+		(await syncedBuild(config, repoName, spec, pin));
+	try {
+		const updater = await new CrimsonUpdate(repoConfig, selected).init();
+		// The paired build is what this release was tested with; installing
+		// it needs no "this is a prerelease" confirmation even when it is one.
+		await updater.update(false, pin !== null);
+	} catch (e) {
+		if (e instanceof CommandFailed) throw e;
+		const msg = errorMessage(e);
+		if (msg.includes("404") || msg.includes("Not Found")) {
+			rprint("Release not found (404). Asset may have been removed.", "red");
+			fail("Run 'crimson sync' to refresh available versions.");
+		}
+		fail(`Error: ${msg}`);
+	}
+}
+
+const targets = LAUNCHER_CONSTANTS.downloadTargets;
+program
+	.command("download")
+	.alias("install")
+	.description(
+		"Install locally, export another platform, or check bundled languages",
+	)
+	.addArgument(
+		new Argument("[target]").choices([...Object.keys(targets), "language"]),
+	)
+	.argument("[locale]", "Bundled language to check, e.g. fr")
+	.option("-o, --output <directory>", "Save verified ZIPs without installing")
+	.option(
+		"--core-only",
+		"Export only the browser ZIP, without the separate font pack",
+	)
+	.action(
+		async (
+			target?: string,
+			locale?: string,
+			opts: { output?: string; coreOnly?: boolean } = {},
+		) => {
+			if (locale && target !== "language")
+				fail("A locale goes after 'download language'.");
+			if (target === "language") {
+				if (opts.output || opts.coreOnly)
+					fail("Language resources are part of the local browser.");
+				const active = getActivePath();
+				if (!active)
+					echo(
+						"Paired browser not installed. Run 'crimson download' to install it.",
+					);
+				const tags = new Set<string>(
+					active ? [] : LAUNCHER_CONSTANTS.browserLocales,
+				);
+				if (active)
+					for (const pack of fs.globSync(
+						[
+							"locales/*.pak",
+							"Crimson.app/Contents/Frameworks/*.framework/Versions/*/Resources/*.lproj/locale.pak",
+						],
+						{ cwd: active },
+					)) {
+						if (!fs.statSync(path.join(active, pack)).isFile()) continue;
+						const tag = pack.endsWith("locale.pak")
+							? path.basename(path.dirname(pack), ".lproj")
+							: path.basename(pack, ".pak");
+						if (/^[a-z]{2,3}(?:[-_](?:[A-Z]{2}|[0-9]{3}))?$/.test(tag))
+							tags.add(tag === "en" ? "en-US" : tag.replace("_", "-"));
+					}
+				if (!tags.size) fail("No bundled language resources found.");
+				if (!locale) {
+					echo(`Bundled languages: ${[...tags].sort().join(", ")}`);
+					return;
+				}
+				const requested = locale.replace("_", "-").toLowerCase();
+				const match = [...tags].find((tag) => tag.toLowerCase() === requested);
+				if (!match)
+					fail(
+						"Unknown language. Run 'crimson download language' to list bundled languages.",
+					);
+				const label = active
+					? "Already bundled"
+					: "Included in the paired build";
+				echo(`${label}: ${match}. Use locale: '${match}' at launch.`);
+				return;
+			}
+			const nativeArch = RepoConfig.getDefault().getArch();
+			const [os, arch] = target ? targets[target] : [OS_NAME, nativeArch];
+			if (
+				!opts.output &&
+				!opts.coreOnly &&
+				os === OS_NAME &&
+				arch === nativeArch
+			) {
+				await installBrowser();
+				return;
+			}
+			await downloadArchives(
+				os,
+				arch,
+				opts.output ?? "crimson-downloads",
+				!!opts.coreOnly,
+			);
+		},
+	);
+
 program
 	.command("fetch")
-	.description("Install the active version, or a specific version")
+	.description(
+		"Install a browser version and provision optional runtime components",
+	)
 	.argument("[version]", "e.g. official/152.0.7977.42-alpha.1")
 	.action(async (version?: string) => {
-		// Clean up an incompatible old data directory (ignoring active download lock)
-		if (fs.existsSync(INSTALL_DIR) && !fs.existsSync(COMPAT_FLAG)) {
-			const entries = fs
-				.readdirSync(INSTALL_DIR)
-				.filter((name) => name !== LOCK_FILENAME);
-			if (entries.length > 0) {
-				rprint("Cleaning old data...", "yellow");
-				for (const entry of entries) {
-					fs.rmSync(path.join(INSTALL_DIR, entry), {
-						recursive: true,
-						force: true,
-					});
-				}
-			}
-		}
-
-		const config = loadConfig();
-		const pin = version ? null : effectivePin(config);
-
-		let repoName: string | null = null;
-		let spec: string | null = null;
-		let tag: string | null = null;
-		if (version) {
-			const parts = version.toLowerCase().split("/");
-			if (parts.length === 1) {
-				repoName = RepoConfig.getDefaultName();
-				spec = parts[0];
-			} else if (parts.length === 2 || parts.length === 3) {
-				repoName = parts[0];
-				spec = parts[parts.length - 1];
-			} else {
-				fail(
-					"Format: version-build, repo/version-build, or repo/channel/version-build",
-				);
-			}
-			spec = spec.replace(/^v+/, "");
-			tag = `v${spec}`;
-		} else if (pin) {
-			// This library release pairs with exactly one browser build.
-			repoName = pin.repoName;
-			spec = pinSpec(pin);
-			tag = pin.tag;
-		}
-
-		const [repoConfig, selected] =
-			(repoName && spec && tag && (await taggedBuild(repoName, tag, spec))) ||
-			(await syncedBuild(config, repoName, spec, pin));
-		try {
-			const updater = await new CrimsonUpdate(repoConfig, selected).init();
-			// The paired build is what this release was tested with; installing
-			// it needs no "this is a prerelease" confirmation even when it is one.
-			await updater.update(false, pin !== null);
-		} catch (e) {
-			if (e instanceof CommandFailed) throw e;
-			const msg = errorMessage(e);
-			if (msg.includes("404") || msg.includes("Not Found")) {
-				rprint("Release not found (404). Asset may have been removed.", "red");
-				fail("Run 'crimson sync' to refresh available versions.");
-			}
-			fail(`Error: ${msg}`);
-		}
+		await installBrowser(version);
 		if (allowGeoip()) {
 			await downloadMmdb();
 		}
@@ -1169,7 +1262,6 @@ program
 		const { Crimson } = await import("./sync_api.js");
 		const browser = await Crimson({
 			headless: false,
-			env: process.env as Record<string, string>,
 			executable_path: executablePath,
 		});
 		try {
@@ -1180,6 +1272,382 @@ program
 			await page.pause();
 		} finally {
 			await browser.close();
+		}
+	});
+
+program
+	.command("open")
+	.description(
+		"Launch an interactive Crimson session and clean up any managed tunnel on close",
+	)
+	.argument("[urls...]")
+	.option("--executable-path <path>", "Path to the Crimson executable")
+	.option("--lease-file <path>", "Path to a Crimson license lease file")
+	.option("--proxy <url>", "Proxy URL (http/https/socks5/anytls/wg/awg)")
+	.option(
+		"--geoip",
+		"Derive timezone/locale/geolocation/WebRTC from proxy exit IP",
+	)
+	.option("--os <os>", "Target OS identity (windows, macos, linux)")
+	.option("--locale <locale>", "Explicit locale tag(s), e.g. en-US")
+	.option("--user-data-dir <dir>", "Persistent profile directory")
+	.option(
+		"--exclude-addon <name>",
+		"Default addon name to exclude (repeatable)",
+		(val: string, acc: string[]) => [...acc, val],
+		[] as string[],
+	)
+	.option("--humanize", "Enable humanized input hooks (Playwright mode only)")
+	.option("--standalone", "Spawn Crimson directly without Playwright CDP pipe")
+	.option("--headless", "Launch headless")
+	.option("--debug", "Enable verbose browser logging")
+	.action(async (urls: string[], opts: Record<string, any>) => {
+		const { spawn } = await import("node:child_process");
+		const os = await import("node:os");
+		const {
+			discardLeaseHeartbeatPlan,
+			startLeaseHeartbeat,
+			takeLeaseHeartbeatPlan,
+		} = await import("./licensing.js");
+		const { Crimson, waitUntilClosed } = await import("./sync_api.js");
+		const { discardTunnelPlan, takeTunnelPlan } = await import("./tunnels.js");
+		const { launchCommandArgs, launchOptions } = await import("./utils.js");
+
+		let tempProfileDir: string | null = null;
+		let userDataDir: string | undefined = opts.userDataDir;
+		if (!userDataDir) {
+			// Avoid ChromeProcessSingleton IPC delegation in --standalone mode and
+			// ensure Playwright exits cleanly when the human closes the last tab.
+			tempProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-open-"));
+			userDataDir = tempProfileDir;
+		}
+
+		const launchKwargs: Record<string, any> = {
+			headless: Boolean(opts.headless),
+			debug: Boolean(opts.debug),
+			user_data_dir: userDataDir,
+		};
+		if (opts.executablePath) launchKwargs.executable_path = opts.executablePath;
+		if (opts.leaseFile) launchKwargs.lease_file = opts.leaseFile;
+		if (opts.proxy) launchKwargs.proxy = opts.proxy;
+		if (opts.geoip) launchKwargs.geoip = true;
+		if (opts.os) launchKwargs.os = opts.os;
+		if (opts.locale) launchKwargs.locale = opts.locale;
+		if (Array.isArray(opts.excludeAddon) && opts.excludeAddon.length > 0) {
+			launchKwargs.exclude_addons = opts.excludeAddon;
+		}
+
+		try {
+			if (opts.standalone) {
+				if (opts.humanize) {
+					rprint(
+						"--humanize requires Playwright mode (omit --standalone).",
+						"red",
+					);
+					process.exit(1);
+				}
+				const built = await launchOptions(launchKwargs);
+				const tunnelPlan = takeTunnelPlan(built);
+				const heartbeatPlan = takeLeaseHeartbeatPlan(built);
+				let heartbeatCleanup: (() => Promise<void>) | null = null;
+				try {
+					const cmdArgs = [...launchCommandArgs(built), ...urls];
+					const env: Record<string, string> = {};
+					for (const [k, v] of Object.entries(built.env ?? {})) {
+						if (v !== undefined && v !== null) env[k] = String(v);
+					}
+					if (heartbeatPlan) {
+						const started = await startLeaseHeartbeat(heartbeatPlan);
+						heartbeatCleanup = started.cleanup;
+					}
+					const child = spawn(String(built.executablePath), cmdArgs, {
+						env,
+						stdio: "inherit",
+					});
+					const onSigInt = () => {
+						child.kill("SIGTERM");
+					};
+					process.once("SIGINT", onSigInt);
+					const exitCode = await new Promise<number>((resolve, reject) => {
+						child.once("error", reject);
+						child.once("exit", (code) => resolve(code ?? 0));
+					}).finally(() => {
+						process.removeListener("SIGINT", onSigInt);
+					});
+					if (exitCode !== 0) process.exitCode = exitCode;
+				} finally {
+					if (heartbeatCleanup) {
+						await heartbeatCleanup();
+					} else if (heartbeatPlan) {
+						await discardLeaseHeartbeatPlan(heartbeatPlan);
+					}
+					await discardTunnelPlan(tunnelPlan);
+				}
+				return;
+			}
+
+			if (opts.humanize) launchKwargs.humanize = true;
+			launchKwargs.persistent_context = true;
+
+			const handle = await Crimson(launchKwargs);
+			try {
+				const ctx = handle as any;
+				const first = ctx.pages()[0] ?? (await ctx.newPage());
+				for (let i = 0; i < urls.length; i++) {
+					const p = i === 0 ? first : await ctx.newPage();
+					await p.goto(urls[i]);
+				}
+				await waitUntilClosed(handle, { exitWhenNoPages: true });
+			} finally {
+				await handle.close();
+			}
+		} finally {
+			if (tempProfileDir) {
+				fs.rmSync(tempProfileDir, { recursive: true, force: true });
+			}
+		}
+	});
+
+program
+	.command("record")
+	.description(
+		"Record user interactions, network traffic, and WebSockets to crimson.recording.v1 JSON",
+	)
+	.argument("[urls...]")
+	.option("-o, --output <path>", "Output JSON recording path", "recording.json")
+	.option(
+		"--bundle-dir <dir>",
+		"Also write an AutomatiQ-style bundle directory (SUMMARY.json, timeline.json, README.md, transactions/)",
+	)
+	.option("--executable-path <path>", "Path to the Crimson executable")
+	.option("--lease-file <path>", "Path to a Crimson license lease file")
+	.option("--proxy <url>", "Proxy URL (http/https/socks5/anytls/wg/awg)")
+	.option(
+		"--geoip",
+		"Derive timezone/locale/geolocation/WebRTC from proxy exit IP",
+	)
+	.option("--os <os>", "Target OS identity (windows, macos, linux)")
+	.option("--locale <locale>", "Explicit locale tag(s), e.g. en-US")
+	.option("--user-data-dir <dir>", "Persistent profile directory")
+	.option("--headless", "Launch headless")
+	.option("--no-redact-passwords", "Keep password input values unredacted")
+	.option(
+		"--no-redact-secrets",
+		"Keep Authorization/Cookie headers and secret body fields unredacted",
+	)
+	.option(
+		"--max-body-bytes <n>",
+		"Maximum captured body bytes per request/response/frame",
+		"262144",
+	)
+	.option("--debug", "Enable verbose browser logging")
+	.action(async (urls: string[], opts: Record<string, any>) => {
+		const os = await import("node:os");
+		const { CrimsonRecorder } = await import("./recorder.js");
+		const { Crimson, waitUntilClosed } = await import("./sync_api.js");
+
+		let tempProfileDir: string | null = null;
+		let userDataDir: string | undefined = opts.userDataDir;
+		if (!userDataDir) {
+			tempProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-rec-"));
+			userDataDir = tempProfileDir;
+		}
+
+		const maxBodyBytes = Number.parseInt(
+			String(opts.maxBodyBytes ?? "262144"),
+			10,
+		);
+		if (!Number.isFinite(maxBodyBytes) || maxBodyBytes <= 0) {
+			fail("--max-body-bytes must be a positive integer.");
+		}
+
+		const launchKwargs: Record<string, any> = {
+			headless: Boolean(opts.headless),
+			debug: Boolean(opts.debug),
+			user_data_dir: userDataDir,
+			persistent_context: true,
+		};
+		if (opts.executablePath) launchKwargs.executable_path = opts.executablePath;
+		if (opts.leaseFile) launchKwargs.lease_file = opts.leaseFile;
+		if (opts.proxy) launchKwargs.proxy = opts.proxy;
+		if (opts.geoip) launchKwargs.geoip = true;
+		if (opts.os) launchKwargs.os = opts.os;
+		if (opts.locale) launchKwargs.locale = opts.locale;
+
+		const handle = await Crimson(launchKwargs);
+		const ctx = handle as any;
+		const recorder = new CrimsonRecorder(ctx, {
+			output: opts.output ?? "recording.json",
+			bundleDir: opts.bundleDir ?? null,
+			redactPasswords: opts.redactPasswords !== false,
+			redactSecrets: opts.redactSecrets !== false,
+			maxBodyBytes,
+		});
+
+		let finalizePromise: Promise<void> | null = null;
+		let savedRecording: any = null;
+		const finalize = (): Promise<void> => {
+			if (finalizePromise) return finalizePromise;
+			finalizePromise = (async () => {
+				try {
+					savedRecording = await recorder.stop();
+				} finally {
+					try {
+						await handle.close();
+					} catch {
+						// Browser may already be closed.
+					}
+				}
+			})();
+			return finalizePromise;
+		};
+
+		const onSignal = () => {
+			void finalize();
+		};
+		process.once("SIGINT", onSignal);
+		process.once("SIGTERM", onSignal);
+
+		try {
+			const first = await recorder.startPage();
+			for (let i = 0; i < urls.length; i++) {
+				const p = i === 0 ? first : await ctx.newPage();
+				await p.goto(urls[i]);
+			}
+			rprint(
+				`Recording to ${path.resolve(opts.output ?? "recording.json")}. Close the browser or press Ctrl+C to save.`,
+				"cyan",
+			);
+			await waitUntilClosed(handle, { exitWhenNoPages: true });
+		} finally {
+			process.removeListener("SIGINT", onSignal);
+			process.removeListener("SIGTERM", onSignal);
+			await finalize();
+			if (tempProfileDir) {
+				fs.rmSync(tempProfileDir, { recursive: true, force: true });
+			}
+		}
+
+		if (savedRecording) {
+			rprint(
+				`Saved ${savedRecording.summary.total_steps} steps, ${savedRecording.summary.total_requests} requests (${savedRecording.summary.api_requests} API), ${savedRecording.summary.websocket_frames} WS frames -> ${path.resolve(opts.output ?? "recording.json")}`,
+				"green",
+			);
+			if (opts.bundleDir) {
+				rprint(`Saved bundle -> ${path.resolve(opts.bundleDir)}`, "green");
+			}
+		}
+	});
+
+program
+	.command("replay")
+	.description("Replay a crimson.recording.v1 JSON recording")
+	.argument("<recordingPath>", "Path to recording.json")
+	.option("--executable-path <path>", "Path to the Crimson executable")
+	.option("--lease-file <path>", "Path to a Crimson license lease file")
+	.option("--proxy <url>", "Proxy URL (http/https/socks5/anytls/wg/awg)")
+	.option(
+		"--geoip",
+		"Derive timezone/locale/geolocation/WebRTC from proxy exit IP",
+	)
+	.option("--os <os>", "Target OS identity (windows, macos, linux)")
+	.option("--headless", "Launch headless")
+	.option("--no-humanize", "Disable humanized input during replay")
+	.option(
+		"--var <entry>",
+		"Variable substitution KEY=VAL for inputs/redacted fields (repeatable)",
+		(val: string, acc: string[]) => [...acc, val],
+		[] as string[],
+	)
+	.option("--timeout-ms <n>", "Per-step timeout in milliseconds", "10000")
+	.option("--step-delay-ms <n>", "Delay between steps in milliseconds", "150")
+	.option("--strict", "Abort on the first step failure")
+	.action(async (recordingPath: string, opts: Record<string, any>) => {
+		const os = await import("node:os");
+		const { loadRecording, replayRecording } = await import("./recorder.js");
+		const { Crimson } = await import("./sync_api.js");
+
+		const recording = loadRecording(recordingPath);
+		const variables: Record<string, string> = {};
+		for (const raw of (opts.var ?? []) as string[]) {
+			const idx = raw.indexOf("=");
+			if (idx <= 0) {
+				fail(`Invalid --var entry '${raw}'. Expected KEY=VAL.`);
+			}
+			variables[raw.slice(0, idx)] = raw.slice(idx + 1);
+		}
+
+		const tempProfileDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "crimson-replay-"),
+		);
+		const launchKwargs: Record<string, any> = {
+			headless: Boolean(opts.headless),
+			user_data_dir: tempProfileDir,
+			persistent_context: true,
+			humanize: opts.humanize !== false,
+		};
+		if (opts.executablePath) launchKwargs.executable_path = opts.executablePath;
+		if (opts.leaseFile) launchKwargs.lease_file = opts.leaseFile;
+		if (opts.proxy) launchKwargs.proxy = opts.proxy;
+		if (opts.geoip) launchKwargs.geoip = true;
+		if (opts.os) launchKwargs.os = opts.os;
+
+		const handle = await Crimson(launchKwargs);
+		try {
+			const res = await replayRecording(handle as any, recording, {
+				humanize: opts.humanize !== false,
+				variables,
+				timeoutMs: Number.parseInt(String(opts.timeoutMs ?? "10000"), 10),
+				stepDelayMs: Number.parseInt(String(opts.stepDelayMs ?? "150"), 10),
+				strict: Boolean(opts.strict),
+			});
+			echo(
+				JSON.stringify(
+					{
+						ok: res.ok,
+						stepsExecuted: res.stepsExecuted,
+						stepsFailed: res.stepsFailed,
+						errors: res.errors,
+						finalUrl: res.finalUrl,
+					},
+					null,
+					2,
+				),
+			);
+			if (!res.ok) process.exitCode = 1;
+		} finally {
+			try {
+				await handle.close();
+			} finally {
+				fs.rmSync(tempProfileDir, { recursive: true, force: true });
+			}
+		}
+	});
+
+program
+	.command("codegen")
+	.description(
+		"Generate a standalone Python or TypeScript script from a crimson.recording.v1 JSON file",
+	)
+	.argument("<recordingPath>", "Path to recording.json")
+	.addOption(
+		new Option("--lang <language>", "Target language")
+			.choices(["python", "typescript"])
+			.default("typescript"),
+	)
+	.option("-o, --output <path>", "Write generated code to a file")
+	.action(async (recordingPath: string, opts: Record<string, any>) => {
+		const { generateCodeFromRecording } = await import("./recorder.js");
+		const code = generateCodeFromRecording(recordingPath, {
+			language: (opts.lang ?? "typescript") as "python" | "typescript",
+		});
+		if (opts.output) {
+			const resolved = path.resolve(opts.output);
+			fs.mkdirSync(path.dirname(resolved), { recursive: true });
+			fs.writeFileSync(resolved, code, "utf8");
+			rprint(`Generated ${opts.lang} script -> ${resolved}`, "green");
+		} else {
+			process.stdout.write(code);
 		}
 	});
 
@@ -2147,6 +2615,437 @@ profilesCmd
 	);
 
 program
+	.command("proxy-check")
+	.description(
+		"Grade a proxy URL or .txt proxy list for SOCKS5/UDP, JA4T OS match, and RTT ratio",
+	)
+	.argument("[proxy_or_file]")
+	.option(
+		"--pool <path>",
+		"Rank a .txt proxy pool file concurrently and pick the cleanest exit",
+	)
+	.option("--concurrency <n>", "Max concurrent probes in --pool mode", "8")
+	.addOption(
+		new Option(
+			"--min-grade <grade>",
+			"Minimum acceptable stealth grade in --pool mode",
+		)
+			.choices(["A+", "A", "B", "C"])
+			.default("B"),
+	)
+	.option(
+		"--top <n>",
+		"Limit output to the top N ranked proxies in --pool mode",
+	)
+	.option("--best", "Output only the single best eligible proxy in --pool mode")
+	.option(
+		"--require-quic",
+		"Require verified UDP/STUN QUIC relay support in --pool mode",
+	)
+	.addOption(
+		new Option(
+			"--os <os>",
+			"Target browser identity OS to verify against exit TCP stack (JA4T)",
+		).choices(["windows", "macos", "linux"]),
+	)
+	.option("--country <cc>", "Expected 2-letter ISO exit country (e.g. US, DE)")
+	.option("--timeout <sec>", "Probe timeout in seconds", "10")
+	.option("--probe-url <url>", "Custom exit-IP probe URL")
+	.option(
+		"--stealth-url <url>",
+		"Custom passive TCP/TLS fingerprint telemetry URL",
+	)
+	.option(
+		"--no-stealth",
+		"Skip passive TCP/TLS JA4T and split-RTT telemetry probe",
+	)
+	.option("--no-intel", "Skip direct HTTPS IP reputation checks")
+	.option(
+		"--ipapi-key <key>",
+		"Optional ipapi.is API key (or CRIMSON_IPAPI_IS_KEY env var)",
+	)
+	.option(
+		"--spur-token <token>",
+		"Optional Spur v2 API token (or CRIMSON_SPUR_TOKEN env var)",
+	)
+	.option(
+		"--synthient-key <key>",
+		"Optional Synthient v4 API key (or CRIMSON_SYNTHIENT_KEY env var)",
+	)
+	.option("--stun", "Also verify end-to-end UDP relay reachability via STUN")
+	.option("--json", "Output redacted diagnostic report as JSON")
+	.action(
+		async (
+			proxyOrFile: string | undefined,
+			{
+				pool: poolPath,
+				concurrency,
+				minGrade,
+				top,
+				best,
+				requireQuic,
+				os: targetOs,
+				country,
+				timeout,
+				probeUrl,
+				stealthUrl,
+				stealth,
+				intel,
+				ipapiKey,
+				spurToken,
+				synthientKey,
+				stun,
+				json,
+			}: {
+				pool?: string;
+				concurrency?: string;
+				minGrade?: string;
+				top?: string;
+				best?: boolean;
+				requireQuic?: boolean;
+				os?: string;
+				country?: string;
+				timeout?: string;
+				probeUrl?: string;
+				stealthUrl?: string;
+				stealth?: boolean;
+				intel?: boolean;
+				ipapiKey?: string;
+				spurToken?: string;
+				synthientKey?: string;
+				stun?: boolean;
+				json?: boolean;
+			},
+		) => {
+			const { parseProxyListText, preflightProxy, rankProxies } = await import(
+				"./support.js"
+			);
+			const { isTunnelProxy } = await import("./tunnels.js");
+			const timeoutSec = Number(timeout ?? "10");
+			const wantStealth = stealth !== false;
+			const wantIntel = intel !== false;
+			const effIpapiKey = ipapiKey ?? process.env.CRIMSON_IPAPI_IS_KEY ?? null;
+			const effSpurToken = spurToken ?? process.env.CRIMSON_SPUR_TOKEN ?? null;
+			const effSynthientKey =
+				synthientKey ?? process.env.CRIMSON_SYNTHIENT_KEY ?? null;
+
+			if (poolPath) {
+				const resolvedPool = poolPath.trim();
+				if (
+					!fs.existsSync(resolvedPool) ||
+					!fs.statSync(resolvedPool).isFile()
+				) {
+					if (json) {
+						echo(
+							JSON.stringify(
+								{
+									ok: false,
+									error: `Proxy pool file not found: ${poolPath}`,
+								},
+								null,
+								2,
+							),
+						);
+						process.exitCode = 1;
+						return;
+					}
+					fail(`Proxy pool file not found: ${poolPath}`);
+				}
+				const maxConc = Math.max(
+					1,
+					Number.parseInt(String(concurrency ?? "8"), 10) || 8,
+				);
+				const topN = best
+					? 1
+					: top !== undefined
+						? Number.parseInt(String(top), 10)
+						: null;
+				const ranked = await rankProxies(resolvedPool, {
+					targetOs: targetOs ?? null,
+					expectedCountry: country ?? null,
+					minGrade: (minGrade ?? "B") as "A+" | "A" | "B" | "C",
+					requireQuic: Boolean(requireQuic),
+					maxConcurrency: maxConc,
+					top: topN,
+					timeout: timeoutSec,
+					probeUrl,
+					stealthProbeUrl: stealthUrl,
+					probeStealth: wantStealth,
+					probeUdpStun: Boolean(stun || requireQuic),
+					probeIpIntel: wantIntel,
+					ipapiIsKey: effIpapiKey,
+					spurToken: effSpurToken,
+					synthientKey: effSynthientKey,
+				});
+				if (best) {
+					const winner = ranked.find((e) => e.eligible) ?? null;
+					if (json) {
+						echo(
+							JSON.stringify(
+								{
+									ok: winner !== null,
+									best: winner ? winner.toJSON() : null,
+								},
+								null,
+								2,
+							),
+						);
+					} else if (winner) {
+						secho(`[${winner.stealth_grade} ${winner.stealth_score}/100] `, {
+							fg: "green",
+							bold: true,
+							nl: false,
+						});
+						echo(
+							`${winner.proxy} (scheme=${winner.recommended_scheme}, rtt~${winner.result.estimated_rtt_ms ?? "-"}ms)`,
+						);
+					} else {
+						rprint("No eligible proxies matched pool criteria.", "red");
+					}
+					if (!winner) process.exitCode = 1;
+					return;
+				}
+				const eligibleCount = ranked.filter((e) => e.eligible).length;
+				if (json) {
+					const grades: Record<string, number> = {};
+					for (const e of ranked) {
+						grades[e.stealth_grade] = (grades[e.stealth_grade] ?? 0) + 1;
+					}
+					echo(
+						JSON.stringify(
+							{
+								ok: eligibleCount > 0,
+								total: ranked.length,
+								eligible: eligibleCount,
+								rejected: ranked.length - eligibleCount,
+								grades,
+								results: ranked.map((e) => e.toJSON()),
+							},
+							null,
+							2,
+						),
+					);
+				} else {
+					for (const e of ranked) {
+						const color =
+							e.eligible &&
+							(e.stealth_grade === "A+" || e.stealth_grade === "A")
+								? "green"
+								: e.eligible
+									? "yellow"
+									: "red";
+						const statusTag = e.eligible
+							? "ELIGIBLE"
+							: `REJECT:${e.reject_reasons.join(",")}`;
+						secho(`#${e.rank} [${e.stealth_grade} ${e.stealth_score}/100] `, {
+							fg: color,
+							bold: true,
+							nl: false,
+						});
+						const quicStr =
+							e.result.supports_quic === true
+								? "yes"
+								: e.result.supports_quic === false
+									? "no"
+									: "-";
+						echo(
+							`${e.proxy} | ${statusTag} | rtt~${e.result.estimated_rtt_ms ?? "-"}ms | quic=${quicStr}`,
+						);
+					}
+				}
+				if (eligibleCount === 0) process.exitCode = 1;
+				return;
+			}
+
+			if (!proxyOrFile?.trim()) {
+				fail("Provide a proxy URL, a .txt proxy list file, or --pool <path>.");
+			}
+
+			const rawArg = proxyOrFile.trim();
+			let isFile = false;
+			let proxies: string[];
+
+			if (
+				!rawArg.includes("://") &&
+				!isTunnelProxy(rawArg) &&
+				((fs.existsSync(rawArg) && fs.statSync(rawArg).isFile()) ||
+					rawArg.toLowerCase().endsWith(".txt"))
+			) {
+				if (!fs.existsSync(rawArg) || !fs.statSync(rawArg).isFile()) {
+					if (json) {
+						echo(
+							JSON.stringify(
+								{ ok: false, error: `Proxy list file not found: ${rawArg}` },
+								null,
+								2,
+							),
+						);
+						process.exitCode = 1;
+						return;
+					}
+					fail(`Proxy list file not found: ${rawArg}`);
+				}
+				isFile = true;
+				try {
+					proxies = parseProxyListText(fs.readFileSync(rawArg, "utf8"));
+				} catch (err) {
+					if (json) {
+						echo(
+							JSON.stringify({ ok: false, error: errorMessage(err) }, null, 2),
+						);
+						process.exitCode = 1;
+						return;
+					}
+					fail(`Failed to read proxy list '${rawArg}': ${errorMessage(err)}`);
+				}
+				if (proxies.length === 0) {
+					if (json) {
+						echo(
+							JSON.stringify(
+								{
+									ok: false,
+									error: "Proxy list file contains no proxy entries",
+									results: [],
+								},
+								null,
+								2,
+							),
+						);
+						process.exitCode = 1;
+						return;
+					}
+					fail("Proxy list file contains no proxy entries.");
+				}
+			} else {
+				proxies = [rawArg];
+			}
+
+			const results = [];
+			for (const item of proxies) {
+				const res = await preflightProxy(item, {
+					timeout: timeoutSec,
+					expectedCountry: country ?? null,
+					probeUrl,
+					probeSocks5: true,
+					probeStealth: wantStealth,
+					targetOs: targetOs ?? null,
+					stealthProbeUrl: stealthUrl,
+					probeUdpStun: Boolean(stun),
+					probeIpIntel: wantIntel,
+					ipapiIsKey: effIpapiKey,
+					spurToken: effSpurToken,
+					synthientKey: effSynthientKey,
+				});
+				results.push(res);
+			}
+
+			const allOk = results.every((r) => Boolean(r.ok));
+			if (json) {
+				if (!isFile && results.length === 1) {
+					echo(JSON.stringify(results[0], null, 2));
+				} else {
+					const grades: Record<string, number> = {};
+					for (const r of results) {
+						const g = String(r.stealth_grade ?? "ungraded");
+						grades[g] = (grades[g] ?? 0) + 1;
+					}
+					echo(
+						JSON.stringify(
+							{
+								ok: allOk,
+								total: results.length,
+								passed: results.filter((r) => r.ok).length,
+								failed: results.filter((r) => !r.ok).length,
+								grades,
+								results,
+							},
+							null,
+							2,
+						),
+					);
+				}
+				if (!allOk) process.exitCode = 1;
+				return;
+			}
+
+			results.forEach((r, idx) => {
+				if (idx > 0) echo();
+				const grade = r.stealth_grade ?? (r.ok ? "OK" : "F");
+				const gradeColor =
+					grade === "A+" || grade === "A" || grade === "OK"
+						? "green"
+						: grade === "B"
+							? "yellow"
+							: "red";
+				secho(`[${grade}] `, { fg: gradeColor, bold: true, nl: false });
+				echo(r.proxy || "(invalid proxy)");
+				if (r.ok) {
+					const loc = r.timezone
+						? `${r.country ?? "-"} (${r.timezone})`
+						: (r.country ?? "-");
+					const udpState =
+						r.supports_udp === true
+							? "yes"
+							: r.supports_udp === false
+								? "no"
+								: "untested";
+					const s5State =
+						r.supports_socks5 === true
+							? "yes"
+							: r.supports_socks5 === false
+								? "no"
+								: "untested";
+					echo(
+						`  Exit IP: ${r.exit_ip} | Location: ${loc} | Latency: ${r.latency_ms}ms (network_profile=${r.network_profile})`,
+					);
+					const quicPart =
+						r.supports_quic !== null && r.supports_quic !== undefined
+							? ` | QUIC/STUN=${r.supports_quic ? "yes" : "no"}`
+							: "";
+					echo(
+						`  Transport: scheme=${r.scheme} | SOCKS5=${s5State} | UDP ASSOCIATE=${udpState}${quicPart}`,
+					);
+					if (wantStealth) {
+						const ratioTxt =
+							typeof r.rtt_ratio === "number" ? r.rtt_ratio.toFixed(2) : "-";
+						const tcpTxt = r.tcp_rtt_ms !== null ? `${r.tcp_rtt_ms}ms` : "-";
+						const tlsTxt = r.tls_rtt_ms !== null ? `${r.tls_rtt_ms}ms` : "-";
+						const mismatchTxt =
+							r.ja4t_mismatch === true
+								? "MISMATCH"
+								: r.ja4t_mismatch === false
+									? "match"
+									: "unknown";
+						echo(
+							`  Stealth: exit_tcp_os=${r.exit_tcp_os ?? "unknown"} (target_os=${r.target_os ?? "-"}, ${mismatchTxt}) | TCP RTT=${tcpTxt}, TLS RTT=${tlsTxt}, Ratio=${ratioTxt}`,
+						);
+					}
+					const rep = r.ip_reputation;
+					if (rep && rep.sources.length > 0) {
+						const flagsTxt =
+							rep.flags.length > 0 ? rep.flags.join(",") : "clean";
+						const riskTxt =
+							rep.risk_score !== null ? `${rep.risk_score}/100` : "-";
+						echo(
+							`  Intel: ${flagsTxt} | risk=${riskTxt} | sources=${rep.sources.join(",")}`,
+						);
+					}
+					for (const rec of r.recommendations ?? []) {
+						rprint(`  Action: ${rec}`, "yellow");
+					}
+				} else {
+					rprint(`  Error (${r.error_code}): ${r.diagnosis}`, "red");
+					if (r.remediation) {
+						echo(`  Action: ${r.remediation}`);
+					}
+				}
+			});
+
+			if (!allOk) process.exitCode = 1;
+		},
+	);
+
+program
 	.command("manager")
 	.description(
 		"Launch the localhost Customer & Profile Manager Web UI and REST API",
@@ -2178,6 +3077,13 @@ program
 				allowRemote: Boolean(allowRemote),
 				openBrowser: Boolean(openBrowser),
 			});
+			if (allowRemote) {
+				rprint(
+					"Warning: --allow-remote exposes the Manager UI without TLS or user auth; " +
+						"place it behind a reverse proxy with authentication.",
+					"yellow",
+				);
+			}
 			rprint(
 				`Crimson Customer & Profile Manager listening on ${server.url}`,
 				"green",

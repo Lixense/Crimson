@@ -14,6 +14,7 @@ import type { VirtualDisplay } from "camoucore/virtdisplay.js";
 import { drivenChannels } from "./humanize.js";
 import {
 	attachLeaseHeartbeat,
+	browserEnvironment,
 	discardLeaseHeartbeatPlan,
 	type LeaseHeartbeatPlan,
 	stopLeaseHeartbeat,
@@ -21,9 +22,17 @@ import {
 } from "./licensing.js";
 import { ValueError } from "./pycompat.js";
 import {
+	attachTunnel,
+	discardTunnelPlan,
+	stopTunnel,
+	takeTunnelPlan,
+	type WireGuardTunnel,
+} from "./tunnels.js";
+import {
 	type GpuDisplayOptions,
 	type Headless,
 	type LaunchOptions,
+	launchCommandArgs,
 	launchOptions,
 	startVirtualDisplay,
 } from "./utils.js";
@@ -51,7 +60,7 @@ export interface SeleniumOptions
 	chromium_prefs?: Record<string, unknown>;
 	/** Optional pre-constructed `selenium-webdriver/chrome.Options` (or stub). */
 	chromeOptions?: any;
-	/** Optional pre-constructed `ServiceBuilder` or service object. */
+	/** A Chrome ServiceBuilder, or a service accepted by a custom driverFactory. */
 	service?: any;
 	/** Optional path to `chromedriver` executable. */
 	chromedriverPath?: string;
@@ -144,40 +153,20 @@ export async function buildSeleniumSpec(
 	}
 
 	const built = await launchOptions(launchKwargs);
-	const args = [...(built.args as string[])];
-
-	if (
-		built.headless === true &&
-		!args.some((a) => a.startsWith("--headless"))
-	) {
-		args.push("--headless=new");
-	}
+	const args = launchCommandArgs(built);
 
 	const proxy = built.proxy as ProxyConfig | undefined;
-	if (proxy?.server) {
-		args.push(`--proxy-server=${proxy.server}`);
-		if (proxy.bypass) {
-			args.push(`--proxy-bypass-list=${proxy.bypass}`);
-		}
-		if (
-			(proxy.username || proxy.password) &&
-			!String(proxy.server).toLowerCase().startsWith("socks5")
-		) {
-			warn(
-				"HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium " +
-					"and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via " +
-					"CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.",
-				"RuntimeWarning",
-			);
-		}
-	}
-
-	const resolvedUserDataDir = built.userDataDir ?? built.user_data_dir;
 	if (
-		resolvedUserDataDir &&
-		!args.some((a) => a.startsWith("--user-data-dir="))
+		proxy?.server &&
+		(proxy.username || proxy.password) &&
+		!String(proxy.server).toLowerCase().startsWith("socks5")
 	) {
-		args.push(`--user-data-dir=${String(resolvedUserDataDir)}`);
+		warn(
+			"HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium " +
+				"and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via " +
+				"CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.",
+			"RuntimeWarning",
+		);
 	}
 
 	const rawEnv = (built.env ?? {}) as Record<string, unknown>;
@@ -260,7 +249,9 @@ export async function CrimsonWebDriver<TDriver = any>(
 	] = await startVirtualDisplay(headless, debug, rest);
 
 	let heartbeatPlan: LeaseHeartbeatPlan | null = null;
+	let tunnelPlan: WireGuardTunnel | null = null;
 	let attachedHeartbeat = false;
+	let attachedTunnel = false;
 	let driver: any = null;
 	try {
 		const chromeOpts = await buildSeleniumOptions({
@@ -274,6 +265,7 @@ export async function CrimsonWebDriver<TDriver = any>(
 		heartbeatPlan = autoHeartbeatEnabled
 			? takeLeaseHeartbeatPlan(spec.launchOptions)
 			: null;
+		tunnelPlan = takeTunnelPlan(spec.launchOptions);
 
 		const { maybeEnsureWidevineForLaunch } = await import("./widevine.js");
 		await maybeEnsureWidevineForLaunch(spec.binaryLocation, {
@@ -283,31 +275,27 @@ export async function CrimsonWebDriver<TDriver = any>(
 		});
 
 		const chromedriverPath = rest.chromedriverPath ?? rest.chromedriver_path;
-		let service = rest.service;
-		if (!service) {
-			if (rest.serviceBuilderFactory) {
-				const builder = rest.serviceBuilderFactory(chromedriverPath);
-				if (typeof builder?.setEnvironment === "function") {
-					builder.setEnvironment(spec.env);
-				}
-				service =
-					typeof builder?.build === "function" ? builder.build() : builder;
-			} else if (!rest.driverFactory) {
-				const { ServiceBuilder } = await importSeleniumChrome();
-				const builder = new ServiceBuilder(chromedriverPath);
-				if (typeof builder.setEnvironment === "function") {
-					builder.setEnvironment(spec.env);
-				}
-				service =
-					typeof builder.build === "function" ? builder.build() : builder;
-			}
-		} else if (typeof service.setEnvironment === "function") {
+		let service =
+			rest.service ?? rest.serviceBuilderFactory?.(chromedriverPath);
+		if (!service && !rest.driverFactory) {
+			const { ServiceBuilder } = await importSeleniumChrome();
+			service = new ServiceBuilder(chromedriverPath);
+		}
+		if (typeof service?.setEnvironment === "function") {
 			service.setEnvironment(spec.env);
-		} else if (service.env && typeof service.env === "object") {
-			Object.assign(service.env, spec.env);
+		} else if (service?.env && typeof service.env === "object") {
+			service.env = {
+				...browserEnvironment(service.env, {
+					inherited: service.env === process.env,
+				}),
+				...spec.env,
+			};
 		}
 
 		if (rest.driverFactory) {
+			// Selenium's own Builder calls build() when it creates the session.
+			if (!rest.service && typeof service?.build === "function")
+				service = service.build();
 			driver = await rest.driverFactory(chromeOpts, service);
 		} else {
 			const { Builder } = await importSeleniumChrome();
@@ -335,14 +323,21 @@ export async function CrimsonWebDriver<TDriver = any>(
 			}
 		}
 
+		attachTunnel(driver, tunnelPlan, "quit");
+		attachedTunnel = true;
 		await attachLeaseHeartbeat(driver, heartbeatPlan, "quit");
 		attachedHeartbeat = true;
 		return driver as TDriver;
 	} catch (error) {
+		if (attachedTunnel && driver) {
+			await stopTunnel(driver);
+		} else {
+			await discardTunnelPlan(tunnelPlan);
+		}
 		if (attachedHeartbeat && driver) {
 			stopLeaseHeartbeat(driver);
 		} else {
-			discardLeaseHeartbeatPlan(heartbeatPlan);
+			await discardLeaseHeartbeatPlan(heartbeatPlan);
 		}
 		virtualDisplay?.kill();
 		throw error;

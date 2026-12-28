@@ -14,14 +14,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 import warnings
+import os
 
 from .licensing import (
+    browser_environment,
     discard_lease_heartbeat_plan,
     stop_lease_heartbeat,
     sync_attach_lease_heartbeat,
     take_lease_heartbeat_plan,
 )
-from .utils import launch_options, start_virtual_display
+from .tunnels import (
+    discard_tunnel_plan,
+    stop_tunnel,
+    sync_attach_tunnel,
+    take_tunnel_plan,
+)
+from .utils import launch_command_args, launch_options, start_virtual_display
 
 # ChromeDriver switches to exclude so Selenium never adds automation markers.
 SELENIUM_EXCLUDE_SWITCHES: Tuple[str, ...] = ('enable-automation',)
@@ -94,28 +102,22 @@ def build_selenium_spec(
         launch_kwargs['chromium_prefs'] = chromium_prefs
 
     built = launch_options(**launch_kwargs)
-    arguments: List[str] = list(built.get('args') or [])
-
-    if built.get('headless') is True and not any(a.startswith('--headless') for a in arguments):
-        arguments.append('--headless=new')
+    arguments = launch_command_args(built)
 
     proxy = built.get('proxy')
-    if isinstance(proxy, dict) and proxy.get('server'):
-        arguments.append(f"--proxy-server={proxy['server']}")
-        if proxy.get('bypass'):
-            arguments.append(f"--proxy-bypass-list={proxy['bypass']}")
-        if (proxy.get('username') or proxy.get('password')) and not str(proxy['server']).lower().startswith('socks5'):
-            warnings.warn(
-                'HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium '
-                'and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via '
-                'CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.',
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
-    resolved_user_data_dir = built.get('user_data_dir')
-    if resolved_user_data_dir and not any(a.startswith('--user-data-dir=') for a in arguments):
-        arguments.append(f'--user-data-dir={resolved_user_data_dir}')
+    if (
+        isinstance(proxy, dict)
+        and proxy.get('server')
+        and (proxy.get('username') or proxy.get('password'))
+        and not str(proxy['server']).lower().startswith('socks5')
+    ):
+        warnings.warn(
+            'HTTP(S) proxy credentials cannot be passed via --proxy-server in Selenium/Chromium '
+            'and will be dropped silently. Use a SOCKS5 proxy (which injects credentials via '
+            'CRIMSON_CONFIG) or a local forwarding proxy / proxy-auth extension.',
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
     raw_env = built.get('env') or {}
     env: Dict[str, str] = {str(k): str(v) for k, v in raw_env.items() if v is not None}
@@ -212,7 +214,9 @@ class CrimsonChrome:
         launch_kwargs = dict(kwargs)
         virtual_display, headless_bool = start_virtual_display(headless, debug, launch_kwargs)
         heartbeat_plan = None
+        tunnel_plan = None
         attached_heartbeat = False
+        attached_tunnel = False
         driver: Any = None
         try:
             chrome_options = build_selenium_options(
@@ -226,6 +230,7 @@ class CrimsonChrome:
                 if launch_kwargs.get('auto_heartbeat') is not False
                 else None
             )
+            tunnel_plan = take_tunnel_plan(chrome_options.crimson_spec.launch_options)
             from .widevine import maybe_ensure_widevine_for_launch
 
             maybe_ensure_widevine_for_launch(
@@ -244,7 +249,10 @@ class CrimsonChrome:
             else:
                 chrome_service = service
                 if hasattr(chrome_service, 'env') and isinstance(chrome_service.env, dict):
-                    chrome_service.env.update(env)
+                    chrome_service.env = {
+                        **browser_environment(chrome_service.env, inherited=chrome_service.env is os.environ),
+                        **env,
+                    }
                 elif hasattr(chrome_service, 'env'):
                     chrome_service.env = dict(env)
 
@@ -265,10 +273,16 @@ class CrimsonChrome:
                         virtual_display.kill()
 
                 driver.quit = quit_with_vd
+            sync_attach_tunnel(driver, tunnel_plan, close_method='quit')
+            attached_tunnel = True
             sync_attach_lease_heartbeat(driver, heartbeat_plan, close_method='quit')
             attached_heartbeat = True
             return driver
         except BaseException:
+            if attached_tunnel and driver is not None:
+                stop_tunnel(driver)
+            else:
+                discard_tunnel_plan(tunnel_plan)
             if attached_heartbeat and driver is not None:
                 stop_lease_heartbeat(driver)
             else:

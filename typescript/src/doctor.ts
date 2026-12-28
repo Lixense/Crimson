@@ -404,8 +404,17 @@ function checkFonts(binaryPath: string | null): DoctorCheck {
 		};
 	}
 
-	const fontsDir = buildFile(binaryPath, "fonts");
+	let fontsDir = buildFile(binaryPath, "fonts");
 	const fontconfigDir = buildFile(binaryPath, "fontconfig");
+	if (!fs.existsSync(fontsDir)) {
+		const cachedFonts = path.join(
+			pkgmanDeps.installDir(),
+			"fonts-cache",
+			OS_NAME,
+			"fonts",
+		);
+		if (fs.existsSync(cachedFonts)) fontsDir = cachedFonts;
+	}
 	let totalFonts = 0;
 	const perGroup: Record<string, number> = {};
 

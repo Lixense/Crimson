@@ -237,13 +237,15 @@ pre.snippet { background: var(--bg); border: 1px solid var(--border); border-rad
       <div id="doc-msg" class="status-msg"></div>
     </section>
     <section class="card">
-      <div class="card-header"><h2 class="card-title">Proxy &amp; Mobile 4G Preflight</h2><span id="px-pill" class="pill pill-neutral">IDLE</span></div>
+      <div class="card-header"><h2 class="card-title">Proxy Stealth Grader &amp; 4G Preflight</h2><span id="px-pill" class="pill pill-neutral">IDLE</span></div>
       <form id="form-proxy"><div class="row">
-        <input type="text" id="inp-proxy" placeholder="socks5://user:pass@host:1080 or http://..." style="flex:1;min-width:180px">
-        <input type="text" id="inp-country" placeholder="CC (US)" style="width:74px" maxlength="2">
-        <button type="submit" class="primary">Probe</button>
+        <input type="text" id="inp-proxy" placeholder="socks5://user:pass@host:1080 or http://..." style="flex:1;min-width:170px">
+        <select id="inp-proxy-os" title="Target Identity OS"><option value="">Host OS</option><option value="windows">windows</option><option value="macos">macos</option><option value="linux">linux</option></select>
+        <input type="text" id="inp-country" placeholder="CC (US)" style="width:68px" maxlength="2">
+        <button type="submit" class="primary">Grade</button>
       </div></form>
-      <div id="px-msg" class="status-msg">Enter an HTTP or SOCKS5 proxy URL to verify exit IP, GeoIP timezone, and latency profile.</div>
+      <div class="kv-list hidden" id="px-details" style="margin-top:12px"></div>
+      <div id="px-msg" class="status-msg">Enter an HTTP or SOCKS5 proxy URL to grade JA4T OS match, TLS/TCP RTT ratio, and SOCKS5 UDP readiness.</div>
     </section>
   </div>
   <section class="card">
@@ -350,10 +352,39 @@ pre.snippet { background: var(--bg); border: 1px solid var(--border); border-rad
   document.getElementById('form-proxy').onsubmit = async (ev) => {
     ev.preventDefault();
     const proxy = document.getElementById('inp-proxy').value.trim();
+    const cc = document.getElementById('inp-country').value.trim();
+    const targetOs = document.getElementById('inp-proxy-os').value || null;
     if (!proxy) return;
-    const { result } = await api('/api/proxy/preflight', { method: 'POST', body: { proxy, expected_country: document.getElementById('inp-country').value.trim() || null } });
-    setPill(document.getElementById('px-pill'), result.ok ? 'ok' : 'fail', result.ok ? 'OK' : 'FAIL');
-    document.getElementById('px-msg').textContent = result.diagnosis;
+    const pill = document.getElementById('px-pill');
+    const details = document.getElementById('px-details');
+    setPill(pill, 'neutral', 'PROBING');
+    try {
+      const { result } = await api('/api/proxy/preflight', { method: 'POST', body: { proxy, expected_country: cc || null, target_os: targetOs, probe_stealth: true } });
+      const grade = result.stealth_grade || (result.ok ? 'OK' : 'F');
+      const kind = !result.ok ? 'fail' : ((grade === 'A+' || grade === 'A' || grade === 'OK') ? 'ok' : 'warn');
+      setPill(pill, kind, result.ok ? ('GRADE ' + grade + ' (' + result.latency_ms + 'ms)') : (result.error_code || 'FAIL').toUpperCase());
+      if (result.ok) {
+        details.classList.remove('hidden');
+        const udp = result.supports_udp === true ? 'UDP ready' : (result.supports_udp === false ? 'no UDP' : 'untested');
+        const s5 = result.supports_socks5 === true ? 'SOCKS5 (' + udp + ')' : (result.scheme || '-');
+        const osLbl = (result.exit_tcp_os || 'unknown') + (result.ja4t_mismatch === true ? ' (MISMATCH vs ' + result.target_os + ')' : (result.ja4t_mismatch === false ? ' (matched)' : ''));
+        const ratioLbl = result.rtt_ratio != null ? (Number(result.rtt_ratio).toFixed(2) + 'x (TCP ' + result.tcp_rtt_ms + 'ms / TLS ' + result.tls_rtt_ms + 'ms)') : '-';
+        setKv(details, [
+          ['Exit IP / Geo', (result.exit_ip || '-') + (result.country ? ' (' + result.country + (result.timezone ? ', ' + result.timezone : '') + ')' : '')],
+          ['Transport', s5],
+          ['Exit TCP Stack', osLbl],
+          ['TLS / TCP Ratio', ratioLbl],
+        ]);
+      } else {
+        details.classList.add('hidden');
+      }
+      const recs = Array.isArray(result.recommendations) && result.recommendations.length ? ' ' + result.recommendations.join(' ') : (result.remediation ? ' ' + result.remediation : '');
+      document.getElementById('px-msg').textContent = result.diagnosis + recs;
+    } catch (e) {
+      details.classList.add('hidden');
+      setPill(pill, 'fail', 'ERROR');
+      document.getElementById('px-msg').textContent = e.message;
+    }
   };
   document.getElementById('btn-toggle-create').onclick = () => document.getElementById('form-create').classList.toggle('hidden');
   document.getElementById('form-create').onsubmit = async (ev) => {
@@ -407,7 +438,12 @@ export interface ManagerServerOptions {
 	doctorFn?: (opts?: { skipFpgen?: boolean }) => Promise<DoctorReport>;
 	preflightFn?: (
 		proxy: any,
-		opts?: { expectedCountry?: string | null; timeout?: number },
+		opts?: {
+			expectedCountry?: string | null;
+			timeout?: number;
+			targetOs?: string | null;
+			probeStealth?: boolean;
+		},
 	) => Promise<any>;
 }
 
@@ -435,7 +471,12 @@ export class CrimsonManagerServer {
 	}) => Promise<DoctorReport>;
 	private readonly preflightFn: (
 		proxy: any,
-		opts?: { expectedCountry?: string | null; timeout?: number },
+		opts?: {
+			expectedCountry?: string | null;
+			timeout?: number;
+			targetOs?: string | null;
+			probeStealth?: boolean;
+		},
 	) => Promise<any>;
 	private readonly server: http.Server;
 	private boundHost: string;
@@ -471,6 +512,9 @@ export class CrimsonManagerServer {
 				preflightProxy(proxy, {
 					expectedCountry: opts?.expectedCountry ?? undefined,
 					timeout: opts?.timeout,
+					probeSocks5: true,
+					probeStealth: opts?.probeStealth ?? true,
+					targetOs: opts?.targetOs ?? null,
 				}));
 		this.boundHost = requestedHost;
 		this.boundPort = options.port ?? 8765;
@@ -841,9 +885,15 @@ export class CrimsonManagerServer {
 						});
 						return;
 					}
+					const rawProbeStealth =
+						"probe_stealth" in body ? body.probe_stealth : body.probeStealth;
+					const probeStealth =
+						rawProbeStealth === undefined ? true : Boolean(rawProbeStealth);
 					const result = await this.preflightFn(body.proxy, {
 						expectedCountry: body.expected_country ?? body.expectedCountry,
 						timeout: timeoutSec,
+						targetOs: body.target_os ?? body.targetOs ?? null,
+						probeStealth,
 					});
 					this.sendJson(res, 200, { ok: true, result });
 					return;

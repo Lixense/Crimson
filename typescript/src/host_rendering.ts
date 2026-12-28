@@ -15,8 +15,10 @@
  * loop); Node has no such limit, so the probe runs in-process under the same
  * deadline.
  */
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { isSoftwareRenderer } from "./fingerprints.js";
+import { browserEnvironment } from "./licensing.js";
 
 /** A GPU as WEBGL_debug_renderer_info reports it: [vendor, renderer]. */
 export type Gpu = [string, string];
@@ -73,7 +75,9 @@ export function hostGpu(
 	env: Record<string, string | number | boolean | undefined>,
 	args: readonly string[] = [],
 ): Promise<Gpu | null> {
-	const hostEnv = Object.entries(env)
+	const hostEnv = Object.entries(
+		browserEnvironment(env, { inherited: env === process.env }),
+	)
 		.filter(
 			([key, value]) =>
 				value !== undefined &&
@@ -81,7 +85,10 @@ export function hostGpu(
 		)
 		.map(([key, value]) => [key, String(value)])
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-	const key = JSON.stringify([executablePath, headless, hostEnv, args]);
+	// Do not retain the signed lease in a long-lived probe cache key.
+	const key = createHash("sha256")
+		.update(JSON.stringify([executablePath, headless, hostEnv, args]))
+		.digest("hex");
 	let gpu = probes.get(key);
 	if (!gpu) {
 		gpu = readHostGpu(executablePath, headless, Object.fromEntries(hostEnv), [

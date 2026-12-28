@@ -50,6 +50,7 @@ from crimson import (
     recommend_network_profile,
     support_bundle,
     sync_api,
+    upgrade_proxy_scheme,
     utils,
 )
 
@@ -112,6 +113,8 @@ def test_public_exports_in_crimson_and_crimsonbrowser() -> None:
         'ProxyPreflightResult',
         'recommend_network_profile',
         'redact_proxy_url',
+        'upgrade_proxy_scheme',
+        'upgradeProxyScheme',
         'IDENTITY_SNAPSHOT_FORMAT',
         'SESSION_STATE_FORMAT',
         'ENCRYPTED_SESSION_FORMAT',
@@ -714,11 +717,17 @@ def test_preflight_proxy_latency_recommendations_geoip_and_cgnat_leak(
 ) -> None:
     from camoucore.locales import Geolocation, Locale
 
-    assert recommend_network_profile(35) == 'broadband'
-    assert recommend_network_profile(120) == '5g'
-    assert recommend_network_profile(280) == '4g'
-    assert recommend_network_profile(620) == '3g'
-    assert recommend_network_profile(1300) == '2g'
+    # Cold tunnel latency (~5 RTTs) on desktop never recommends 3g/2g
+    assert recommend_network_profile(80) == 'broadband'
+    assert recommend_network_profile(220) == '5g'
+    assert recommend_network_profile(620) == '4g'
+    assert recommend_network_profile(1300) == '4g'
+    assert recommend_network_profile(2200) == '4g'
+    # Explicit mobile=True or cold_tunnel=False supports cellular buckets
+    assert recommend_network_profile(1800, mobile=True) == '3g'
+    assert recommend_network_profile(2500, mobile=True) == '2g'
+    assert recommend_network_profile(320, mobile=True, cold_tunnel=False) == '3g'
+    assert recommend_network_profile(600, mobile=True, cold_tunnel=False) == '2g'
 
     monkeypatch.setattr('crimson.support.ALLOW_GEOIP', True)
     monkeypatch.setattr(
@@ -731,9 +740,9 @@ def test_preflight_proxy_latency_recommendations_geoip_and_cgnat_leak(
         ),
     )
 
-    # Simulate a ~220ms 4G LTE mobile proxy in Germany
+    # Simulate a ~650ms cold proxy probe (~130ms single-hop RTT -> desktop '4g') in Germany
     def slow_probe(_proxy_url: str, _timeout: float) -> str:
-        time.sleep(0.20)
+        time.sleep(0.40)
         return '198.51.100.77'
 
     res_ok = preflight_proxy(
@@ -869,6 +878,72 @@ def test_preflight_proxy_real_local_http_and_socks5_diagnostics() -> None:
         probe_fn=lambda _p, _t: (_ for _ in ()).throw(TimeoutError('timed out')),
     )
     assert res_timeout.ok is False and res_timeout.error_code == 'timeout'
+
+    # 5. Dual-stack HTTP + SOCKS5 + RFC 1928 UDP ASSOCIATE detection & scheme upgrade
+    assert upgrade_proxy_scheme('http://alice:p%2520s%40cret@198.51.100.10:5010') == (
+        'socks5://alice:p%2520s%40cret@198.51.100.10:5010'
+    )
+    assert upgrade_proxy_scheme('http://alice:pw@198.51.100.10') == 'socks5://alice:pw@198.51.100.10:80'
+    assert upgrade_proxy_scheme({'server': 'http://198.51.100.10:5010', 'username': 'u', 'password': 'p'}) == {
+        'server': 'socks5://198.51.100.10:5010',
+        'username': 'u',
+        'password': 'p',
+    }
+
+    dual_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    dual_srv.bind(('127.0.0.1', 0))
+    dual_srv.listen(4)
+    dual_port = dual_srv.getsockname()[1]
+
+    def _dual_stack_worker() -> None:
+        for _ in range(2):
+            try:
+                conn, _ = dual_srv.accept()
+            except OSError:
+                return
+            with conn:
+                first = conn.recv(1, socket.MSG_PEEK)
+                if first == b'\x05':
+                    greet = conn.recv(16)
+                    assert greet == b'\x05\x02\x00\x02'
+                    conn.sendall(b'\x05\x02')
+                    auth = conn.recv(64)
+                    # 0x01, len("alice")=5, "alice", len("s@cret")=6, "s@cret"
+                    if auth != b'\x01\x05alice\x06s@cret':
+                        conn.sendall(b'\x01\x01')
+                        continue
+                    conn.sendall(b'\x01\x00')
+                    cmd = conn.recv(32)
+                    assert cmd[:3] == b'\x05\x03\x00'
+                    # Reply VER=5, REP=0, RSV=0, ATYP=1, 127.0.0.1, port 16680 (0x4128)
+                    conn.sendall(b'\x05\x00\x00\x01\x7f\x00\x00\x01\x41\x28')
+                else:
+                    req_data = conn.recv(1024).decode('latin-1', errors='replace')
+                    if 'Proxy-Authorization: Basic YWxpY2U6c0BjcmV0' not in req_data:
+                        conn.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n')
+                    else:
+                        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n198.51.100.88')
+
+    t_dual = threading.Thread(target=_dual_stack_worker, daemon=True)
+    t_dual.start()
+    try:
+        dual_res = preflight_proxy(
+            f'http://alice:s%40cret@127.0.0.1:{dual_port}',
+            probe_url='http://example.com/ip',
+            probe_socks5=True,
+            timeout=3.0,
+        )
+        assert dual_res.ok is True
+        assert dual_res.scheme == 'http'
+        assert dual_res.supports_socks5 is True
+        assert dual_res.supports_udp is True
+        assert dual_res.recommended_scheme == 'socks5'
+        assert dual_res.recommended_proxy == f'socks5://[REDACTED]@127.0.0.1:{dual_port}'
+        assert dual_res.estimated_rtt_ms is not None and dual_res.estimated_rtt_ms >= 50
+        dumped_dual = json.dumps(dual_res.to_dict())
+        assert 's@cret' not in dumped_dual and 's%40cret' not in dumped_dual and 'alice' not in dumped_dual
+    finally:
+        dual_srv.close()
 
 
 def test_cross_language_python_typescript_hmac_and_aes_gcm_session_parity(options: Any) -> None:

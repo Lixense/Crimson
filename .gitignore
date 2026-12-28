@@ -5,6 +5,8 @@ __pycache__/
 dist/
 build/
 node_modules/
+dotnet/**/bin/
+dotnet/**/obj/
 .env
 .env.*
 uv.lock

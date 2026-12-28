@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import AdmZip from "adm-zip";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadPin, pinSpec } from "../src/browser-pin.js";
 import { formatDoctorReport, runDoctor } from "../src/doctor.js";
 import { CorruptedDownload, CrimsonNotInstalled } from "../src/exceptions.js";
 import { installVersioned } from "../src/multiversion.js";
@@ -70,14 +71,15 @@ describe("cross-process and concurrent download locking", () => {
 				async install() {
 					downloadCalls++;
 					await new Promise((r) => setTimeout(r, 120));
-					const rel = "browsers/official/158.0.1-beta.1";
+					const pin = loadPin();
+					const rel = pin ? `browsers/${pin.repoName}/${pinSpec(pin)}` : "browsers/official/158.0.1-beta.1";
 					const vdir = path.join(root, rel);
 					fs.mkdirSync(vdir, { recursive: true });
 					fs.writeFileSync(
 						path.join(vdir, "version.json"),
 						JSON.stringify({
-							version: "158.0.1",
-							build: "beta.1",
+							version: pin?.version ?? "158.0.1",
+							build: pin?.build ?? "beta.1",
 							interface: 2,
 						}),
 					);
@@ -94,11 +96,12 @@ describe("cross-process and concurrent download locking", () => {
 			);
 
 			expect(downloadCalls).toBe(1);
+			const pin = loadPin();
 			const expected = path.join(
 				root,
 				"browsers",
-				"official",
-				"158.0.1-beta.1",
+				pin?.repoName ?? "official",
+				pin ? pinSpec(pin) : "158.0.1-beta.1",
 			);
 			for (const resolved of results) {
 				expect(path.resolve(resolved)).toBe(path.resolve(expected));
@@ -354,7 +357,8 @@ describe("crimson doctor diagnostics", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-doc-"));
 		try {
 			pkgmanDeps.installDir = () => root;
-			const rel = "browsers/official/158.0.1-beta.5";
+			const pin = loadPin();
+			const rel = pin ? `browsers/${pin.repoName}/${pinSpec(pin)}` : "browsers/official/158.0.1-beta.5";
 			const vdir = path.join(root, rel);
 			fs.mkdirSync(path.join(vdir, "fonts", "windows"), { recursive: true });
 			fs.mkdirSync(path.join(vdir, "fontconfig", "windows"), {
@@ -363,7 +367,7 @@ describe("crimson doctor diagnostics", () => {
 			fs.writeFileSync(path.join(vdir, "fonts", "windows", "arial.ttf"), "TTF");
 			fs.writeFileSync(
 				path.join(vdir, "version.json"),
-				JSON.stringify({ version: "158.0.1", build: "beta.5", interface: 2 }),
+				JSON.stringify({ version: pin?.version ?? "158.0.1", build: pin?.build ?? "beta.5", interface: 2 }),
 			);
 			fs.writeFileSync(path.join(root, ".0.5_FLAG"), "");
 			fs.writeFileSync(

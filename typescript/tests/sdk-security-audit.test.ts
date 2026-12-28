@@ -259,9 +259,9 @@ describe("OS/GPU coherence & proxy/Selenium hygiene", () => {
 				w.message.includes("HTTP(S) proxy credentials cannot be passed"),
 			),
 		).toBe(true);
-		expect(run.result?.arguments).toContain(
-			"--disable-blink-features=AutomationControlled",
-		);
+		expect(
+			run.result?.arguments.some((a) => a.includes("AutomationControlled")),
+		).toBe(false);
 		expect(run.result?.excludeSwitches).toContain("enable-automation");
 		expect(InvalidIP).toBeDefined();
 	});

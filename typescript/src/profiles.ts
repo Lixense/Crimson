@@ -75,6 +75,9 @@ const WINDOWS_RESERVED_NAMES = new Set([
 	"NUL",
 	...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
 	...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
+	...["COM", "LPT"].flatMap((prefix) =>
+		[..."\u00b9\u00b2\u00b3"].map((digit) => prefix + digit),
+	),
 ]);
 const TRANSIENT_USER_DATA_FILES = new Set([
 	"SingletonLock",
@@ -182,6 +185,8 @@ export interface ProfileCreateOptions {
 	webgl_config?: WebglConfigInput | null;
 	rotateIdentity?: boolean | null;
 	rotate_identity?: boolean | null;
+	canvasNoise?: boolean | null;
+	canvas_noise?: boolean | null;
 	cpu?: Record<string, string> | null;
 	tags?: string[];
 	notes?: string;
@@ -294,6 +299,7 @@ export function validateProfileId(profileId: string): string {
 		!profileId ||
 		profileId === "." ||
 		profileId === ".." ||
+		profileId.endsWith(".") ||
 		profileId.includes("/") ||
 		profileId.includes("\\") ||
 		profileId.includes("\0") ||
@@ -316,6 +322,9 @@ function resolveProfileDir(profilesDir: string, profileId: string): string {
 	validateProfileId(profileId);
 	const root = path.resolve(profilesDir);
 	const candidate = path.resolve(root, profileId);
+	if (fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) {
+		throw new ValueError("Profile directory must not be a symbolic link");
+	}
 	if (
 		path.dirname(candidate) !== root ||
 		path.basename(candidate) !== profileId
@@ -922,6 +931,18 @@ function validateArchiveMember(entry: ZipEntryDecoded): string | null {
 	if (!parts.length) return null;
 	if (parts.some((p) => p === "..")) {
 		throw new ValueError(`Path traversal in archive entry: '${entry.name}'`);
+	}
+	// A portable profile must not alias another file or name an OS device.
+	if (
+		parts.some(
+			(p) =>
+				/[. ]$/.test(p) ||
+				/[<>:"|?*]/.test(p) ||
+				[...p].some((c) => c.charCodeAt(0) < 32) ||
+				WINDOWS_RESERVED_NAMES.has(p.split(".", 1)[0].toUpperCase()),
+		)
+	) {
+		throw new ValueError(`Unsafe archive entry path: '${entry.name}'`);
 	}
 	if (parts[0] === "profile.lock") return null;
 	if (parts[0] === "profile.json" && parts.length === 1) {
@@ -1942,16 +1963,22 @@ export class ProfileManager {
 				resolvedOs = drawnOsKey ? OS_NAMES[drawnOsKey] : targetOs;
 
 				pinnedConfig = options.config ? deepClone(options.config) : {};
-				if (
-					(OS_KEYS[resolvedOs] !== OS_NAME || effectiveRotate) &&
-					!("canvas:farblingToken" in pinnedConfig)
-				) {
+				const rawCanvasNoise =
+					options.canvasNoise ?? options.canvas_noise ?? null;
+				const effectiveCanvasNoise =
+					rawCanvasNoise !== null
+						? Boolean(rawCanvasNoise)
+						: OS_KEYS[resolvedOs] !== OS_NAME || effectiveRotate;
+				if (effectiveCanvasNoise && !("canvas:farblingToken" in pinnedConfig)) {
 					// Keep cross-OS and rotated canvas farbling deterministic for this profile across restarts.
 					pinnedConfig["canvas:farblingToken"] =
 						randomBytes(16).toString("hex");
 				}
 				if (effectiveRotate) {
-					if (!("webGl:farblingToken" in pinnedConfig)) {
+					if (
+						effectiveCanvasNoise &&
+						!("webGl:farblingToken" in pinnedConfig)
+					) {
 						pinnedConfig["webGl:farblingToken"] =
 							randomBytes(16).toString("hex");
 					}
@@ -1959,7 +1986,7 @@ export class ProfileManager {
 						pinnedConfig["AudioContext:profileToken"] =
 							randomBytes(16).toString("hex");
 					}
-					if (!("fonts:metricToken" in pinnedConfig)) {
+					if (effectiveCanvasNoise && !("fonts:metricToken" in pinnedConfig)) {
 						pinnedConfig["fonts:metricToken"] = randomBytes(16).toString("hex");
 					}
 				}

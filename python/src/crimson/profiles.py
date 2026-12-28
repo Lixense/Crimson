@@ -72,6 +72,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         'NUL',
         *(f'COM{i}' for i in range(1, 10)),
         *(f'LPT{i}' for i in range(1, 10)),
+        *(f'{prefix}{digit}' for prefix in ('COM', 'LPT') for digit in '\u00b9\u00b2\u00b3'),
     }
 )
 _TRANSIENT_USER_DATA_FILES = frozenset(
@@ -142,6 +143,7 @@ def validate_profile_id(profile_id: str) -> str:
     if (
         not profile_id
         or profile_id in ('.', '..')
+        or profile_id.endswith('.')
         or '/' in profile_id
         or '\\' in profile_id
         or '\x00' in profile_id
@@ -1047,6 +1049,10 @@ def _validate_archive_member(member: zipfile.ZipInfo) -> Optional[Path]:
         return None
     if any(part == '..' for part in parts):
         raise ValueError(f'Path traversal in archive entry: {member.filename!r}')
+    # Profiles are portable. Reject aliases and device names before extraction on any OS.
+    if any(part.endswith(('.', ' ')) or re.search(r'[<>:"|?*\x00-\x1f]', part)
+           or part.split('.', 1)[0].upper() in _WINDOWS_RESERVED_NAMES for part in parts):
+        raise ValueError(f'Unsafe archive entry path: {member.filename!r}')
     if parts[0] == 'profile.lock':
         return None
     if parts[0] == 'profile.json' and len(parts) == 1:
@@ -1122,6 +1128,7 @@ class ProfileManager:
         config: Optional[Dict[str, Any]] = None,
         webgl_config: Optional[Union[Sequence[str], str]] = None,
         rotate_identity: Optional[bool] = None,
+        canvas_noise: Optional[bool] = None,
         cpu: Optional[Dict[str, str]] = None,
         tags: Optional[Sequence[str]] = None,
         notes: str = '',
@@ -1196,12 +1203,19 @@ class ProfileManager:
                 resolved_os = OS_NAMES.get(drawn_os_key, target_os) if drawn_os_key else target_os
                 pinned_config = copy.deepcopy(config) if config else {}
 
-                if (OS_KEYS.get(resolved_os) != OS_NAME or effective_rotate) and 'canvas:farblingToken' not in pinned_config:
+                effective_canvas_noise = (
+                    bool(canvas_noise)
+                    if canvas_noise is not None
+                    else (OS_KEYS.get(resolved_os) != OS_NAME or effective_rotate)
+                )
+                if effective_canvas_noise and 'canvas:farblingToken' not in pinned_config:
                     pinned_config['canvas:farblingToken'] = secrets.token_hex(16)
                 if effective_rotate:
-                    pinned_config.setdefault('webGl:farblingToken', secrets.token_hex(16))
+                    if effective_canvas_noise:
+                        pinned_config.setdefault('webGl:farblingToken', secrets.token_hex(16))
                     pinned_config.setdefault('AudioContext:profileToken', secrets.token_hex(16))
-                    pinned_config.setdefault('fonts:metricToken', secrets.token_hex(16))
+                    if effective_canvas_noise:
+                        pinned_config.setdefault('fonts:metricToken', secrets.token_hex(16))
 
                 pinned_identity = _build_persona_snapshot_from_fp(
                     resolved_os=resolved_os,

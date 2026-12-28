@@ -49,22 +49,57 @@ export const IGNORED_DEFAULT_ARGS: readonly string[] = [
 	"--disable-extensions",
 	"--disable-popup-blocking",
 	"--disable-ipc-flooding-protection",
+	// Edge-only and removed Chromium 158/159 switches Playwright still passes.
+	"--disable-edgeupdater",
+	"--edge-skip-compat-layer-relaunch",
+	"--no-service-autorun",
+	"--export-tagged-pdf",
+	"--disable-client-side-phishing-detection",
 ];
 
 /**
  * What Playwright's headless launch tells Blink about the pointer: a mouse
  * alone. The launcher drops it, because the browser states each context's
  * identity's pointer (patch 0024) and a command-line one would answer for all.
+ * Playwright also passes --hide-scrollbars when headless=true, collapsing
+ * offsetWidth - clientWidth to 0 on Windows and Linux where stock Chrome draws
+ * classic non-overlay scrollbars.
  */
 export const PLAYWRIGHT_HEADLESS_BLINK_SETTINGS =
 	"--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4";
+export const PLAYWRIGHT_HEADLESS_IGNORED_ARGS: readonly string[] = [
+	PLAYWRIGHT_HEADLESS_BLINK_SETTINGS,
+	"--hide-scrollbars",
+];
+
+/**
+ * On Windows and macOS, Chrome's native sandbox (AppContainer / Seatbelt V2,
+ * supported by patch 0062) and native D3D11/WARP or Metal GPU stack work
+ * without special host setup, whereas Playwright injects --no-sandbox (unless
+ * chromiumSandbox=true) and --enable-unsafe-swiftshader unconditionally.
+ */
+export const DESKTOP_OS_IGNORED_DEFAULT_ARGS: readonly string[] = [
+	"--no-sandbox",
+	"--enable-unsafe-swiftshader",
+];
+
+/**
+ * Stock Chrome features Playwright disables for test-runner convenience that
+ * Crimson intentionally keeps enabled. Disabling ThirdPartyStoragePartitioning
+ * leaks unpartitioned localStorage/IndexedDB/BroadcastChannel across top-level
+ * sites inside cross-site iframes (such as Turnstile challenges.cloudflare.com),
+ * contradicting every real Chrome 115-158 browser.
+ */
+export const KEPT_STOCK_CHROME_FEATURES: ReadonlySet<string> = new Set([
+	"ThirdPartyStoragePartitioning",
+]);
 
 /**
  * The features Playwright's Chromium launch disables (playwright-core
- * chromiumSwitches.ts, 1.59-1.62). Chromium reads only the last
- * --disable-features on a command line, so when the launcher needs one of its
- * own (extensions), it restates this list with it rather than silently turning
- * Playwright's back on.
+ * chromiumSwitches.ts, 1.59-1.62), minus KEPT_STOCK_CHROME_FEATURES. Chromium
+ * reads only the last --disable-features on a command line, so when the
+ * launcher needs one of its own, it restates this list rather than silently
+ * turning Playwright's back on.
  */
 export const PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = [
 	"AvoidUnnecessaryBeforeUnloadCheckSync",
@@ -76,7 +111,6 @@ export const PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = [
 	"LensOverlay",
 	"MediaRouter",
 	"PaintHolding",
-	"ThirdPartyStoragePartitioning",
 	"BlockOriginHeaderModificationOnRedirect",
 	"Translate",
 	"AutoDeElevate",
@@ -86,6 +120,23 @@ export const PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = [
 ];
 
 /**
+ * Features Playwright enables by default, restated whenever Crimson emits
+ * --enable-features so Chromium's last-switch-wins parser keeps them active.
+ */
+export const PLAYWRIGHT_ENABLED_FEATURES: readonly string[] = [
+	"CDPScreenshotNewSurface",
+];
+
+/**
+ * Keeps proxied DoH Type-65 HTTPS (ALPN=h3 + ECH) queries briefly alive across
+ * SOCKS5 tunnels without stalling every DNS lookup for seconds; also marks
+ * managed loopback WireGuard/AmneziaWG/AnyTLS bridges for stub_resolver_config_reader.cc.
+ */
+export const SOCKS5_HTTPS_SVCB_FEATURE =
+	"UseDnsHttpsSvcb:secure_extra_time_min/25ms/" +
+	"secure_extra_time_max/100ms/secure_extra_time_percent/20";
+
+/**
  * Disabled by Playwright after 1.62 (microsoft/playwright#43877). Chromium 158
  * auto-enables HTTPS-First balanced mode, which upgrades an http:// navigation
  * and fails it with ERR_BLOCKED_BY_CLIENT when the upgrade does not connect.
@@ -93,18 +144,14 @@ export const PLAYWRIGHT_DISABLED_FEATURES: readonly string[] = [
  */
 export const LAUNCHER_DISABLED_FEATURES: readonly string[] = [
 	"HttpsFirstBalancedModeAutoEnable",
-	"SpareRendererForSitePerProcess",
 	"BackForwardCache",
 	"Prerender2",
 	"PreloadMediaEngagementData",
 	"BackgroundTracing",
 	"OptimizationGuideModelDownloading",
-	"OptimizationGuideOnDeviceModel",
 	"OptimizationTargetPrediction",
 	"HistoryEmbeddings",
 	"AutofillServerCommunication",
-	"InterestFeedContentSuggestions",
-	"CertificateTransparencyComponentUpdater",
 ];
 
 /**
@@ -139,6 +186,12 @@ export const CONFLICTING_SWITCHES: Readonly<Record<string, string>> = {
 	"--window-size":
 		"Setting --window-size moves the real window without the screen the identity claims. " +
 		"Use the `window` option.",
+	"--start-maximized":
+		"Setting --start-maximized resizes the real window to the host display without the " +
+		"screen the identity claims. Use the `window` option.",
+	"--start-fullscreen":
+		"Setting --start-fullscreen resizes the real window to the host display without the " +
+		"screen the identity claims. Use the `window` option.",
 	"--window-position":
 		"Setting --window-position moves the real window without the screen the identity " +
 		"claims. Set window.screenX and window.screenY in `config`.",
@@ -168,8 +221,8 @@ export const BASE_SWITCHES: readonly string[] = [
 	"--metrics-recording-only",
 	"--disable-breakpad",
 	"--disable-crash-reporter",
+	"--hide-crash-restore-bubble",
 	"--disable-dev-shm-usage",
-	"--disable-blink-features=AutomationControlled",
 ];
 
 /**

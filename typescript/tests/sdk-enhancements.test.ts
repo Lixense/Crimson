@@ -19,6 +19,8 @@ import {
 } from "../src/_humanize_playwright.js";
 import { FILL_NEEDS_CLICK } from "../src/driver_defaults.js";
 import { InvalidAddonPath, ValueError } from "../src/exceptions.js";
+import { ed25519GenerateKeypair } from "../src/licensing.js";
+import { makeSignedLease } from "./lease-fixture.js";
 import {
 	currentHumanConfig,
 	myuri,
@@ -233,8 +235,9 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 		const probe = vi.fn();
 		utilsDeps.hostGpu = probe;
 
+		const { lease } = makeSignedLease(ed25519GenerateKeypair().seed);
 		const launch = await buildLaunchOptions(
-			baseOpts({ os: "windows", nativeGpu: true, licenseKey: "lic-abc" }),
+			baseOpts({ os: "windows", nativeGpu: true, licenseKey: "lic-abc", lease }),
 		);
 		expect(probe).not.toHaveBeenCalled();
 		const cfg = launchConfig(launch);
@@ -246,7 +249,8 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 					k.startsWith("webGpu:"),
 			),
 		).toBe(false);
-		expect(launch.env.CRIMSON_LICENSE_KEY).toBe("lic-abc");
+		expect(launch.env).not.toHaveProperty("CRIMSON_LICENSE_KEY");
+		expect(launch.env.CRIMSON_LEASE).toBe(lease);
 	});
 
 	it("refuses nativeGpu on Linux without iKnowWhatImDoing", async () => {
@@ -285,8 +289,9 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 		).rejects.toThrow(/network_profile/);
 
 		utilsDeps.geoipAllowed = () => {};
+		let mockDelayMs = 80;
 		utilsDeps.publicIp = async () => {
-			await new Promise((r) => setTimeout(r, 80));
+			await new Promise((r) => setTimeout(r, mockDelayMs));
 			return "198.51.100.4";
 		};
 		utilsDeps.getGeolocation = async () =>
@@ -301,6 +306,28 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 		expect(cfgAuto["connection.rtt"]).toBeGreaterThanOrEqual(50);
 		expect(cfgAuto["connection.downlink"]).toBe(10);
 		expect(cfgAuto["connection.effectiveType"]).toBe("4g");
+
+		// Even on high-latency cold proxy tunnels, desktop auto never sets 3g/2g/slow-2g
+		const realPerfNow = performance.now.bind(performance);
+		let fakePerfCalls = 0;
+		performance.now = () => (fakePerfCalls++ % 2 === 0 ? 1000 : 2650); // 1650ms cold probe
+		try {
+			mockDelayMs = 1;
+			utilsDeps.farblingToken = () => "11".repeat(16);
+			const optSlow = await buildLaunchOptions(
+				baseOpts({
+					os: "windows",
+					geoip: true,
+					proxy: "http://user:pass@198.51.100.1:8080",
+				}),
+			);
+			const cfgSlow = launchConfig(optSlow);
+			expect(cfgSlow["connection.effectiveType"]).toBe("4g");
+			expect(cfgSlow["connection.rtt"]).toBe(200);
+			expect(cfgSlow["connection.downlink"]).toBe(5.5);
+		} finally {
+			performance.now = realPerfNow;
+		}
 	});
 
 	it("supports rotateIdentity and webglConfig vendor/random presets", async () => {
@@ -332,9 +359,76 @@ describe("SDK enhancements (launcher, proxy, geoip, extensions, nativeGpu)", () 
 		).toContain("nvidia");
 		expect(cfgNv["webGl:farblingToken"]).toMatch(/^[0-9a-f]{32}$/);
 
+		// canvasNoise: false with rotateIdentity: true keeps canvas/WebGL/TextMetrics unfarbled
+		const optCleanRot = await buildLaunchOptions(
+			baseOpts({
+				os: "windows",
+				webglConfig: "nvidia",
+				rotateIdentity: true,
+				canvasNoise: false,
+				locale: "en-US",
+			}),
+		);
+		const cfgCleanRot = launchConfig(optCleanRot);
+		expect(cfgCleanRot["canvas:farblingToken"]).toBeUndefined();
+		expect(cfgCleanRot["webGl:farblingToken"]).toBeUndefined();
+		expect(cfgCleanRot["fonts:metricToken"]).toBeUndefined();
+		expect(cfgCleanRot["AudioContext:profileToken"]).toMatch(/^[0-9a-f]{32}$/);
+		expect(cfgCleanRot["cpu:pinCores"]).toBe(true);
+
+		const { identity: ctxClean } = await contextIdentity(optCleanRot);
+		expect(ctxClean["canvas:farblingToken"]).toBeUndefined();
+		expect(ctxClean["webGl:farblingToken"]).toBeUndefined();
+		expect(ctxClean["fonts:metricToken"]).toBeUndefined();
+
+		// nativeGpu: true + rotateIdentity: true on Windows host omits perturbation tokens
+		stubHost("win", false, {
+			host_cpu_count: 8,
+			display: null,
+			host_arch: "x64",
+		});
+		const optNatRot = await buildLaunchOptions(
+			baseOpts({
+				os: "windows",
+				nativeGpu: true,
+				rotateIdentity: true,
+			}),
+		);
+		const cfgNatRot = launchConfig(optNatRot);
+		expect(cfgNatRot["canvas:farblingToken"]).toBeUndefined();
+		expect(cfgNatRot["webGl:farblingToken"]).toBeUndefined();
+		expect(cfgNatRot["fonts:metricToken"]).toBeUndefined();
+		expect(cfgNatRot["AudioContext:profileToken"]).toBeUndefined();
+		expect(cfgNatRot["cpu:pinCores"]).toBe(true);
+
+		stubHost("lin", false, {
+			host_cpu_count: 8,
+			display: null,
+			host_arch: "x64",
+		});
 		await expect(
 			buildLaunchOptions(baseOpts({ webglConfig: "voodoo3dfx" })),
 		).rejects.toThrow(/webgl_config/);
+	});
+
+	it("delegates pinCpuCores to per-renderer 0080 and keeps SpareRenderer enabled", async () => {
+		const { LAUNCHER_DISABLED_FEATURES } = await import("../src/switches.js");
+		expect(LAUNCHER_DISABLED_FEATURES).not.toContain(
+			"SpareRendererForSitePerProcess",
+		);
+		stubHost("win", false, {
+			host_cpu_count: 16,
+			display: null,
+			host_arch: "x64",
+		});
+		const optPinned = await buildLaunchOptions(
+			baseOpts({
+				os: "windows",
+				nativeGpu: true,
+				pinCpuCores: true,
+			}),
+		);
+		expect(launchConfig(optPinned)["cpu:pinCores"]).toBe(true);
 	});
 });
 

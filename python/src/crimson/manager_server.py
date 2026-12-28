@@ -389,17 +389,24 @@ pre.snippet {
 
     <section class="card">
       <div class="card-header">
-        <h2 class="card-title">Proxy &amp; Mobile 4G Preflight</h2>
+        <h2 class="card-title">Proxy Stealth Grader &amp; 4G Preflight</h2>
         <span id="px-pill" class="pill pill-neutral">IDLE</span>
       </div>
       <form id="form-proxy">
         <div class="row">
-          <input type="text" id="inp-proxy" placeholder="socks5://user:pass@host:1080 or http://..." style="flex:1;min-width:180px">
-          <input type="text" id="inp-country" placeholder="CC (US)" style="width:74px" maxlength="2">
-          <button type="submit" class="primary">Probe</button>
+          <input type="text" id="inp-proxy" placeholder="socks5://user:pass@host:1080 or http://..." style="flex:1;min-width:170px">
+          <select id="inp-proxy-os" title="Target Identity OS">
+            <option value="">Host OS</option>
+            <option value="windows">windows</option>
+            <option value="macos">macos</option>
+            <option value="linux">linux</option>
+          </select>
+          <input type="text" id="inp-country" placeholder="CC (US)" style="width:68px" maxlength="2">
+          <button type="submit" class="primary">Grade</button>
         </div>
       </form>
-      <div id="px-msg" class="status-msg">Enter an HTTP or SOCKS5 proxy URL to verify exit IP, GeoIP timezone, and latency profile.</div>
+      <div class="kv-list hidden" id="px-details" style="margin-top:12px"></div>
+      <div id="px-msg" class="status-msg">Enter an HTTP or SOCKS5 proxy URL to grade JA4T OS match, TLS/TCP RTT ratio, and SOCKS5 UDP readiness.</div>
     </section>
   </div>
 
@@ -708,17 +715,40 @@ pre.snippet {
     ev.preventDefault();
     const proxy = document.getElementById('inp-proxy').value.trim();
     const cc = document.getElementById('inp-country').value.trim();
+    const targetOs = document.getElementById('inp-proxy-os').value || null;
     if (!proxy) return;
     const pill = document.getElementById('px-pill');
+    const details = document.getElementById('px-details');
     setPill(pill, 'neutral', 'PROBING');
     try {
       const { result } = await api('/api/proxy/preflight', {
         method: 'POST',
-        body: { proxy, expected_country: cc || null },
+        body: { proxy, expected_country: cc || null, target_os: targetOs, probe_stealth: true },
       });
-      setPill(pill, result.ok ? 'ok' : 'fail', result.ok ? (result.latency_ms + 'ms ' + (result.country || 'OK')) : (result.error_code || 'FAIL').toUpperCase());
-      document.getElementById('px-msg').textContent = result.diagnosis + (result.remediation ? ' ' + result.remediation : '');
+      const grade = result.stealth_grade || (result.ok ? 'OK' : 'F');
+      const pillKind = !result.ok ? 'fail' : ((grade === 'A+' || grade === 'A' || grade === 'OK') ? 'ok' : 'warn');
+      setPill(pill, pillKind, result.ok ? ('GRADE ' + grade + ' (' + result.latency_ms + 'ms)') : (result.error_code || 'FAIL').toUpperCase());
+      if (result.ok) {
+        details.classList.remove('hidden');
+        const udpLabel = result.supports_udp === true ? 'UDP ready' : (result.supports_udp === false ? 'no UDP' : 'untested');
+        const s5Label = result.supports_socks5 === true ? 'SOCKS5 (' + udpLabel + ')' : (result.scheme || '-');
+        const osLabel = (result.exit_tcp_os || 'unknown') + (result.ja4t_mismatch === true ? ' (MISMATCH vs ' + result.target_os + ')' : (result.ja4t_mismatch === false ? ' (matched)' : ''));
+        const ratioLabel = result.rtt_ratio != null ? (Number(result.rtt_ratio).toFixed(2) + 'x (TCP ' + result.tcp_rtt_ms + 'ms / TLS ' + result.tls_rtt_ms + 'ms)') : '-';
+        setKv(details, [
+          ['Exit IP / Geo', (result.exit_ip || '-') + (result.country ? ' (' + result.country + (result.timezone ? ', ' + result.timezone : '') + ')' : '')],
+          ['Transport', s5Label],
+          ['Exit TCP Stack', osLabel],
+          ['TLS / TCP Ratio', ratioLabel],
+        ]);
+      } else {
+        details.classList.add('hidden');
+      }
+      const recs = Array.isArray(result.recommendations) && result.recommendations.length
+        ? ' ' + result.recommendations.join(' ')
+        : (result.remediation ? ' ' + result.remediation : '');
+      document.getElementById('px-msg').textContent = result.diagnosis + recs;
     } catch (err) {
+      details.classList.add('hidden');
       setPill(pill, 'fail', 'ERROR');
       document.getElementById('px-msg').textContent = err.message;
     }
@@ -1102,6 +1132,9 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                     )
                     return
                 expected_country = body.get('expected_country') or body.get('expectedCountry')
+                target_os = body.get('target_os') or body.get('targetOs') or None
+                raw_probe_stealth = body.get('probe_stealth') if 'probe_stealth' in body else body.get('probeStealth')
+                probe_stealth = True if raw_probe_stealth is None else bool(raw_probe_stealth)
                 raw_timeout = body.get('timeout_sec')
                 if raw_timeout is None:
                     timeout_sec = 8.0
@@ -1111,11 +1144,24 @@ class _ManagerRequestHandler(BaseHTTPRequestHandler):
                     timeout_sec = float(raw_timeout)
                     if not math.isfinite(timeout_sec) or timeout_sec <= 0 or timeout_sec > _MAX_PREFLIGHT_TIMEOUT_SEC:
                         raise ValueError(f'timeout_sec must be between 0 and {_MAX_PREFLIGHT_TIMEOUT_SEC}')
-                result = self._manager.preflight_fn(
-                    proxy,
-                    expected_country=expected_country,
-                    timeout_sec=timeout_sec,
-                )
+                if self._manager.preflight_fn is preflight_proxy:
+                    raw_res = preflight_proxy(
+                        proxy,
+                        expected_country=expected_country,
+                        timeout=timeout_sec,
+                        probe_socks5=True,
+                        probe_stealth=probe_stealth,
+                        target_os=target_os,
+                    )
+                else:
+                    raw_res = self._manager.preflight_fn(
+                        proxy,
+                        expected_country=expected_country,
+                        timeout_sec=timeout_sec,
+                        target_os=target_os,
+                        probe_stealth=probe_stealth,
+                    )
+                result = raw_res.to_dict() if hasattr(raw_res, 'to_dict') else dict(raw_res)
                 self._send_json(HTTPStatus.OK, {'ok': True, 'result': result})
                 return
 

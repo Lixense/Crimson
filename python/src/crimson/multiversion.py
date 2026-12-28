@@ -18,11 +18,11 @@ import rich_click as click
 
 from .pkgman import (
     INSTALL_DIR,
-    LOCK_FILENAME,
     OS_NAME,
     Version,
-    clear_quarantine_and_motw,
     download_lock,
+    enforce_min_safe_version,
+    ensure_fonts_installed,
     fetch_sha256_sidecar,
     flatten_single_root,
     rprint,
@@ -35,20 +35,6 @@ BROWSERS_DIR: Path = INSTALL_DIR / "browsers"
 CONFIG_FILE: Path = INSTALL_DIR / "config.json"
 REPO_CACHE_FILE: Path = INSTALL_DIR / "repo_cache.json"
 COMPAT_FLAG: Path = INSTALL_DIR / ".0.5_FLAG"
-
-
-def remove_incompatible_data() -> None:
-    """Delete a cache directory written before the versioned layout (no COMPAT_FLAG)."""
-    if not INSTALL_DIR.exists() or COMPAT_FLAG.exists():
-        return
-    entries = [p for p in INSTALL_DIR.iterdir() if p.name != LOCK_FILENAME]
-    if entries:
-        rprint("Cleaning old data...", fg="yellow")
-        for entry in entries:
-            if entry.is_dir():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink(missing_ok=True)
 
 
 def load_config() -> Dict:
@@ -391,12 +377,27 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
             rprint(f"Replacing: {install_path}", fg="yellow")
 
         parent_dir.mkdir(parents=True, exist_ok=True)
+        enforce_min_safe_version(
+            fetcher.version,
+            fetcher.build,
+            min_safe_version=getattr(fetcher, "min_safe_version", None),
+            approved_versions=getattr(fetcher, "approved_versions", None),
+        )
         staging_dir = Path(tempfile.mkdtemp(prefix=f".{version_folder}.staging-", dir=parent_dir))
+        part_path = parent_dir / f".{version_folder}.part"
         backup_dir: Optional[Path] = None
 
         try:
-            with tempfile.NamedTemporaryFile(dir=parent_dir) as temp_file:
-                fetcher.download_file(temp_file, fetcher.url)
+            mode = "r+b" if part_path.is_file() else "w+b"
+            with open(part_path, mode) as temp_file:
+                try:
+                    fetcher.download_file(temp_file, fetcher.url, resume_path=part_path)
+                except TypeError:
+                    # Backwards compatibility for test subclasses overriding download_file(buf, url).
+                    temp_file.seek(0)
+                    temp_file.truncate(0)
+                    fetcher.download_file(temp_file, fetcher.url)
+                temp_file.flush()
 
                 expected_sha = (
                     fetcher._selected_version.sha256
@@ -416,18 +417,39 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
                     )
                     if sha256_url:
                         expected_sha = fetch_sha256_sidecar(sha256_url, asset_name=asset_name)
-                verify_sha256(temp_file, expected_sha, desc=f"Crimson v{fetcher.verstr}")
+                try:
+                    verify_sha256(temp_file, expected_sha, desc=f"Crimson v{fetcher.verstr}")
+                except Exception:
+                    # Corrupt partial download: remove .part safely so next run starts clean.
+                    temp_file.close()
+                    part_path.unlink(missing_ok=True)
+                    raise
 
                 rprint(f'Extracting Crimson: {install_path}')
                 unzip(temp_file, str(staging_dir))
                 flatten_single_root(staging_dir)
 
+                # Preserve build-time metadata (product, split_fonts, fonts_asset, etc.)
+                # written into the archive's own version.json by release-crimson.sh.
+                archive_meta: Dict = {}
+                staged_version_json = staging_dir / 'version.json'
+                if not staged_version_json.is_file():
+                    mac_vj = staging_dir / 'Crimson.app' / 'Contents' / 'Resources' / 'version.json'
+                    if mac_vj.is_file():
+                        staged_version_json = mac_vj
+                if staged_version_json.is_file():
+                    try:
+                        archive_meta = orjson.loads(staged_version_json.read_bytes())
+                    except orjson.JSONDecodeError:
+                        archive_meta = {}
+
                 if fetcher._selected_version:
-                    metadata = fetcher._selected_version.to_metadata()
+                    metadata = {**archive_meta, **fetcher._selected_version.to_metadata()}
                     if expected_sha and not metadata.get('sha256'):
                         metadata['sha256'] = expected_sha
                 else:
                     metadata = {
+                        **archive_meta,
                         'version': fetcher.version,
                         'build': fetcher.build,
                         'prerelease': fetcher.is_prerelease,
@@ -437,9 +459,16 @@ def install_versioned(fetcher, replace: bool = False) -> bool:
                     }
                 write_atomic(staging_dir / 'version.json', orjson.dumps(metadata))
 
+            part_path.unlink(missing_ok=True)
+
             if OS_NAME != 'win':
                 os.system(f'chmod -R 755 {shlex.quote(str(staging_dir))}')  # nosec
-            clear_quarantine_and_motw(staging_dir)
+
+            # A failed font download must leave the active installation untouched.
+            if metadata.get('split_fonts') or (
+                (staging_dir / 'fontconfig').is_dir() and not (staging_dir / 'fonts').is_dir()
+            ):
+                ensure_fonts_installed(staging_dir, release=getattr(fetcher, 'release', None))
 
             # Atomic same-filesystem directory swap.
             if install_path.exists():

@@ -16,6 +16,7 @@ import { GITHUB_TOKEN, raiseForStatus, request } from "camoucore/download.js";
 import { CONSTRAINTS, LIBRARY_VERSION } from "./__version__.js";
 import {
 	effectivePin,
+	loadPin,
 	pinMatches,
 	pinSpec,
 	warnIfUnpaired,
@@ -29,11 +30,11 @@ import {
 	UnsupportedOS,
 	UnsupportedVersion,
 } from "./exceptions.js";
+import { DEFAULT_LICENSE_URL, loadActivatedLicense, requireCredentialTls } from "./licensing.js";
 // pkgman and multiversion are mutually dependent, exactly as the Python twin's
 // function-local imports are. Every use below sits inside a function body, so
 // the ESM cycle resolves before any binding is read.
 import {
-	COMPAT_FLAG,
 	findInstalledVersion,
 	getActivePath,
 	getDefaultChannel,
@@ -52,6 +53,7 @@ import {
 	rprint,
 } from "./paths.js";
 import { comparePyStr, ValueError } from "./pycompat.js";
+import { extractReleaseZip } from "./release-zip.js";
 import { warn } from "./warnings.js";
 
 /**
@@ -239,20 +241,15 @@ export const pkgmanDeps = {
 export const DOWNLOAD_URL_ENV = "CRIMSON_DOWNLOAD_URL";
 export const LICENSE_KEY_ENV = "CRIMSON_LICENSE_KEY";
 export const AUTO_DOWNLOAD_ENV = "CRIMSON_AUTO_DOWNLOAD";
+export const SKIP_FONTS_ENV = "CRIMSON_SKIP_FONTS";
+export const DEFAULT_RELEASES_URL =
+	"https://license.crimsonbrowser.com/v1/releases";
+export const DEFAULT_DOWNLOAD_BASE_URL =
+	"https://license.crimsonbrowser.com/v1/download";
+export const FONTS_CACHE_DIR_NAME = "fonts-cache";
+const FONT_FILE_SUFFIXES = [".ttf", ".otf", ".ttc", ".woff", ".woff2", ".pfb"];
 export const LOCK_FILENAME = ".crimson-download.lock";
 
-const PUBLIC_STORAGE_HOST_SUFFIXES = [
-	".s3.amazonaws.com",
-	".s3.dualstack.amazonaws.com",
-	".blob.core.windows.net",
-	".storage.googleapis.com",
-	".r2.cloudflarestorage.com",
-];
-const PUBLIC_GITHUB_ASSET_HOSTS = new Set([
-	"github.com",
-	"objects.githubusercontent.com",
-	"release-assets.githubusercontent.com",
-]);
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const HEAVY_ASSET_MARKERS = [
 	"-full",
@@ -270,9 +267,32 @@ export function getDownloadBaseUrl(): string | undefined {
 }
 
 /** Optional commercial license key sent as Bearer auth to API/custom CDN hosts. */
+function readLicenseKeyFile(filePath: string): string | undefined {
+	try {
+		if (!fs.existsSync(filePath)) return undefined;
+		const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
+		for (const line of lines) {
+			const clean = line.trim();
+			if (clean && !clean.startsWith("#")) return clean;
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
 export function getLicenseKey(): string | undefined {
 	const raw = (process.env[LICENSE_KEY_ENV] ?? "").trim();
-	return raw || undefined;
+	if (raw) return raw;
+	const candidates = [
+		path.resolve("license.key"),
+		path.join(os.homedir(), ".crimson", "license.key"),
+	];
+	for (const candidate of candidates) {
+		const found = readLicenseKeyFile(candidate);
+		if (found) return found;
+	}
+	return undefined;
 }
 
 /** Whether automatic first-launch binary downloads are enabled. */
@@ -342,38 +362,30 @@ export function authHeaders(
 	const key = options?.licenseKey ?? getLicenseKey();
 	const token =
 		options?.githubToken ?? (process.env.GITHUB_TOKEN || GITHUB_TOKEN);
-	let host = "";
+	let endpoint: URL;
 	try {
-		host = new URL(url).hostname.toLowerCase();
+		endpoint = new URL(url);
 	} catch {
 		return {};
 	}
+	const local = endpoint.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname);
+	if ((!local && endpoint.protocol !== "https:") || endpoint.username || endpoint.password) return {};
 
-	if (host === "api.github.com") {
+	if (sameOriginForAuth(url, "https://api.github.com")) {
 		return token ? { Authorization: `Bearer ${token}` } : {};
 	}
-
-	const baseUrl = getDownloadBaseUrl();
-	let customHost = "";
-	if (baseUrl) {
-		try {
-			customHost = new URL(baseUrl).hostname.toLowerCase();
-		} catch {
-			customHost = "";
+	if (!key && options?.licenseKey === undefined) {
+		const saved = loadActivatedLicense();
+		if (
+			saved?.license_key &&
+			sameOriginForAuth(url, saved.license_url || DEFAULT_LICENSE_URL)
+		) {
+			return { Authorization: "Bearer " + saved.license_key };
 		}
 	}
-	if (key && customHost && host === customHost) {
-		return { Authorization: `Bearer ${key}` };
-	}
 
-	if (
-		PUBLIC_GITHUB_ASSET_HOSTS.has(host) ||
-		PUBLIC_STORAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
-	) {
-		return {};
-	}
-
-	if (key) {
+	const origins = [getDownloadBaseUrl(), process.env.CRIMSON_LICENSE_URL, DEFAULT_DOWNLOAD_BASE_URL];
+	if (key && origins.some((origin) => origin && sameOriginForAuth(url, origin))) {
 		return { Authorization: `Bearer ${key}` };
 	}
 	return {};
@@ -408,6 +420,8 @@ export async function httpGet(
 	let currentUrl = url;
 
 	for (let hop = 0; hop <= maxRedirects; hop++) {
+		if (Object.keys(reqHeaders).some((name) => name.toLowerCase() === "authorization"))
+			requireCredentialTls(currentUrl);
 		const response = await pkgmanDeps.request(currentUrl, {
 			headers: reqHeaders,
 			redirect: "manual",
@@ -430,20 +444,203 @@ export async function httpGet(
 	throw new Error(`Exceeded ${maxRedirects} redirects for ${url}`);
 }
 
-/** Stream an asset into `target` with commercial CDN auth + safe redirects. */
+function parseVersionTuple(version: string): number[] {
+	const raw = String(version ?? "")
+		.trim()
+		.split("-", 1)[0];
+	const out: number[] = [];
+	for (const part of raw.split(".")) {
+		if (/^\d+$/.test(part)) out.push(Number.parseInt(part, 10));
+		else break;
+	}
+	return out;
+}
+
+function stableJsonStringify(value: unknown): string {
+	if (value === null || typeof value !== "object") {
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map((v) => stableJsonStringify(v)).join(",")}]`;
+	}
+	const obj = value as Record<string, unknown>;
+	const keys = Object.keys(obj).sort();
+	return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(obj[k])}`).join(",")}}`;
+}
+
+export interface ReleaseManifest {
+	schema?: number;
+	interface?: number;
+	channel?: "stable" | "preview" | string;
+	version?: string;
+	release?: string;
+	min_safe_version?: string;
+	approved_versions?: string[];
+	manifest_sig?: string;
+	assets?: Record<string, { sha256?: string; size?: number }>;
+	[key: string]: unknown;
+}
+
+/**
+ * Verify Ed25519 signature on a release `manifest.json`.
+ * Fails closed if `manifest_sig` is present and invalid, or if a pubkey is
+ * configured (`CRIMSON_MANIFEST_PUBKEY` or option) and no signature exists.
+ */
+export async function verifyReleaseManifest(
+	manifest: ReleaseManifest,
+	options?: { pubkeyHex?: string; sigOverride?: string },
+): Promise<ReleaseManifest> {
+	if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+		throw new UnsupportedVersion("Release manifest must be a JSON object");
+	}
+	const effectivePub = (
+		options?.pubkeyHex ??
+		(process.env.CRIMSON_MANIFEST_PUBKEY ||
+			process.env.CRIMSON_LICENSE_PUBKEY ||
+			"")
+	)
+		.trim()
+		.toLowerCase();
+	const sigB64 = String(
+		options?.sigOverride ?? manifest.manifest_sig ?? "",
+	).trim();
+
+	if (!sigB64) {
+		if (effectivePub) {
+			throw new UnsupportedVersion(
+				"Release manifest is unsigned (missing manifest_sig) with a configured verification key",
+			);
+		}
+		return manifest;
+	}
+	if (!effectivePub) {
+		if (sigB64.length < 64) {
+			throw new UnsupportedVersion(
+				"Release manifest carries a malformed manifest_sig",
+			);
+		}
+		return manifest;
+	}
+
+	const { b64urlDecode, ed25519Verify } = await import("./licensing.js");
+	let pubBytes: Buffer;
+	let sigBytes: Buffer;
+	try {
+		pubBytes = Buffer.from(effectivePub, "hex");
+		sigBytes = b64urlDecode(sigB64);
+	} catch (err) {
+		throw new UnsupportedVersion(
+			`Invalid manifest signature or public key: ${err instanceof Error ? err.message : String(err)}`,
+		);
+	}
+	const unsigned: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(manifest)) {
+		if (k !== "manifest_sig") unsigned[k] = v;
+	}
+	const canonical = Buffer.from(stableJsonStringify(unsigned), "utf8");
+	if (
+		pubBytes.length !== 32 ||
+		sigBytes.length !== 64 ||
+		!ed25519Verify(pubBytes, canonical, sigBytes)
+	) {
+		throw new UnsupportedVersion(
+			"Release manifest Ed25519 signature verification failed",
+		);
+	}
+	return manifest;
+}
+
+/**
+ * Enforce anti-downgrade floor against `min_safe_version` (with authenticated
+ * rollback allowlist via `approved_versions`).
+ */
+export function enforceMinSafeVersion(
+	version: string,
+	build = "",
+	options?: { minSafeVersion?: string; approvedVersions?: string[] },
+): void {
+	const floor = (
+		options?.minSafeVersion ??
+		process.env.CRIMSON_MIN_SAFE_VERSION ??
+		""
+	).trim();
+	if (!floor) return;
+	const targetT = parseVersionTuple(version);
+	const floorT = parseVersionTuple(floor);
+	if (!targetT.length || !floorT.length) return;
+	if (compareTuples(targetT, floorT) >= 0) return;
+
+	const approved = new Set(
+		(options?.approvedVersions ?? [])
+			.map((v) => String(v).trim())
+			.filter(Boolean),
+	);
+	const full = build ? `${version}-${build}` : version;
+	if (approved.has(version) || approved.has(full)) return;
+
+	throw new UnsupportedVersion(
+		`Refusing downgrade to Crimson ${full}: below min_safe_version ${floor} ` +
+			"(not in approved_versions rollback allowlist).",
+	);
+}
+
+/** Stream an asset into `target` with commercial CDN auth, safe redirects, and HTTP Range resume. */
 export async function downloadAsset(
 	url: string,
 	target: Writable,
-	options?: { signal?: AbortSignal },
+	options?: { signal?: AbortSignal; resumePath?: string },
 ): Promise<void> {
-	const response = await httpGet(url, { signal: options?.signal });
+	let offset = 0;
+	if (options?.resumePath && fs.existsSync(options.resumePath)) {
+		try {
+			offset = fs.statSync(options.resumePath).size;
+		} catch {
+			offset = 0;
+		}
+	}
+
+	const headers: Record<string, string> = { ...authHeaders(url) };
+	if (offset > 0) headers.Range = `bytes=${offset}-`;
+
+	let response = await httpGet(url, { signal: options?.signal, headers });
+	if (offset > 0 && response.status === 416) {
+		await response.body?.cancel?.().catch(() => {});
+		if (options?.resumePath) {
+			try {
+				fs.unlinkSync(options.resumePath);
+			} catch {
+				// ignore
+			}
+		}
+		offset = 0;
+		delete headers.Range;
+		response = await httpGet(url, { signal: options?.signal, headers });
+	}
 	raiseForStatus(response, url);
 	if (!response.body) {
 		throw new Error(`Response from ${url} had no body`);
 	}
-	for await (const chunk of response.body) {
-		if (target.errored) throw target.errored;
-		if (!target.write(chunk)) await once(target, "drain");
+	// If the server ignored Range and sent 200 OK instead of 206 Partial Content,
+	// ensure we write from byte 0 rather than appending onto stale partial bytes.
+	let writeTarget: Writable = target;
+	let tempTruncateStream: fs.WriteStream | null = null;
+	if (offset > 0 && response.status !== 206 && options?.resumePath) {
+		target.end();
+		tempTruncateStream = fs.createWriteStream(options.resumePath, {
+			flags: "w",
+		});
+		writeTarget = tempTruncateStream;
+	}
+	try {
+		for await (const chunk of response.body) {
+			if (writeTarget.errored) throw writeTarget.errored;
+			if (!writeTarget.write(chunk)) await once(writeTarget, "drain");
+		}
+	} finally {
+		if (tempTruncateStream) {
+			tempTruncateStream.end();
+			await once(tempTruncateStream, "close");
+		}
 	}
 }
 
@@ -984,7 +1181,72 @@ export function interfaceSupported(iface: number): boolean {
 	return CONSTRAINTS.MIN_INTERFACE <= iface && iface <= CONSTRAINTS.INTERFACE;
 }
 
-const releaseInterfaces = new Map<string | number, number>();
+const releaseManifests = new Map<string | number, ReleaseManifest>();
+
+/** Fetch and verify `manifest.json` (including Ed25519 `manifest_sig`) for a release. */
+export async function fetchReleaseManifest(
+	release: GitHubRelease,
+): Promise<ReleaseManifest | null> {
+	const manifestAsset = (release.assets ?? []).find(
+		(a) => a.name === "manifest.json",
+	);
+	if (!manifestAsset) {
+		if (process.env.CRIMSON_MANIFEST_PUBKEY)
+			throw new UnsupportedVersion(
+				"The configured release feed must include a signed manifest",
+			);
+		return null;
+	}
+	const key = resolveAssetUrl(manifestAsset.browser_download_url);
+	let manifest = releaseManifests.get(key);
+	if (!manifest) {
+		const url = resolveAssetUrl(manifestAsset.browser_download_url);
+		const response = await httpGet(url, {
+			signal: AbortSignal.timeout(20_000),
+		});
+		raiseForStatus(response, url);
+		manifest = (await response.json()) as ReleaseManifest;
+		let sigOverride: string | undefined;
+		if (manifest && !manifest.manifest_sig) {
+			const sigAsset = (release.assets ?? []).find(
+				(a) => a.name === "manifest.json.sig",
+			);
+			if (sigAsset?.browser_download_url) {
+				const sigResp = await httpGet(
+					resolveAssetUrl(sigAsset.browser_download_url),
+					{ signal: AbortSignal.timeout(20_000) },
+				);
+				if (sigResp.ok) {
+					sigOverride = (await sigResp.text()).trim();
+				}
+			}
+		}
+		await verifyReleaseManifest(manifest, { sigOverride });
+		if (sigOverride) manifest = { ...manifest, manifest_sig: sigOverride };
+		releaseManifests.set(key, manifest);
+	}
+	// Recheck cached bytes against current trust, including after key rotation.
+	return verifyReleaseManifest(manifest);
+}
+
+async function releaseSha256(
+	release: GitHubRelease,
+	name: string,
+	digest?: string | null,
+): Promise<string | undefined> {
+	if (process.env.CRIMSON_MANIFEST_PUBKEY) {
+		const manifest = await fetchReleaseManifest(release);
+		const sha = manifest?.assets?.[name]?.sha256;
+		if (typeof sha !== "string" || !/^[0-9a-f]{64}$/i.test(sha))
+			throw new UnsupportedVersion(
+				"Missing signed SHA-256 for the requested release asset",
+			);
+		return sha.toLowerCase();
+	}
+	return digest?.startsWith("sha256:")
+		? digest.slice("sha256:".length)
+		: undefined;
+}
 
 /**
  * The browser interface a GitHub release declares in its manifest.json. A
@@ -994,24 +1256,8 @@ const releaseInterfaces = new Map<string | number, number>();
 export async function releaseInterface(
 	release: GitHubRelease,
 ): Promise<number> {
-	const manifest = (release.assets ?? []).find(
-		(a) => a.name === "manifest.json",
-	);
-	if (!manifest) return 1;
-	const key = manifest.id ?? manifest.browser_download_url;
-	let iface = releaseInterfaces.get(key);
-	if (iface === undefined) {
-		const url = resolveAssetUrl(manifest.browser_download_url);
-		const response = await httpGet(url, {
-			signal: AbortSignal.timeout(20_000),
-		});
-		raiseForStatus(response, url);
-		iface = Number(
-			((await response.json()) as { interface?: number }).interface ?? 1,
-		);
-		releaseInterfaces.set(key, iface);
-	}
-	return iface;
+	const manifest = await fetchReleaseManifest(release);
+	return Number(manifest?.interface ?? 1);
 }
 
 /** The interface recorded in an install's version.json at install time. */
@@ -1069,14 +1315,268 @@ export function resetOutdatedWarning(): void {
 	outdatedWarned = false;
 }
 
-/** A GitHub repo's releases (or commercial CDN releases), newest first. */
-async function githubReleases(repo: string): Promise<GitHubRelease[]> {
-	const apiUrl = resolveApiUrl(`repos/${repo}/releases`);
-	const response = await httpGet(apiUrl, {
+function resolveDefaultDownloadBase(baseUrl?: string): string {
+	const raw = (baseUrl ?? getDownloadBaseUrl() ?? "").replace(/\/+$/, "");
+	if (!raw) return DEFAULT_DOWNLOAD_BASE_URL;
+	if (raw.endsWith("/releases")) {
+		return `${raw.slice(0, -"/releases".length)}/download`;
+	}
+	if (isDirectArchiveUrl(raw)) {
+		const idx = raw.lastIndexOf("/");
+		return idx > 0 ? raw.slice(0, idx) : raw;
+	}
+	return raw;
+}
+
+function dirHasFontFiles(dir: string): boolean {
+	if (!fs.existsSync(dir)) return false;
+	const stack = [dir];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (!current) continue;
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(current, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			const full = path.join(current, entry.name);
+			if (entry.isDirectory()) {
+				stack.push(full);
+			} else if (
+				entry.isFile() &&
+				FONT_FILE_SUFFIXES.some((s) => entry.name.toLowerCase().endsWith(s))
+			) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function browserResourcesDir(installDir: string): string {
+	const macRes = path.join(installDir, "Crimson.app", "Contents", "Resources");
+	return fs.existsSync(macRes) && fs.statSync(macRes).isDirectory()
+		? macRes
+		: installDir;
+}
+
+function linkOrCopyFontsDir(srcFonts: string, dstFonts: string): void {
+	if (fs.existsSync(dstFonts)) return;
+	try {
+		fs.symlinkSync(
+			srcFonts,
+			dstFonts,
+			process.platform === "win32" ? "junction" : "dir",
+		);
+		return;
+	} catch {
+		// Fall through to recursive copy when symlinks/junctions are disallowed.
+	}
+	fs.cpSync(srcFonts, dstFonts, { recursive: true });
+}
+
+/**
+ * Ensure the matching per-OS font pack is cached once and exposed for a split
+ * install. Monolithic archives that already bundle `fonts/` return immediately.
+ * On macOS, code-signed `Crimson.app` bundles are never mutated after signing.
+ */
+export async function ensureFontsInstalled(
+	installDir: string,
+	options?: {
+		osShort?: string;
+		release?: GitHubRelease;
+		baseUrl?: string;
+	},
+): Promise<string | null> {
+	const skip = (process.env[SKIP_FONTS_ENV] ?? "").trim().toLowerCase();
+	if (["1", "true", "yes", "on"].includes(skip)) return null;
+
+	const resDir = browserResourcesDir(installDir);
+	const dstFonts = path.join(resDir, "fonts");
+	if (dirHasFontFiles(dstFonts)) return dstFonts;
+
+	let meta: Record<string, unknown> = {};
+	const vjPath = path.join(installDir, "version.json");
+	if (fs.existsSync(vjPath)) {
+		try {
+			meta = JSON.parse(fs.readFileSync(vjPath, "utf-8"));
+		} catch {
+			meta = {};
+		}
+	}
+	const targetOs = options?.osShort ?? OS_NAME;
+	const assetName = String(meta.fonts_asset ?? `crimson-fonts-${targetOs}.zip`);
+	const expectedBundleSha = String(meta.fonts_bundle_sha256 ?? "").trim();
+
+	const cacheParent = path.join(pkgmanDeps.installDir(), FONTS_CACHE_DIR_NAME);
+	const cacheRoot = path.join(cacheParent, targetOs);
+	const cachedFonts = path.join(cacheRoot, "fonts");
+	const cachedStamp = path.join(cachedFonts, ".bundle-sha256");
+
+	const isCacheValid = () =>
+		dirHasFontFiles(cachedFonts) &&
+		(!expectedBundleSha ||
+			(fs.existsSync(cachedStamp) &&
+				fs.readFileSync(cachedStamp, "utf-8").trim() === expectedBundleSha));
+
+	if (!isCacheValid()) {
+		let fontUrl: string | undefined;
+		let expectedZipSha: string | undefined;
+		let sha256Url: string | undefined;
+
+		if (options?.release) {
+			const match = (options.release.assets ?? []).find(
+				(a) => (a.name ?? "").toLowerCase() === assetName.toLowerCase(),
+			);
+			if (match?.browser_download_url) {
+				fontUrl = resolveAssetUrl(match.browser_download_url, options.baseUrl);
+				expectedZipSha = await releaseSha256(
+					options.release,
+					match.name,
+					match.digest,
+				);
+				sha256Url = findSidecarSha256Url(match, options.release);
+			}
+		}
+		if (!fontUrl) {
+			if (process.env.CRIMSON_MANIFEST_PUBKEY)
+				throw new UnsupportedVersion(
+					"The signed release feed must include the requested font pack",
+				);
+			fontUrl = `${resolveDefaultDownloadBase(options?.baseUrl)}/${assetName}`;
+			sha256Url = `${fontUrl}.sha256`;
+		}
+
+		fs.mkdirSync(cacheParent, { recursive: true });
+		await withDownloadLock(cacheParent, async () => {
+			if (isCacheValid()) return;
+			const { flattenSingleRoot, verifySha256 } = await import(
+				"camoucore/download.js"
+			);
+			const staging = fs.mkdtempSync(
+				path.join(cacheParent, `.${targetOs}.staging-`),
+			);
+			const tempZip = path.join(
+				cacheParent,
+				`.${targetOs}.${process.pid}.${Date.now()}.zip.tmp`,
+			);
+			try {
+				const out = fs.createWriteStream(tempZip);
+				const done = (async () => {
+					try {
+						rprint(`Downloading font pack (${targetOs}): ${fontUrl}`);
+						await downloadAsset(fontUrl as string, out);
+					} finally {
+						out.end();
+					}
+				})();
+				await Promise.all([done, once(out, "close")]);
+				if (!expectedZipSha && sha256Url) {
+					expectedZipSha = await fetchSha256Sidecar(sha256Url, assetName);
+				}
+				verifySha256(tempZip, expectedZipSha, `Crimson fonts (${targetOs})`);
+				await extractReleaseZip(tempZip, staging);
+				flattenSingleRoot(staging);
+				if (
+					fs.existsSync(path.join(staging, "groups.json")) &&
+					!fs.existsSync(path.join(staging, "fonts"))
+				) {
+					const wrapped = path.join(staging, "fonts");
+					fs.mkdirSync(wrapped);
+					for (const entry of fs.readdirSync(staging)) {
+						if (entry !== "fonts") {
+							fs.renameSync(
+								path.join(staging, entry),
+								path.join(wrapped, entry),
+							);
+						}
+					}
+				}
+				if (fs.existsSync(cacheRoot)) {
+					const backup = path.join(
+						cacheParent,
+						`.${targetOs}.old-${process.pid}`,
+					);
+					fs.rmSync(backup, { recursive: true, force: true });
+					fs.renameSync(cacheRoot, backup);
+					fs.renameSync(staging, cacheRoot);
+					fs.rmSync(backup, { recursive: true, force: true });
+				} else {
+					fs.renameSync(staging, cacheRoot);
+				}
+			} finally {
+				fs.rmSync(tempZip, { force: true });
+				fs.rmSync(staging, { recursive: true, force: true });
+			}
+		});
+	}
+
+	const codeSig = path.join(
+		installDir,
+		"Crimson.app",
+		"Contents",
+		"_CodeSignature",
+	);
+	if (resDir !== installDir && fs.existsSync(codeSig)) {
+		return cachedFonts;
+	}
+	linkOrCopyFontsDir(cachedFonts, dstFonts);
+	return dstFonts;
+}
+
+/**
+ * Fetch a release endpoint from CRIMSON_DOWNLOAD_URL when set, else Cloudflare
+ * R2 (DEFAULT_RELEASES_URL) with seamless fallback to api.github.com.
+ */
+async function fetchReleaseJson<T>(apiPath: string): Promise<T | null> {
+	const explicitBase = getDownloadBaseUrl();
+	if (explicitBase) {
+		const url = resolveApiUrl(apiPath, explicitBase);
+		const response = await httpGet(url, {
+			signal: AbortSignal.timeout(20_000),
+		});
+		if (response.status === 404 && apiPath.includes("/releases/tags/")) {
+			return null;
+		}
+		raiseForStatus(response, url);
+		return (await response.json()) as T;
+	}
+
+	const r2Url = resolveApiUrl(apiPath, DEFAULT_RELEASES_URL);
+	try {
+		const response = await httpGet(r2Url, {
+			signal: AbortSignal.timeout(20_000),
+		});
+		if (response.ok) return (await response.json()) as T;
+		if (![404, 502, 503, 504].includes(response.status)) {
+			raiseForStatus(response, r2Url);
+		}
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (!/fetch|network|timeout|abort|404|502|503|504/i.test(message)) {
+			throw error;
+		}
+	}
+
+	const fallbackUrl = resolveApiUrl(apiPath, "");
+	const response = await httpGet(fallbackUrl, {
 		signal: AbortSignal.timeout(20_000),
 	});
-	raiseForStatus(response, apiUrl);
-	return (await response.json()) as GitHubRelease[];
+	if (response.status === 404 && apiPath.includes("/releases/tags/")) {
+		return null;
+	}
+	raiseForStatus(response, fallbackUrl);
+	return (await response.json()) as T;
+}
+
+/** A GitHub repo's releases (or commercial CDN releases), newest first. */
+async function githubReleases(repo: string): Promise<GitHubRelease[]> {
+	const data = await fetchReleaseJson<GitHubRelease[]>(
+		`repos/${repo}/releases`,
+	);
+	return data ?? [];
 }
 
 /**
@@ -1094,6 +1594,7 @@ export class AvailableVersion {
 	interface = 1;
 	sha256Url?: string;
 	assetName?: string;
+	release?: GitHubRelease;
 
 	constructor(init: {
 		version: Version;
@@ -1107,6 +1608,7 @@ export class AvailableVersion {
 		interface?: number;
 		sha256Url?: string;
 		assetName?: string;
+		release?: GitHubRelease;
 	}) {
 		Object.assign(this, init);
 		this.version = init.version;
@@ -1150,6 +1652,7 @@ export class CrimsonFetcher {
 	arch: string;
 	pattern: RegExp;
 	installedSha256?: string;
+	release?: GitHubRelease;
 	installedSha256Url?: string;
 	installedAssetName?: string;
 	installedCreatedAt?: string;
@@ -1175,6 +1678,7 @@ export class CrimsonFetcher {
 			this.installedAssetName = selectedVersion.assetName;
 			this.installedCreatedAt = selectedVersion.assetCreatedAt;
 			this.installedInterface = selectedVersion.interface;
+			this.release = selectedVersion.release;
 		}
 	}
 
@@ -1249,7 +1753,21 @@ export class CrimsonFetcher {
 			rprint(incompatibleMessage(version, iface), "yellow");
 			return false;
 		}
+		const manifest = await fetchReleaseManifest(release);
+		if (manifest) {
+			enforceMinSafeVersion(version.version ?? "", version.build, {
+				minSafeVersion: manifest.min_safe_version,
+				approvedVersions: manifest.approved_versions,
+			});
+		}
+		if (process.env.CRIMSON_MANIFEST_PUBKEY && this.installedAssetName) {
+			this.installedSha256 = await releaseSha256(
+				release,
+				this.installedAssetName,
+			);
+		}
 		this.installedInterface = iface;
+		this.release = release;
 		return true;
 	}
 
@@ -1272,6 +1790,10 @@ export class CrimsonFetcher {
 	async getAsset(): Promise<[Version, string]> {
 		const directUrl = getDownloadBaseUrl();
 		if (directUrl && isDirectArchiveUrl(directUrl)) {
+			if (process.env.CRIMSON_MANIFEST_PUBKEY)
+				throw new UnsupportedVersion(
+					"Use the signed release feed instead of a direct archive URL",
+				);
 			const parsed = new URL(directUrl);
 			const filename = path.posix.basename(parsed.pathname);
 			const match = this.pattern.exec(filename);
@@ -1333,9 +1855,13 @@ export class CrimsonFetcher {
 		this._url = url;
 	}
 
-	static async downloadFile(file: Writable, url: string): Promise<void> {
+	static async downloadFile(
+		file: Writable,
+		url: string,
+		options?: { resumePath?: string },
+	): Promise<void> {
 		rprint(`Downloading package: ${url}`);
-		await downloadAsset(url, file);
+		await downloadAsset(url, file, options);
 	}
 
 	/**
@@ -1462,21 +1988,105 @@ export async function listAvailableVersions(
 export async function taggedVersions(
 	repoConfig: RepoConfig,
 	tag: string,
+	osShort?: string,
+	arch?: string,
 ): Promise<AvailableVersion[]> {
 	for (const repo of repoConfig.repos) {
-		const apiUrl = resolveApiUrl(`repos/${repo}/releases/tags/${tag}`);
-		const response = await httpGet(apiUrl, {
-			signal: AbortSignal.timeout(20_000),
-		});
-		if (response.status === 404) continue;
-		raiseForStatus(response, apiUrl);
+		const release = await fetchReleaseJson<GitHubRelease>(
+			`repos/${repo}/releases/tags/${tag}`,
+		);
+		if (!release) continue;
 		return releaseVersions(
-			(await response.json()) as GitHubRelease,
+			release,
 			repoConfig,
-			repoConfig.buildPattern(),
+			repoConfig.buildPattern(osShort, arch),
 		);
 	}
 	return [];
+}
+
+/** Save the paired release without installing a foreign executable into the host cache. */
+export async function downloadArchives(
+	osShort: string,
+	arch: string,
+	destination: string,
+	coreOnly: boolean,
+): Promise<void> {
+	if (!process.env.CRIMSON_MANIFEST_PUBKEY?.trim())
+		throw new UnsupportedVersion(
+			"Set CRIMSON_MANIFEST_PUBKEY to the trusted release verification key.",
+		);
+	const pin = loadPin();
+	const config = pin
+		? RepoConfig.findByName(pin.repoName)
+		: RepoConfig.getDefault();
+	if (!config)
+		throw new UnsupportedVersion("Unknown browser repository in SDK pin");
+	const versions = pin
+		? await taggedVersions(config, pin.tag, osShort, arch)
+		: await listAvailableVersions(config, true, osShort, arch);
+	const selected = versions.find(
+		(v) => !pin || v.version.fullString === pinSpec(pin),
+	);
+	if (!selected?.release)
+		throw new MissingRelease(`No compatible release for ${osShort}/${arch}`);
+	const { release, version } = selected;
+	const manifest = await fetchReleaseManifest(release);
+	if (
+		!manifest ||
+		manifest.version !== version.version ||
+		manifest.release !== version.build
+	)
+		throw new UnsupportedVersion(
+			"The signed release does not match the selected build",
+		);
+	enforceMinSafeVersion(version.version ?? "", version.build, {
+		minSafeVersion: manifest.min_safe_version,
+		approvedVersions: manifest.approved_versions,
+	});
+	if (!/^[0-9.]+-[A-Za-z0-9.]+$/.test(version.fullString))
+		throw new UnsupportedVersion("Invalid release version");
+	const names = [`crimson-${version.fullString}-${osShort}.${arch}.zip`];
+	if (!coreOnly) names.push(`crimson-fonts-${osShort}.zip`);
+	const assets = await Promise.all(
+		names.map(async (name) => {
+			const asset = release.assets.find((a) => a.name === name);
+			if (!asset) throw new MissingRelease(`Missing archive: ${name}`);
+			return {
+				name,
+				url: resolveAssetUrl(asset.browser_download_url),
+				expected: await releaseSha256(release, name),
+			};
+		}),
+	);
+	const dir = path.resolve(destination);
+	const { verifySha256 } = await import("camoucore/download.js");
+	await withDownloadLock(dir, async () => {
+		for (const { name, url, expected } of assets) {
+			const target = path.join(dir, name);
+			const current = fs.lstatSync(target, { throwIfNoEntry: false });
+			if (current) {
+				if (!current.isFile()) throw new Error(`Refusing non-file: ${name}`);
+				verifySha256(target, expected, name);
+			} else {
+				const tmp = fs.mkdtempSync(path.join(dir, ".crimson-"));
+				const partial = path.join(tmp, name);
+				try {
+					const stream = fs.createWriteStream(partial);
+					const closed = once(stream, "close");
+					await Promise.all([
+						downloadAsset(url, stream).finally(() => stream.end()),
+						closed,
+					]);
+					verifySha256(partial, expected, name);
+					fs.linkSync(partial, target);
+				} finally {
+					fs.rmSync(tmp, { recursive: true, force: true });
+				}
+			}
+			rprint(`Verified ${target}`);
+		}
+	});
 }
 
 /**
@@ -1511,10 +2121,7 @@ async function releaseVersions(
 			continue;
 		}
 
-		const digest = asset.digest ?? "";
-		const sha256 = digest.startsWith("sha256:")
-			? digest.slice("sha256:".length)
-			: undefined;
+		const sha256 = await releaseSha256(release, asset.name, asset.digest);
 		const sha256Url = findSidecarSha256Url(asset, release);
 
 		versions.push(
@@ -1530,6 +2137,7 @@ async function releaseVersions(
 				interface: iface,
 				sha256Url,
 				assetName: asset.name,
+				release,
 			}),
 		);
 	}
@@ -1610,27 +2218,6 @@ function notInstalledError(): CrimsonNotInstalled {
  */
 function resolveInstalledPath(downloadIfMissing: boolean): string | null {
 	const installDir = pkgmanDeps.installDir();
-	const compatFlag =
-		installDir === INSTALL_DIR
-			? COMPAT_FLAG
-			: path.join(installDir, ".0.5_FLAG");
-
-	// Clean up incompatible old data directory (ignoring active download lock).
-	if (fs.existsSync(installDir) && !fs.existsSync(compatFlag)) {
-		const entries = fs
-			.readdirSync(installDir)
-			.filter((name) => name !== LOCK_FILENAME);
-		if (entries.length > 0) {
-			rprint("Cleaning old data...", "yellow");
-			for (const entry of entries) {
-				fs.rmSync(path.join(installDir, entry), {
-					recursive: true,
-					force: true,
-				});
-			}
-		}
-	}
-
 	const active = getActivePath();
 	if (active) {
 		const installed = Version.fromPath(active);
@@ -1810,69 +2397,6 @@ export function makeExecutable(dir: string): void {
 		execFileSync("chmod", ["-R", "755", dir]);
 	} catch (error) {
 		rprint(`Warning: could not chmod ${dir}: ${error}`, "yellow");
-	}
-}
-
-/**
- * Best-effort removal of macOS quarantine xattrs and Windows Mark-of-the-Web ADS
- * after extracting a downloaded browser archive.
- *
- * - macOS (`darwin`): runs `xattr -dr com.apple.quarantine <installDir>`,
- *   ignoring non-zero exits when the attribute is absent.
- * - Windows (`win32`): removes `:Zone.Identifier` NTFS alternate data streams
- *   on extracted `.exe`/`.dll` files without spawning a shell.
- */
-export function clearQuarantineAndMotw(
-	installDir: string,
-	options?: {
-		platform?: NodeJS.Platform;
-		exec?: typeof execFileSync;
-		unlink?: (filePath: string) => void;
-	},
-): void {
-	if (!fs.existsSync(installDir)) return;
-	const plat = options?.platform ?? process.platform;
-
-	if (plat === "darwin") {
-		const run = options?.exec ?? execFileSync;
-		try {
-			run("xattr", ["-dr", "com.apple.quarantine", installDir], {
-				stdio: "ignore",
-			});
-		} catch {
-			// Best-effort: attribute may be absent or xattr unavailable.
-		}
-		return;
-	}
-
-	if (plat === "win32") {
-		const removeAds = options?.unlink ?? ((p: string) => fs.unlinkSync(p));
-		const stack = [installDir];
-		while (stack.length > 0) {
-			const dir = stack.pop();
-			if (!dir) continue;
-			let entries: fs.Dirent[];
-			try {
-				entries = fs.readdirSync(dir, { withFileTypes: true });
-			} catch {
-				continue;
-			}
-			for (const entry of entries) {
-				const full = path.join(dir, entry.name);
-				if (entry.isDirectory()) {
-					stack.push(full);
-				} else if (entry.isFile()) {
-					const lower = entry.name.toLowerCase();
-					if (lower.endsWith(".exe") || lower.endsWith(".dll")) {
-						try {
-							removeAds(`${full}:Zone.Identifier`);
-						} catch {
-							// Best-effort: ENOENT when no MOTW stream is present.
-						}
-					}
-				}
-			}
-		}
 	}
 }
 

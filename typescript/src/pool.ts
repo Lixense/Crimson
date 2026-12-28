@@ -15,8 +15,9 @@
  */
 
 import { createHash } from "node:crypto";
-import type { Browser, BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext, BrowserContextOptions } from "playwright-core";
 import { FileNotFoundError } from "./exceptions.js";
+import { getLeaseRefresher } from "./licensing.js";
 import {
 	type ProfileCreateOptions,
 	type ProfileLaunchOptions,
@@ -28,7 +29,7 @@ import {
 	NewContext,
 	type NewContextOptions,
 } from "./sync_api.js";
-import type { ProxyInput } from "./utils.js";
+import { normalizeProxy, type ProxyInput } from "./utils.js";
 
 export type ProxyStrategy = "round_robin" | "sticky";
 
@@ -220,6 +221,22 @@ if (asyncDispose) {
 }
 
 export class ContextPool {
+	/** Pool ordinary Playwright contexts without automatic location lookups. */
+	static forPlaywright(
+		browser: Browser,
+		options: Omit<ContextPoolOptions, "newContext"> = {},
+	): ContextPool {
+		return new ContextPool(browser, {
+			...options,
+			newContext(owner, { proxy, ...context } = {}) {
+				return owner.newContext({
+					...(context as BrowserContextOptions),
+					proxy: normalizeProxy(proxy) ?? undefined,
+				});
+			},
+		});
+	}
+
 	readonly maxSize: number;
 	readonly maxConcurrent: number;
 	readonly maxUses: number | null;
@@ -624,9 +641,17 @@ export class ContextPool {
 
 			let createNow = false;
 			if (!chosen && this.active.size + this.creatingCount < this.maxSize) {
+				// Avoid preparing hundreds of contexts when this pool alone fills the license.
+				// The browser still reserves each context across all pools and processes.
+				const limit = getLeaseRefresher(this.browser)?.current?.payload.context?.limit;
+				const capacity = limit && limit > 0 ? Math.min(limit, this.maxSize) : this.maxSize;
+				if (this.active.size + this.creatingCount >= capacity) {
+					for (const stale of staleContexts) await this.safeClose(stale);
+					throw new Error("Crimson live context limit reached. Close a context or reduce your pool.");
+				}
 				while (
 					this.idle.length + this.active.size + this.creatingCount >=
-						this.maxSize &&
+						capacity &&
 					this.idle.length > 0
 				) {
 					const evicted = this.idle.shift() as PoolEntry;

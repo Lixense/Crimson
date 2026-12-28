@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { finished } from "node:stream/promises";
-import { flattenSingleRoot, unzip, verifySha256 } from "camoucore/download.js";
+import { flattenSingleRoot, verifySha256 } from "camoucore/download.js";
 import { effectivePin, pinMatches } from "./browser-pin.js";
 import { INSTALL_DIR, OS_NAME, rprint } from "./paths.js";
 // pkgman and multiversion are mutually dependent, exactly as the Python twin's
@@ -15,7 +15,8 @@ import { INSTALL_DIR, OS_NAME, rprint } from "./paths.js";
 import {
 	type AvailableVersion,
 	type CrimsonFetcher,
-	clearQuarantineAndMotw,
+	enforceMinSafeVersion,
+	ensureFontsInstalled,
 	fetchSha256Sidecar,
 	formatAssetDate,
 	makeExecutable,
@@ -25,6 +26,7 @@ import {
 	withDownloadLock,
 } from "./pkgman.js";
 import { comparePyStr } from "./pycompat.js";
+import { extractReleaseZip } from "./release-zip.js";
 
 export const BROWSERS_DIR: string = path.join(INSTALL_DIR, "browsers");
 export const CONFIG_FILE: string = path.join(INSTALL_DIR, "config.json");
@@ -526,17 +528,18 @@ export async function installVersioned(
 		}
 
 		fs.mkdirSync(parentDir, { recursive: true });
+		enforceMinSafeVersion(fetcher.version, fetcher.build);
 		const stagingDir = fs.mkdtempSync(
 			path.join(parentDir, `.${versionFolder}.staging-`),
 		);
-		const tempFilePath = path.join(
-			parentDir,
-			`.${versionFolder}.${process.pid}.${Date.now()}.zip.tmp`,
-		);
+		const tempFilePath = path.join(parentDir, `.${versionFolder}.part`);
 		let backupDir: string | null = null;
 
 		try {
-			const tempFileStream = fs.createWriteStream(tempFilePath);
+			const hasPart = fs.existsSync(tempFilePath);
+			const tempFileStream = fs.createWriteStream(tempFilePath, {
+				flags: hasPart ? "a" : "w",
+			});
 			// finished() listens for the stream's 'error' from the start. Without a
 			// listener, a failed write (disk full) is an uncaught 'error' event that
 			// kills the process before the catch below can remove the partial
@@ -549,6 +552,7 @@ export async function installVersioned(
 				await (fetcher.constructor as typeof CrimsonFetcher).downloadFile(
 					tempFileStream,
 					fetcher.url,
+					{ resumePath: tempFilePath },
 				);
 			} finally {
 				tempFileStream.end();
@@ -572,15 +576,37 @@ export async function installVersioned(
 			verifySha256(tempFilePath, expectedSha, `Crimson v${fetcher.verstr}`);
 
 			rprint(`Extracting Crimson: ${installPath}`);
-			unzip(tempFilePath, stagingDir);
+			await extractReleaseZip(tempFilePath, stagingDir);
 			flattenSingleRoot(stagingDir);
 
-			const metadata = fetcher._selectedVersion
+			let archiveMeta: Record<string, unknown> = {};
+			let stagedVj = path.join(stagingDir, "version.json");
+			if (!fs.existsSync(stagedVj)) {
+				const macVj = path.join(
+					stagingDir,
+					"Crimson.app",
+					"Contents",
+					"Resources",
+					"version.json",
+				);
+				if (fs.existsSync(macVj)) stagedVj = macVj;
+			}
+			if (fs.existsSync(stagedVj)) {
+				try {
+					archiveMeta = JSON.parse(fs.readFileSync(stagedVj, "utf-8"));
+				} catch {
+					archiveMeta = {};
+				}
+			}
+
+			const metadata: Record<string, unknown> = fetcher._selectedVersion
 				? {
+						...archiveMeta,
 						...fetcher._selectedVersion.toMetadata(),
 						sha256: expectedSha ?? fetcher._selectedVersion.toMetadata().sha256,
 					}
 				: {
+						...archiveMeta,
 						version: fetcher.version,
 						build: fetcher.build,
 						prerelease: fetcher.isPrerelease,
@@ -596,7 +622,15 @@ export async function installVersioned(
 			if (OS_NAME !== "win") {
 				makeExecutable(stagingDir);
 			}
-			clearQuarantineAndMotw(stagingDir);
+
+			// A failed font download must leave the active installation untouched.
+			if (
+				metadata.split_fonts ||
+				(fs.existsSync(path.join(stagingDir, "fontconfig")) &&
+					!fs.existsSync(path.join(stagingDir, "fonts")))
+			) {
+				await ensureFontsInstalled(stagingDir, { release: fetcher.release });
+			}
 
 			// Atomic same-filesystem directory swap.
 			if (fs.existsSync(installPath)) {
@@ -656,23 +690,23 @@ export function removeVersion(versionPath: string): boolean {
 	rprint(`Removing: ${versionPath}`);
 	fs.rmSync(versionPath, { recursive: true, force: true });
 
+	const browsersDir = currentBrowsersDir();
 	const parent = path.dirname(versionPath);
 	if (
 		fs.existsSync(parent) &&
-		parent !== BROWSERS_DIR &&
+		parent !== browsersDir &&
 		fs.readdirSync(parent).length === 0
 	) {
 		fs.rmdirSync(parent);
 	}
-	if (
-		fs.existsSync(BROWSERS_DIR) &&
-		fs.readdirSync(BROWSERS_DIR).length === 0
-	) {
-		fs.rmdirSync(BROWSERS_DIR);
+	if (fs.existsSync(browsersDir) && fs.readdirSync(browsersDir).length === 0) {
+		fs.rmdirSync(browsersDir);
 	}
 
 	const config = loadConfig();
-	const relPath = path.relative(INSTALL_DIR, versionPath);
+	const relPath = path
+		.relative(currentInstallDir(), versionPath)
+		.replaceAll("\\", "/");
 	if (!relPath.startsWith("..") && config.active_version === relPath) {
 		const remaining = listInstalled();
 		config.active_version = remaining.length ? remaining[0].relativePath : null;

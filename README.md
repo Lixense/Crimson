@@ -1,6 +1,6 @@
 # CrimsonBrowser
 
-Anti-detect Chromium browser with Python and TypeScript SDKs for Playwright, Puppeteer, and Selenium.
+CrimsonBrowser SDKs for Python, TypeScript and .NET 8.
 
 CrimsonBrowser injects coherent device fingerprints directly inside the Chromium C++ engine via `CRIMSON_CONFIG_n` environment variables rather than JavaScript shims, pairs with automatic Google Widevine CDM provisioning, includes Neuromotor v3 humanization by default (`humanize=True`), and supports Ed25519 seat-enforced licensing with automatic background heartbeats.
 
@@ -10,10 +10,11 @@ CrimsonBrowser injects coherent device fingerprints directly inside the Chromium
 |---|---|---|
 | Python 3.11+ | `crimsonbrowser` (imports as `crimsonbrowser` or `crimson`) | Playwright (sync & async), Selenium (`CrimsonChrome`, `CrimsonWebDriver`) |
 | Node.js 22.15+ / TypeScript | `crimsonbrowser` | Playwright (`playwright-core`), Puppeteer (`launchPuppeteer`, `connectPuppeteer`), Selenium (`CrimsonWebDriver`) |
+| .NET 8 | `CrimsonBrowser` | [Launch options for Microsoft.Playwright](dotnet/Crimson/README.md) |
 
-Prebuilt Ed25519-licensed browser binaries for Windows, Linux, and macOS are published on [GitHub Releases](https://github.com/Lixense/Crimson/releases) and downloaded automatically on first launch or via `crimson fetch`.
+This branch prepares a prerelease. Browser launch requires the matching browser build and an activated license. Check the available versions in your package registry before installing. The npm version `0.0.0-stage` is a placeholder.
 
-## Installation
+## Installation after release
 
 ### Python
 
@@ -26,7 +27,7 @@ crimson doctor
 ### TypeScript / Node.js
 
 ```bash
-npm install crimsonbrowser playwright-core
+npm install crimsonbrowser playwright-core@1.62.0
 npx crimson fetch
 npx crimson doctor
 ```

@@ -42,7 +42,8 @@ from .exceptions import (
     UnsupportedVersion,
 )
 
-INSTALL_DIR: Path = PRODUCT.cache_dir
+_CACHE_ROOT = os.environ.get("CRIMSON_CACHE_ROOT", "").strip()
+INSTALL_DIR: Path = Path(_CACHE_ROOT).resolve() / "crimson" if _CACHE_ROOT else PRODUCT.cache_dir
 LOCAL_DATA: Path = Path(os.path.abspath(__file__)).parent
 # Values both launchers hard-code, kept in one file the TypeScript package also ships.
 LAUNCHER_CONSTANTS: Dict[str, Any] = orjson.loads((LOCAL_DATA / 'launcher-constants.json').read_bytes())
@@ -94,46 +95,6 @@ def ensure_browser_profile_dir(
     return profile_dir
 
 
-def clear_quarantine_and_motw(
-    install_dir: Union[str, Path],
-    *,
-    platform_name: Optional[str] = None,
-) -> None:
-    """Best-effort removal of macOS quarantine xattrs and Windows Mark-of-the-Web ADS.
-
-    - macOS (``darwin``): runs ``xattr -dr com.apple.quarantine <install_dir>``,
-      ignoring non-zero exits when the attribute is absent or ``xattr`` is missing.
-    - Windows (``win32``): removes ``:Zone.Identifier`` NTFS alternate data streams
-      on extracted ``.exe``/``.dll`` files without spawning a shell.
-    """
-    plat = platform_name or sys.platform
-    root = Path(install_dir)
-    if not root.exists():
-        return
-
-    if plat == 'darwin':
-        try:
-            subprocess.run(
-                ['xattr', '-dr', 'com.apple.quarantine', str(root)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-        except OSError:
-            pass
-        return
-
-    if plat == 'win32':
-        for dirpath, _dirnames, filenames in os.walk(root):
-            for name in filenames:
-                if name.lower().endswith(('.exe', '.dll')):
-                    ads_path = f"{os.path.join(dirpath, name)}:Zone.Identifier"
-                    try:
-                        os.unlink(ads_path)
-                    except OSError:
-                        pass
-
-
 def _parse_semver(version: str) -> Tuple[int, ...]:
     """
     Parse a semver string into a comparable tuple
@@ -171,20 +132,13 @@ def _get_library_version() -> str:
 DOWNLOAD_URL_ENV = 'CRIMSON_DOWNLOAD_URL'
 LICENSE_KEY_ENV = 'CRIMSON_LICENSE_KEY'
 AUTO_DOWNLOAD_ENV = 'CRIMSON_AUTO_DOWNLOAD'
+SKIP_FONTS_ENV = 'CRIMSON_SKIP_FONTS'
+DEFAULT_RELEASES_URL = 'https://license.crimsonbrowser.com/v1/releases'
+DEFAULT_DOWNLOAD_BASE_URL = 'https://license.crimsonbrowser.com/v1/download'
+FONTS_CACHE_DIR_NAME = 'fonts-cache'
+FONT_FILE_SUFFIXES = ('.ttf', '.otf', '.ttc', '.woff', '.woff2', '.pfb')
 LOCK_FILENAME = '.crimson-download.lock'
 
-_PUBLIC_STORAGE_HOST_SUFFIXES = (
-    '.s3.amazonaws.com',
-    '.s3.dualstack.amazonaws.com',
-    '.blob.core.windows.net',
-    '.storage.googleapis.com',
-    '.r2.cloudflarestorage.com',
-)
-_PUBLIC_GITHUB_ASSET_HOSTS = frozenset({
-    'github.com',
-    'objects.githubusercontent.com',
-    'release-assets.githubusercontent.com',
-})
 _SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
 _HEAVY_ASSET_MARKERS = ('-full', '-debug', '-symbols', '-pdb', '-bundle', '-fat')
 
@@ -199,10 +153,29 @@ def get_download_base_url() -> Optional[str]:
     return raw or None
 
 
+def _read_license_key_file(path: Path) -> Optional[str]:
+    try:
+        if not path.is_file():
+            return None
+        for line in path.read_text(encoding='utf-8').splitlines():
+            clean = line.strip()
+            if clean and not clean.startswith('#'):
+                return clean
+    except OSError:
+        return None
+    return None
+
+
 def get_license_key() -> Optional[str]:
     """Optional commercial license key sent as Bearer auth to API/custom CDN hosts."""
     raw = os.environ.get(LICENSE_KEY_ENV, '').strip()
-    return raw or None
+    if raw:
+        return raw
+    for candidate in (Path('license.key'), Path.home() / '.crimson' / 'license.key'):
+        found = _read_license_key_file(candidate)
+        if found:
+            return found
+    return None
 
 
 def is_auto_download_enabled(auto_download: Optional[bool] = None) -> bool:
@@ -276,22 +249,24 @@ def auth_headers(
         if github_token is not None
         else (os.environ.get('GITHUB_TOKEN') or GITHUB_TOKEN)
     )
-    host = (urlsplit(url).hostname or '').lower()
-
-    if host == 'api.github.com':
-        return {'Authorization': f'Bearer {token}'} if token else {}
-
-    base_url = get_download_base_url()
-    custom_host = (urlsplit(base_url).hostname or '').lower() if base_url else ''
-    if key and custom_host and host == custom_host:
-        return {'Authorization': f'Bearer {key}'}
-
-    if host in _PUBLIC_GITHUB_ASSET_HOSTS or any(
-        host.endswith(suffix) for suffix in _PUBLIC_STORAGE_HOST_SUFFIXES
-    ):
+    parsed = urlsplit(url)
+    host = (parsed.hostname or '').lower()
+    local = parsed.scheme == 'http' and host in ('127.0.0.1', '::1', 'localhost')
+    if (not host or (parsed.scheme != 'https' and not local)
+            or parsed.username is not None or parsed.password is not None):
         return {}
 
-    if key:
+    if _same_origin_for_auth(url, 'https://api.github.com'):
+        return {'Authorization': f'Bearer {token}'} if token else {}
+
+    if not key and license_key is None:
+        from .licensing import DEFAULT_LICENSE_URL, load_activated_license
+        saved = load_activated_license(install_dir=INSTALL_DIR) or {}
+        if saved.get('license_key') and _same_origin_for_auth(url, saved.get('license_url') or DEFAULT_LICENSE_URL):
+            return {'Authorization': f"Bearer {saved['license_key']}"}
+
+    origins = (get_download_base_url(), os.environ.get('CRIMSON_LICENSE_URL'), DEFAULT_DOWNLOAD_BASE_URL)
+    if key and any(origin and _same_origin_for_auth(url, origin) for origin in origins):
         return {'Authorization': f'Bearer {key}'}
     return {}
 
@@ -323,6 +298,7 @@ def http_get(
             timeout=timeout,
             headers=req_headers,
             allow_redirects=False,
+            verify=requests.certs.where(),
         )
         status = getattr(resp, 'status_code', None)
         if status in (301, 302, 303, 307, 308):
@@ -346,14 +322,113 @@ def http_get(
     raise requests.TooManyRedirects(f'Exceeded {max_redirects} redirects for {url}')
 
 
+def _parse_version_tuple(version: str) -> Tuple[int, ...]:
+    """Parse a numeric Chromium version like '159.0.8154.112' into a comparable tuple."""
+    raw = str(version or '').strip().split('-', 1)[0]
+    parts: List[int] = []
+    for part in raw.split('.'):
+        if part.isdigit():
+            parts.append(int(part))
+        else:
+            break
+    return tuple(parts)
+
+
+def verify_release_manifest(
+    manifest: Dict[str, Any],
+    *,
+    pubkey_hex: Optional[str] = None,
+    sig_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Verify Ed25519 signature on a release ``manifest.json``.
+
+    Fails closed when ``manifest_sig`` is present and invalid, or when a
+    ``pubkey_hex`` (explicit or ``CRIMSON_MANIFEST_PUBKEY``) is configured and
+    no signature is provided.
+    """
+    import json
+
+    if not isinstance(manifest, dict):
+        raise UnsupportedVersion('Release manifest must be a JSON object')
+
+    effective_pub = (
+        pubkey_hex if pubkey_hex is not None else
+        os.environ.get('CRIMSON_MANIFEST_PUBKEY') or os.environ.get('CRIMSON_LICENSE_PUBKEY', '')
+    ).strip().lower()
+    sig_b64 = (sig_override if sig_override is not None else str(manifest.get('manifest_sig') or '')).strip()
+
+    if not sig_b64:
+        if effective_pub:
+            raise UnsupportedVersion(
+                'Release manifest is unsigned (missing manifest_sig) with a configured verification key'
+            )
+        return manifest
+
+    if not effective_pub:
+        # Signature present without configured pubkey: verify only format sanity.
+        if len(sig_b64) < 64:
+            raise UnsupportedVersion('Release manifest carries a malformed manifest_sig')
+        return manifest
+
+    from .licensing import LicenseError, b64url_decode, ed25519_verify
+
+    try:
+        pub_bytes = bytes.fromhex(effective_pub)
+        sig_bytes = b64url_decode(sig_b64)
+    except (ValueError, LicenseError) as exc:
+        raise UnsupportedVersion(f'Invalid manifest signature or public key: {exc}') from exc
+
+    unsigned = {k: v for k, v in manifest.items() if k != 'manifest_sig'}
+    canonical = json.dumps(unsigned, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    if len(pub_bytes) != 32 or len(sig_bytes) != 64 or not ed25519_verify(pub_bytes, canonical, sig_bytes):
+        raise UnsupportedVersion('Release manifest Ed25519 signature verification failed')
+    return manifest
+
+
+def enforce_min_safe_version(
+    version: str,
+    build: str = '',
+    *,
+    min_safe_version: Optional[str] = None,
+    approved_versions: Optional[List[str]] = None,
+) -> None:
+    """Enforce anti-downgrade floor against ``min_safe_version``.
+
+    Allows authenticated rollback to versions explicitly listed in
+    ``approved_versions`` (from a verified release manifest).
+    """
+    floor = (min_safe_version if min_safe_version is not None else os.environ.get('CRIMSON_MIN_SAFE_VERSION', '')).strip()
+    if not floor:
+        return
+    target_t = _parse_version_tuple(version)
+    floor_t = _parse_version_tuple(floor)
+    if not target_t or not floor_t:
+        return
+    if target_t >= floor_t:
+        return
+    approved = {str(v).strip() for v in (approved_versions or []) if str(v).strip()}
+    full = f'{version}-{build}' if build else version
+    if version in approved or full in approved:
+        return
+    raise UnsupportedVersion(
+        f'Refusing downgrade to Crimson {full}: below min_safe_version {floor} '
+        '(not in approved_versions rollback allowlist).'
+    )
+
+
 def download_asset(
     url: str,
     buffer: DownloadBuffer,
     *,
     desc: Optional[str] = None,
     bar: bool = True,
+    resume_path: Optional[Union[str, Path]] = None,
 ) -> DownloadBuffer:
-    """Stream an asset into ``buffer`` using commercial CDN auth + safe redirects."""
+    """Stream an asset into ``buffer`` using commercial CDN auth + safe redirects.
+
+    When ``resume_path`` is supplied and already contains partial bytes from an
+    interrupted download, sends ``Range: bytes=<offset>-`` and resumes safely.
+    """
     from rich.progress import (
         BarColumn,
         DownloadColumn,
@@ -364,10 +439,51 @@ def download_asset(
         TransferSpeedColumn,
     )
 
-    response = http_get(url, stream=True, timeout=60)
+    offset = 0
+    part_file = Path(resume_path) if resume_path is not None else None
+    if part_file is not None and part_file.is_file():
+        offset = part_file.stat().st_size
+
+    headers = dict(auth_headers(url))
+    if offset > 0:
+        headers['Range'] = f'bytes={offset}-'
+
+    response = http_get(url, stream=True, timeout=60, headers=headers)
+    status = getattr(response, 'status_code', 200)
+
+    if offset > 0 and status == 416:
+        # Corrupt/oversized partial file: truncate safely and restart from byte 0.
+        # (On Windows, an open handle to part_file prevents unlinking it in place.)
+        close_fn = getattr(response, 'close', None)
+        if callable(close_fn):
+            close_fn()
+        offset = 0
+        buffer.seek(0)
+        if hasattr(buffer, 'truncate'):
+            buffer.truncate(0)
+        if part_file is not None:
+            try:
+                buf_name = getattr(buffer, 'name', None)
+                if not buf_name or Path(str(buf_name)).resolve() != part_file.resolve():
+                    part_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        headers = _strip_range_header(headers)
+        response = http_get(url, stream=True, timeout=60, headers=headers)
+        status = getattr(response, 'status_code', 200)
+
     response.raise_for_status()
 
-    total_size = int((getattr(response, 'headers', None) or {}).get('content-length', 0) or 0)
+    if offset > 0 and status == 206:
+        buffer.seek(offset)
+    else:
+        offset = 0
+        buffer.seek(0)
+        if hasattr(buffer, 'truncate'):
+            buffer.truncate(0)
+
+    content_len = int((getattr(response, 'headers', None) or {}).get('content-length', 0) or 0)
+    total_size = (offset + content_len) if content_len else 0
     block_size = 8192
 
     if bar:
@@ -380,7 +496,7 @@ def download_asset(
             TimeRemainingColumn(),
             console=console,
         ) as progress:
-            task = progress.add_task(desc or 'Downloading', total=total_size or None)
+            task = progress.add_task(desc or 'Downloading', total=total_size or None, completed=offset)
             for data in response.iter_content(block_size):
                 if data:
                     size = buffer.write(data)
@@ -392,6 +508,10 @@ def download_asset(
 
     buffer.seek(0)
     return buffer
+
+
+def _strip_range_header(headers: Dict[str, str]) -> Dict[str, str]:
+    return {k: v for k, v in headers.items() if k.lower() != 'range'}
 
 
 def _asset_preference_key(name: str) -> Tuple[int, str]:
@@ -898,7 +1018,46 @@ def interface_supported(interface: int) -> bool:
     return CONSTRAINTS.MIN_INTERFACE <= interface <= CONSTRAINTS.INTERFACE
 
 
-_release_interfaces: Dict[Any, int] = {}
+_release_manifests: Dict[Any, Dict[str, Any]] = {}
+
+
+def fetch_release_manifest(release: Dict) -> Optional[Dict[str, Any]]:
+    """Fetch and verify ``manifest.json`` (including Ed25519 ``manifest_sig``) for a release."""
+    manifest_asset = next((a for a in release.get('assets', []) if a.get('name') == 'manifest.json'), None)
+    if manifest_asset is None:
+        if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+            raise UnsupportedVersion('The configured release feed must include a signed manifest')
+        return None
+    key = resolve_asset_url(manifest_asset['browser_download_url'])
+    if key not in _release_manifests:
+        resp = http_get(resolve_asset_url(manifest_asset['browser_download_url']), timeout=20)
+        resp.raise_for_status()
+        manifest = resp.json()
+        sig_override: Optional[str] = None
+        if isinstance(manifest, dict) and not manifest.get('manifest_sig'):
+            sig_asset = next((a for a in release.get('assets', []) if a.get('name') == 'manifest.json.sig'), None)
+            if sig_asset and sig_asset.get('browser_download_url'):
+                sig_resp = http_get(resolve_asset_url(sig_asset['browser_download_url']), timeout=20)
+                if getattr(sig_resp, 'status_code', 0) == 200:
+                    sig_override = (getattr(sig_resp, 'text', '') or '').strip()
+        verify_release_manifest(manifest, sig_override=sig_override)
+        if sig_override:
+            manifest = {**manifest, 'manifest_sig': sig_override}
+        _release_manifests[key] = manifest
+    # Recheck cached bytes against current trust, including after key rotation.
+    return verify_release_manifest(_release_manifests[key])
+
+
+def _release_sha256(asset: Dict, release: Optional[Dict]) -> Optional[str]:
+    if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+        manifest = fetch_release_manifest(release or {}) or {}
+        entry = manifest.get('assets', {}).get(asset['name'], {})
+        digest = entry.get('sha256')
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+            raise UnsupportedVersion('Missing signed SHA-256 for the requested release asset')
+        return digest.lower()
+    digest = asset.get('digest') or ''
+    return digest.split(':', 1)[1] if digest.startswith('sha256:') else None
 
 
 def release_interface(release: Dict) -> int:
@@ -907,15 +1066,8 @@ def release_interface(release: Dict) -> int:
     release without a manifest, or a manifest without the field, predates the
     field and is interface 1.
     """
-    manifest = next((a for a in release.get('assets', []) if a.get('name') == 'manifest.json'), None)
-    if manifest is None:
-        return 1
-    key = manifest.get('id') or manifest['browser_download_url']
-    if key not in _release_interfaces:
-        resp = http_get(resolve_asset_url(manifest['browser_download_url']), timeout=20)
-        resp.raise_for_status()
-        _release_interfaces[key] = int(resp.json().get('interface', 1))
-    return _release_interfaces[key]
+    manifest = fetch_release_manifest(release)
+    return int((manifest or {}).get('interface', 1))
 
 
 def installed_interface(path: Path) -> int:
@@ -985,6 +1137,7 @@ class AvailableVersion:
     interface: int = 1
     sha256_url: Optional[str] = None
     asset_name: Optional[str] = None
+    release: Optional[Dict[str, Any]] = None
 
     @property
     def sha8(self) -> str:
@@ -1042,6 +1195,7 @@ class CrimsonFetcher:
         self.installed_asset_name: Optional[str] = None
         self.installed_created_at: Optional[str] = None
         self.installed_interface: int = 1
+        self.release = selected_version.release if selected_version else None
 
         if selected_version:
             self._selected_version = selected_version
@@ -1088,11 +1242,19 @@ class CrimsonFetcher:
         if not interface_supported(interface):
             rprint(incompatible_message(version, interface), fg="yellow")
             return None
+        if release:
+            manifest = fetch_release_manifest(release)
+            if isinstance(manifest, dict):
+                enforce_min_safe_version(
+                    match['version'],
+                    match['build'],
+                    min_safe_version=manifest.get('min_safe_version'),
+                    approved_versions=manifest.get('approved_versions'),
+                )
         self.installed_interface = interface
 
-        digest = asset.get('digest') or ''
-        if digest.startswith('sha256:'):
-            self.installed_sha256 = digest.split(':', 1)[1]
+        self.installed_sha256 = _release_sha256(asset, release)
+        self.release = release
         self.installed_sha256_url = find_sidecar_sha256_url(asset, release)
         self.installed_asset_name = asset.get('name')
         self.installed_created_at = asset.get('created_at')
@@ -1119,6 +1281,8 @@ class CrimsonFetcher:
         """
         direct_url = get_download_base_url()
         if direct_url and _is_direct_archive_url(direct_url):
+            if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+                raise UnsupportedVersion('Use the signed release feed instead of a direct archive URL')
             parsed = urlsplit(direct_url)
             filename = os.path.basename(parsed.path)
             match = self.pattern.match(filename)
@@ -1171,12 +1335,17 @@ class CrimsonFetcher:
         self._version_obj, self._url = self.get_asset()
 
     @staticmethod
-    def download_file(file: DownloadBuffer, url: str) -> DownloadBuffer:
+    def download_file(
+        file: DownloadBuffer,
+        url: str,
+        *,
+        resume_path: Optional[Union[str, Path]] = None,
+    ) -> DownloadBuffer:
         """
-        Download a file from the given URL
+        Download a file from the given URL (supporting HTTP Range resume via ``resume_path``)
         """
         rprint(f'Downloading package: {url}')
-        return download_asset(url, buffer=file)
+        return download_asset(url, buffer=file, resume_path=resume_path)
 
     def install(self, replace: bool = False) -> None:
         """
@@ -1218,12 +1387,196 @@ class CrimsonFetcher:
         return self._version_obj.full_string
 
 
+def _resolve_default_download_base(base_url: Optional[str] = None) -> str:
+    """Base URL for downloading split font packs and sidecars."""
+    base = (base_url if base_url is not None else get_download_base_url()) or ''
+    clean = base.rstrip('/')
+    if not clean:
+        return DEFAULT_DOWNLOAD_BASE_URL
+    if clean.endswith('/releases'):
+        return clean[:-len('/releases')] + '/download'
+    if _is_direct_archive_url(clean):
+        return clean.rsplit('/', 1)[0]
+    return clean
+
+
+def _dir_has_font_files(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    for _root, _dirs, files in os.walk(directory):
+        if any(name.lower().endswith(FONT_FILE_SUFFIXES) for name in files):
+            return True
+    return False
+
+
+def _browser_resources_dir(install_dir: Path) -> Path:
+    mac_res = install_dir / 'Crimson.app' / 'Contents' / 'Resources'
+    if mac_res.is_dir():
+        return mac_res
+    return install_dir
+
+
+def _fonts_cache_dir(os_short: Optional[str] = None) -> Path:
+    key = os_short or OS_NAME
+    return INSTALL_DIR / FONTS_CACHE_DIR_NAME / key
+
+
+def _link_or_copy_fonts_dir(src_fonts: Path, dst_fonts: Path) -> None:
+    """Expose cached fonts beside the browser binary without duplicating ~1 GB when possible."""
+    if dst_fonts.exists() or dst_fonts.is_symlink():
+        return
+    try:
+        os.symlink(src_fonts, dst_fonts, target_is_directory=True)
+        return
+    except OSError:
+        pass
+    if sys.platform == 'win32':
+        try:
+            subprocess.run(
+                ['cmd', '/c', 'mklink', '/J', str(dst_fonts), str(src_fonts)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+            return
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    import shutil
+
+    shutil.copytree(src_fonts, dst_fonts)
+
+
+def ensure_fonts_installed(
+    install_dir: Path,
+    *,
+    os_short: Optional[str] = None,
+    release: Optional[Dict[str, Any]] = None,
+    base_url: Optional[str] = None,
+    bar: bool = True,
+) -> Optional[Path]:
+    """Ensure the matching per-OS font pack is cached once and exposed for a split install.
+
+    Monolithic archives that already bundle ``fonts/`` return immediately with no network call.
+    On macOS, signed ``Crimson.app`` bundles are never mutated after signing; fonts are cached
+    under ``<INSTALL_DIR>/fonts-cache/mac/fonts`` instead.
+    """
+    if os.environ.get(SKIP_FONTS_ENV, '').strip().lower() in ('1', 'true', 'yes', 'on'):
+        return None
+    res_dir = _browser_resources_dir(install_dir)
+    dst_fonts = res_dir / 'fonts'
+    if _dir_has_font_files(dst_fonts):
+        return dst_fonts
+
+    meta: Dict[str, Any] = {}
+    version_json = install_dir / 'version.json'
+    if version_json.is_file():
+        try:
+            meta = orjson.loads(version_json.read_bytes())
+        except orjson.JSONDecodeError:
+            meta = {}
+    target_os = os_short or OS_NAME
+    asset_name = str(meta.get('fonts_asset') or f'crimson-fonts-{target_os}.zip')
+    expected_bundle_sha = str(meta.get('fonts_bundle_sha256') or '').strip()
+
+    cache_root = _fonts_cache_dir(target_os)
+    cached_fonts = cache_root / 'fonts'
+    cached_stamp = cached_fonts / '.bundle-sha256'
+    cache_valid = _dir_has_font_files(cached_fonts) and (
+        not expected_bundle_sha
+        or (cached_stamp.is_file() and cached_stamp.read_text(encoding='utf-8').strip() == expected_bundle_sha)
+    )
+
+    if not cache_valid:
+        import shutil
+        import tempfile
+
+        font_url: Optional[str] = None
+        expected_zip_sha: Optional[str] = None
+        sha256_url: Optional[str] = None
+        if release:
+            for candidate in release.get('assets') or []:
+                if str(candidate.get('name') or '').lower() == asset_name.lower():
+                    raw_url = candidate.get('browser_download_url')
+                    if raw_url:
+                        font_url = resolve_asset_url(str(raw_url), base_url=base_url)
+                    expected_zip_sha = _release_sha256(candidate, release)
+                    sha256_url = find_sidecar_sha256_url(candidate, release)
+                    break
+        if not font_url:
+            if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+                raise UnsupportedVersion('The signed release feed must include the requested font pack')
+            dl_base = _resolve_default_download_base(base_url)
+            font_url = f'{dl_base}/{asset_name}'
+            sha256_url = f'{font_url}.sha256'
+
+        cache_root.parent.mkdir(parents=True, exist_ok=True)
+        with download_lock(cache_root.parent):
+            cache_valid = _dir_has_font_files(cached_fonts) and (
+                not expected_bundle_sha
+                or (cached_stamp.is_file() and cached_stamp.read_text(encoding='utf-8').strip() == expected_bundle_sha)
+            )
+            if not cache_valid:
+                staging = Path(tempfile.mkdtemp(prefix=f'.{target_os}.staging-', dir=cache_root.parent))
+                try:
+                    with tempfile.NamedTemporaryFile(dir=cache_root.parent) as temp_file:
+                        rprint(f'Downloading font pack ({target_os}): {font_url}')
+                        download_asset(font_url, buffer=temp_file, desc=f'Fonts ({target_os})', bar=bar)
+                        if not expected_zip_sha and sha256_url:
+                            expected_zip_sha = fetch_sha256_sidecar(sha256_url, asset_name=asset_name)
+                        verify_sha256(temp_file, expected_zip_sha, desc=f'Crimson fonts ({target_os})')
+                        unzip(temp_file, str(staging))
+                        flatten_single_root(staging)
+                        if (staging / 'groups.json').is_file() and not (staging / 'fonts').is_dir():
+                            wrapped = staging / 'fonts'
+                            wrapped.mkdir()
+                            for item in list(staging.iterdir()):
+                                if item != wrapped:
+                                    item.rename(wrapped / item.name)
+                    if cache_root.exists():
+                        backup = cache_root.parent / f'.{target_os}.old-{os.getpid()}'
+                        if backup.exists():
+                            shutil.rmtree(backup)
+                        os.replace(cache_root, backup)
+                        os.replace(staging, cache_root)
+                        shutil.rmtree(backup, ignore_errors=True)
+                    else:
+                        os.replace(staging, cache_root)
+                finally:
+                    if staging.exists():
+                        shutil.rmtree(staging, ignore_errors=True)
+
+    if res_dir != install_dir and (install_dir / 'Crimson.app' / 'Contents' / '_CodeSignature').is_dir():
+        # Preserve macOS bundle code signature; leave fonts in shared cache.
+        return cached_fonts
+    _link_or_copy_fonts_dir(cached_fonts, dst_fonts)
+    return dst_fonts
+
+
 def github_api(path: str) -> Any:
     """
-    GET a GitHub REST API (or ``CRIMSON_DOWNLOAD_URL``) path with auth and safe redirects.
+    GET releases from ``CRIMSON_DOWNLOAD_URL`` when set, else the Cloudflare R2
+    mirror (``DEFAULT_RELEASES_URL``) with seamless fallback to ``api.github.com``.
     """
-    url = resolve_api_url(path)
-    resp = http_get(url, timeout=20)
+    explicit_base = get_download_base_url()
+    if explicit_base:
+        url = resolve_api_url(path, base_url=explicit_base)
+        resp = http_get(url, timeout=20)
+        resp.raise_for_status()
+        return resp.json()
+
+    r2_url = resolve_api_url(path, base_url=DEFAULT_RELEASES_URL)
+    try:
+        resp = http_get(r2_url, timeout=20)
+        status = getattr(resp, 'status_code', 0)
+        if status and status < 400:
+            return resp.json()
+        if status not in (404, 502, 503, 504):
+            resp.raise_for_status()
+    except requests.RequestException:
+        pass
+
+    fallback_url = resolve_api_url(path, base_url='')
+    resp = http_get(fallback_url, timeout=20)
     resp.raise_for_status()
     return resp.json()
 
@@ -1269,7 +1622,9 @@ def list_available_versions(
     return versions
 
 
-def tagged_versions(repo_config: RepoConfig, tag: str) -> List[AvailableVersion]:
+def tagged_versions(
+    repo_config: RepoConfig, tag: str, os_short: Optional[str] = None, arch: Optional[str] = None
+) -> List[AvailableVersion]:
     """
     The supported builds the release tagged `tag` holds for this platform, read
     with one API call per repo of the source. Empty when no repo has the tag.
@@ -1281,8 +1636,65 @@ def tagged_versions(repo_config: RepoConfig, tag: str) -> List[AvailableVersion]
             if e.response is not None and e.response.status_code == 404:
                 continue
             raise
-        return release_versions(release, repo_config, repo_config.build_pattern())
+        return release_versions(release, repo_config, repo_config.build_pattern(os_short, arch))
     return []
+
+
+def download_archives(os_short: str, arch: str, destination: Path, core_only: bool) -> None:
+    """Export the SDK's paired archives without executing or activating a foreign browser."""
+    import tempfile
+
+    from .browser_pin import load_pin
+
+    if not os.environ.get("CRIMSON_MANIFEST_PUBKEY", "").strip():
+        raise UnsupportedVersion("Set CRIMSON_MANIFEST_PUBKEY to the trusted release verification key.")
+    pin = load_pin()
+    config = RepoConfig.find_by_name(pin.repo_name) if pin else RepoConfig.get_default()
+    if config is None:
+        raise UnsupportedVersion("Unknown browser repository in SDK pin")
+    versions = (tagged_versions(config, pin.tag, os_short, arch) if pin else
+                list_available_versions(config, spoof_os=os_short, spoof_arch=arch))
+    selected = next((v for v in versions if not pin or v.version.full_string == pin.spec), None)
+    if not selected or not selected.release:
+        raise MissingRelease(f"No compatible release for {os_short}/{arch}")
+    release = selected.release
+    manifest = fetch_release_manifest(release) or {}
+    version = selected.version
+    if (manifest.get("version"), manifest.get("release")) != (version.version, version.build):
+        raise UnsupportedVersion("The signed release does not match the selected build")
+    enforce_min_safe_version(version.version or "", version.build,
+                             min_safe_version=manifest.get("min_safe_version"),
+                             approved_versions=manifest.get("approved_versions"))
+    if not re.fullmatch(r"[0-9.]+-[A-Za-z0-9.]+", version.full_string):
+        raise UnsupportedVersion("Invalid release version")
+    names = [f"crimson-{version.full_string}-{os_short}.{arch}.zip"]
+    if not core_only:
+        names.append(f"crimson-fonts-{os_short}.zip")
+    assets = {a["name"]: a for a in release["assets"]}
+    archives = []
+    for name in names:
+        if name not in assets:
+            raise MissingRelease(f"Missing archive: {name}")
+        entry = assets[name]
+        archives.append((name, resolve_asset_url(entry["browser_download_url"]), _release_sha256(entry, release)))
+    dest = destination.resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    with download_lock(dest):
+        for name, url, expected in archives:
+            target = dest / name
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ValueError(f"Refusing non-file: {name}")
+            if target.exists():
+                with target.open("rb") as cached:
+                    verify_sha256(cached, expected, desc=name)
+            else:
+                with tempfile.TemporaryDirectory(dir=dest) as temp:
+                    partial = Path(temp) / name
+                    with partial.open("w+b") as stream:
+                        download_asset(url, stream, desc=name)
+                        verify_sha256(stream, expected, desc=name)
+                    os.link(partial, target)
+            rprint(f"Verified {target}")
 
 
 def release_versions(
@@ -1320,8 +1732,7 @@ def release_versions(
             rprint(incompatible_message(version, interface), fg="yellow")
             continue
 
-        digest = asset.get('digest') or ''
-        sha256 = digest.split(':', 1)[1] if digest.startswith('sha256:') else None
+        sha256 = _release_sha256(asset, release)
         sha256_url = find_sidecar_sha256_url(asset, release)
 
         versions.append(
@@ -1337,6 +1748,7 @@ def release_versions(
                 interface=interface,
                 sha256_url=sha256_url,
                 asset_name=asset.get('name'),
+                release=release,
             )
         )
     return versions
@@ -1393,9 +1805,8 @@ def _root_install_supported() -> bool:
 
 def _resolve_existing_install(download_if_missing: bool) -> Optional[Path]:
     """Return an active supported install, or None when a download should run."""
-    from .multiversion import get_active_path, remove_incompatible_data
+    from .multiversion import get_active_path
 
-    remove_incompatible_data()
     active = get_active_path()
     if active:
         installed = Version.from_path(active)

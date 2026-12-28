@@ -153,3 +153,18 @@ def test_missing_selenium_raises_clear_import_error(bundle, monkeypatch):
     monkeypatch.setitem(sys.modules, 'selenium', None)
     with pytest.raises(ImportError, match='pip install selenium'):
         build_selenium_options(executable_path=bundle, exclude_addons=[DefaultAddons.UBO], os='linux', headless=True)
+
+
+def test_supplied_service_environment_cannot_reintroduce_credentials(bundle):
+    original = {'GITHUB_TOKEN': 'fixture-token', 'CRIMSON_LICENSE_KEY': 'fixture-key', 'CUSTOM_FLAG': 'yes'}
+    service = FakeService(env=original)
+    driver = CrimsonChrome(
+        service=service, webdriver_cls=FakeDriver, options=FakeChromeOptions(),
+        executable_path=bundle, exclude_addons=[DefaultAddons.UBO], os='linux',
+        headless=True, env={}, canvas_noise=False, i_know_what_im_doing=True,
+    )
+    assert 'GITHUB_TOKEN' not in service.env
+    assert 'CRIMSON_LICENSE_KEY' not in service.env
+    assert service.env['CUSTOM_FLAG'] == 'yes'
+    assert original['CRIMSON_LICENSE_KEY'] == 'fixture-key'
+    driver.quit()

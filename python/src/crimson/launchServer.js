@@ -47,7 +47,26 @@ const stdinTerminated = new Promise((resolve) => {
 })
 
 function parseOptions(data) {
-    return JSON.parse(Buffer.from(data, 'base64').toString())
+    // A control frame may contain secrets. Report only its validity.
+    try {
+        const decoded = Buffer.from(data, 'base64')
+        if (!data || decoded.toString('base64') !== data)
+            throw new Error()
+        const options = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded))
+        const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+        const string = value => typeof value === 'string' && !value.includes('\0')
+        if (!object(options) ||
+            ('env' in options && (!object(options.env) || Object.entries(options.env).some(([key, value]) =>
+                !key || key.includes('=') || !string(key) || !string(value)))) ||
+            ('args' in options && (!Array.isArray(options.args) || !options.args.every(string))) ||
+            ('headless' in options && typeof options.headless !== 'boolean') ||
+            ('executablePath' in options && (!string(options.executablePath) || !options.executablePath)) ||
+            ('port' in options && (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535)))
+            throw new Error()
+        return options
+    } catch {
+        throw new Error('Invalid launch configuration')
+    }
 }
 
 function collectData() {
@@ -73,10 +92,16 @@ function collectData() {
             }
         }
         const onData = (chunk) => {
-            data += chunk
-            const newline = data.indexOf('\n')
+            const newline = chunk.indexOf('\n')
+            const part = newline === -1 ? chunk : chunk.slice(0, newline)
+            if (data.length + part.length > 4 * 1024 * 1024) {
+                onError(new Error('Invalid launch configuration: frame exceeds 4 MiB'))
+                process.stdin.pause()
+                return
+            }
+            data += part
             if (newline !== -1)
-                finish(data.slice(0, newline))
+                finish(data.endsWith('\r') ? data.slice(0, -1) : data)
         }
         // Accept the old EOF-delimited format as a fallback for direct callers.
         const onEnd = () => finish(data)

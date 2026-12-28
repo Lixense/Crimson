@@ -293,7 +293,7 @@ export async function launchPuppeteer<TBrowser = any>(
 		if (attachedHeartbeat && launchedBrowser) {
 			stopLeaseHeartbeat(launchedBrowser);
 		} else {
-			discardLeaseHeartbeatPlan(heartbeatPlan);
+			await discardLeaseHeartbeatPlan(heartbeatPlan);
 		}
 		virtualDisplay?.kill();
 		throw error;

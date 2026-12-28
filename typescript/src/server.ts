@@ -23,6 +23,13 @@ import {
 } from "./licensing.js";
 import { camelCase } from "./sync_api.js";
 import {
+	attachTunnel,
+	discardTunnelPlan,
+	stopTunnel,
+	takeTunnelPlan,
+	type WireGuardTunnel,
+} from "./tunnels.js";
+import {
 	type GpuDisplayOptions,
 	type Headless,
 	type LaunchOptions,
@@ -94,7 +101,9 @@ export async function launchServer({
 	);
 
 	let heartbeatPlan: LeaseHeartbeatPlan | null = null;
+	let tunnelPlan: WireGuardTunnel | null = null;
 	let attachedHeartbeat = false;
+	let attachedTunnel = false;
 	let launchedServer: BrowserServer | null = null;
 	try {
 		const config = await launchOptions({ ...options, headless: headlessBool });
@@ -103,6 +112,7 @@ export async function launchServer({
 		heartbeatPlan = autoHeartbeatEnabled
 			? takeLeaseHeartbeatPlan(config)
 			: null;
+		tunnelPlan = takeTunnelPlan(config);
 		const { maybeEnsureWidevineForLaunch } = await import("./widevine.js");
 		await maybeEnsureWidevineForLaunch(
 			config.executablePath ?? config.executable_path,
@@ -114,6 +124,8 @@ export async function launchServer({
 			chromium.launchServer(toCamelCaseDict(config)),
 		);
 		launchedServer = server;
+		attachTunnel(server, tunnelPlan);
+		attachedTunnel = true;
 		await attachLeaseHeartbeat(server, heartbeatPlan);
 		attachedHeartbeat = true;
 
@@ -136,10 +148,15 @@ export async function launchServer({
 
 		return server;
 	} catch (error) {
+		if (attachedTunnel && launchedServer) {
+			await stopTunnel(launchedServer);
+		} else {
+			await discardTunnelPlan(tunnelPlan);
+		}
 		if (attachedHeartbeat && launchedServer) {
 			stopLeaseHeartbeat(launchedServer);
 		} else {
-			discardLeaseHeartbeatPlan(heartbeatPlan);
+			await discardLeaseHeartbeatPlan(heartbeatPlan);
 		}
 		virtualDisplay?.kill();
 		throw error;

@@ -12,7 +12,10 @@ import { PRODUCT } from "./product.js";
 export { rprint, style } from "camoucore/download.js";
 export { ARCH_MAP, OS_MAP, OS_NAME } from "camoucore/host.js";
 
-export const INSTALL_DIR: string = PRODUCT.cacheDir;
+const CACHE_ROOT = process.env.CRIMSON_CACHE_ROOT?.trim();
+export const INSTALL_DIR = CACHE_ROOT
+	? path.resolve(CACHE_ROOT, "crimson")
+	: PRODUCT.cacheDir;
 
 /**
  * The data files both launchers read. They live in python/src/crimson/, the one
@@ -51,6 +54,8 @@ export function loadDataFile<T = any>(file: string): T {
 
 /** Values both launchers use, kept in one file (python/src/crimson/launcher-constants.json). */
 export interface LauncherConstants {
+	browserLocales: string[];
+	downloadTargets: Record<string, [string, string]>;
 	plausibleCoreCounts: number[];
 	appleSiliconCores: number[];
 	intelMacIgpCores: number[];

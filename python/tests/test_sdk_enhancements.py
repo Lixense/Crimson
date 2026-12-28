@@ -3,6 +3,7 @@ native Windows GPU passthrough, and humanize actionability + per-call human_conf
 
 import asyncio
 import json
+import os
 import warnings
 
 import pytest
@@ -225,9 +226,13 @@ def test_native_gpu_refused_on_non_windows_or_conflicting_options(options):
         options(os='linux', native_gpu=True, block_webgl=True, i_know_what_im_doing=True)
 
 
-def test_license_key_sets_crimson_license_key_env(options):
-    launch = options(os='linux', license_key='test-key-123')
-    assert launch['env']['CRIMSON_LICENSE_KEY'] == 'test-key-123'
+def test_account_key_stays_in_launcher(options):
+    from test_licensing import _make_signed_lease
+
+    lease, _ = _make_signed_lease(os.urandom(32))
+    launch = options(os='linux', license_key='test-key-123', lease=lease)
+    assert 'CRIMSON_LICENSE_KEY' not in launch['env']
+    assert launch['env']['CRIMSON_LEASE'] == lease
 
 
 def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
@@ -266,9 +271,9 @@ def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
                 'locale:region': 'US',
             }
 
-    ticks = iter([10.0, 10.420])  # 420ms proxy GeoIP round-trip -> ~189ms RTT (4G)
+    ticks = iter([10.0, 10.750])  # 750ms cold proxy tunnel (~5 RTTs) -> 150ms single-hop RTT (4G, 8.5 Mbps)
     monkeypatch.setattr(utils, 'geoip_allowed', lambda: None)
-    monkeypatch.setattr(utils.time, 'monotonic', lambda: next(ticks, 10.420))
+    monkeypatch.setattr(utils.time, 'monotonic', lambda: next(ticks, 10.750))
     monkeypatch.setattr(utils, 'public_ip', lambda proxy=None: '93.184.216.34')
     monkeypatch.setattr(utils, 'get_geolocation', lambda ip, geoip_db=None: _FakeGeo())
     opt_auto = options(
@@ -278,9 +283,30 @@ def test_network_profile_and_auto_rtt_coherence(options, monkeypatch):
         i_know_what_im_doing=True,
     )
     c_auto = cfg_of(opt_auto)
-    assert c_auto['connection.rtt'] == 189
-    assert c_auto['connection.downlink'] == 5.5
+    assert c_auto['connection.rtt'] == 150
+    assert c_auto['connection.downlink'] == 8.5
     assert c_auto['connection.effectiveType'] == '4g'
+
+    # 5. Slow cold proxy probes (1350ms, 2200ms, 3500ms) on desktop NEVER poison effectiveType to 3g/2g/slow-2g
+    for cold_sec in (1.350, 2.200, 3.500):
+        slow_ticks = iter([20.0, 20.0 + cold_sec])
+        monkeypatch.setattr(utils.time, 'monotonic', lambda it=slow_ticks, end=20.0 + cold_sec: next(it, end))
+        opt_slow = options(
+            os='windows',
+            geoip=True,
+            proxy='http://user:pass@198.51.100.1:8080',
+            i_know_what_im_doing=True,
+        )
+        c_slow = cfg_of(opt_slow)
+        assert c_slow['connection.effectiveType'] == '4g'
+        assert 50 <= c_slow['connection.rtt'] <= 200
+        assert c_slow['connection.rtt'] % 50 == 0
+        assert c_slow['connection.downlink'] >= 5.5
+
+    # 6. Explicit caller network_profile="2g" or "slow-2g" is still honored on desktop
+    c_explicit_2g = cfg_of(options(os='windows', network_profile='2g'))
+    assert c_explicit_2g['connection.effectiveType'] == '2g'
+    assert c_explicit_2g['connection.downlink'] == 0.25
 
 
 def test_rotate_identity_and_gpu_vendor_family_rotation(options, monkeypatch):
@@ -318,6 +344,31 @@ def test_rotate_identity_and_gpu_vendor_family_rotation(options, monkeypatch):
     # Invalid string preset raises ValueError
     with pytest.raises(ValueError, match='webgl_config'):
         options(os='windows', webgl_config='voodoo3dfx')
+
+    # canvas_noise=False with rotate_identity=True omits client-side canvas/WebGL/TextMetrics readback noise
+    opt_clean_rot = options(os='windows', webgl_config='nvidia', rotate_identity=True, canvas_noise=False, locale='en-US')
+    c_clean_rot = cfg_of(opt_clean_rot)
+    assert 'canvas:farblingToken' not in c_clean_rot
+    assert 'webGl:farblingToken' not in c_clean_rot
+    assert 'fonts:metricToken' not in c_clean_rot
+    assert len(c_clean_rot['AudioContext:profileToken']) == 32
+    assert c_clean_rot['cpu:pinCores'] is True
+
+    # Contexts spawned from a canvas_noise=False rotated launch also keep readback unfarbled
+    ctx_id, _ = utils.context_identity(opt_clean_rot)
+    assert 'canvas:farblingToken' not in ctx_id
+    assert 'webGl:farblingToken' not in ctx_id
+    assert 'fonts:metricToken' not in ctx_id
+
+    # native_gpu=True with rotate_identity=True on Windows host keeps native GPU & unfarbled readback
+    monkeypatch.setattr(utils, 'OS_NAME', 'win')
+    opt_nat_rot = options(os='windows', native_gpu=True, rotate_identity=True)
+    c_nat_rot = cfg_of(opt_nat_rot)
+    assert not any(k.startswith(('webGl:', 'webGl2:', 'webGpu:')) for k in c_nat_rot)
+    assert 'canvas:farblingToken' not in c_nat_rot
+    assert 'fonts:metricToken' not in c_nat_rot
+    assert 'AudioContext:profileToken' not in c_nat_rot
+    assert c_nat_rot['cpu:pinCores'] is True
 
 
 # ---- humanize actionability + per-call human_config ------------------------
@@ -548,3 +599,98 @@ def test_per_call_human_config_overrides_and_resets(monkeypatch):
     # 5. Unknown key raises ValueError.
     with pytest.raises(ValueError, match='unknown key'):
         page.mouse.move(30, 40, human_config={'bogus_key': 1})
+
+
+def test_pin_cpu_cores_delegates_to_per_renderer_0080_without_driver_pin(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import orjson
+    import camoucore.cpu_affinity as cpu_affinity
+    from crimson import async_api, switches, sync_api, utils, widevine
+
+    assert 'SpareRendererForSitePerProcess' not in switches.LAUNCHER_DISABLED_FEATURES
+
+    monkeypatch.setattr(utils, 'OS_NAME', 'win')
+    monkeypatch.setattr(utils, 'host_gpu', lambda *a, **kw: pytest.fail('skip'))
+    monkeypatch.setattr(utils, 'resolve_version', lambda *a, **kw: '159.0.8154.112')
+    monkeypatch.setattr(utils, 'build_product', lambda *a, **kw: 'chrome')
+    monkeypatch.setattr(cpu_affinity, 'supported', lambda: True)
+    monkeypatch.setattr(cpu_affinity, 'host_cores', lambda: list(range(20)))
+    monkeypatch.setattr(widevine, 'maybe_ensure_widevine_for_launch', lambda *a, **kw: None)
+
+    fake_opts = {
+        'executable_path': '/fake/crimson',
+        'args': [],
+        'env': {
+            'CRIMSON_CONFIG_1': orjson.dumps(
+                {
+                    'navigator.userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+                    'navigator.hardwareConcurrency': 2,
+                    'cpu:pinCores': True,
+                }
+            ).decode('utf-8'),
+        },
+    }
+
+    pin_calls = []
+    monkeypatch.setattr(cpu_affinity, 'pin', lambda pid, count: pin_calls.append((pid, count)))
+    monkeypatch.setattr(cpu_affinity, 'restore', lambda *a: None)
+
+    # explicit pin_cpu_cores=True without rotate_identity still writes cpu:pinCores
+    drawn = utils.launch_options(
+        os='windows',
+        executable_path='/fake/crimson',
+        native_gpu=True,
+        pin_cpu_cores=True,
+        exclude_addons=['UBO'],
+        config={'navigator.hardwareConcurrency': 2},
+        i_know_what_im_doing=True,
+    )
+    assert utils.launch_config(drawn)['cpu:pinCores'] is True
+
+    # Neither sync nor async launch pins the Playwright driver when cpu:pinCores is True
+    class _SyncBrowser:
+        pass
+
+    sync_pw = SimpleNamespace(
+        chromium=SimpleNamespace(launch=lambda **kw: _SyncBrowser()),
+        _impl_obj=SimpleNamespace(_connection=SimpleNamespace(_transport=SimpleNamespace(_proc=SimpleNamespace(pid=4242)))),
+    )
+    monkeypatch.setattr(sync_api, 'attach_context_defaults', lambda *a: None)
+    monkeypatch.setattr(sync_api, 'warn_addons_without_profile', lambda *a: None)
+    monkeypatch.setattr(sync_api, 'sync_attach_vd', lambda b, vd: b)
+    sync_api._launch(sync_pw, None, True, fake_opts, False, False, {'pin_cpu_cores': True})
+    assert pin_calls == []
+
+    async def _async_launch(**kw):
+        return _SyncBrowser()
+
+    async_pw = SimpleNamespace(
+        chromium=SimpleNamespace(launch=_async_launch),
+        _impl_obj=SimpleNamespace(_connection=SimpleNamespace(_transport=SimpleNamespace(_proc=SimpleNamespace(pid=4242)))),
+    )
+    monkeypatch.setattr(async_api, 'attach_context_defaults', lambda *a: None)
+    monkeypatch.setattr(async_api, 'warn_addons_without_profile', lambda *a: None)
+
+    async def _async_vd(b, vd):
+        return b
+
+    monkeypatch.setattr(async_api, 'async_attach_vd', _async_vd)
+    asyncio.run(async_api._new_browser(async_pw, None, True, fake_opts, False, False, {'pin_cpu_cores': True}))
+    assert pin_calls == []
+
+    # Legacy configs without cpu:pinCores still pin the driver
+    legacy_opts = {
+        'executable_path': '/fake/crimson',
+        'args': [],
+        'env': {
+            'CRIMSON_CONFIG_1': orjson.dumps(
+                {
+                    'navigator.userAgent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+                    'navigator.hardwareConcurrency': 2,
+                }
+            ).decode('utf-8'),
+        },
+    }
+    sync_api._launch(sync_pw, None, True, legacy_opts, False, False, {'pin_cpu_cores': True})
+    assert pin_calls == [(4242, 2)]

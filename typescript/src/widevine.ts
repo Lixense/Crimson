@@ -18,7 +18,6 @@ import {
 	rprint,
 } from "./paths.js";
 import {
-	clearQuarantineAndMotw,
 	httpGet,
 	isAutoDownloadEnabled,
 	pkgmanDeps,
@@ -580,7 +579,6 @@ function finalizeWidevineStaging(
 		path.join(staging, WIDEVINE_METADATA_FILE),
 		JSON.stringify(meta),
 	);
-	clearQuarantineAndMotw(staging);
 	promoteStagingDir(staging, dest);
 	return dest;
 }

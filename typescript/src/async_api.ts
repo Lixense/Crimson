@@ -12,4 +12,6 @@ export {
 	type NewBrowserOptions,
 	NewContext as AsyncNewContext,
 	type NewContextOptions,
+	waitUntilClosed,
+	waitUntilClosed as wait_until_closed,
 } from "./sync_api.js";

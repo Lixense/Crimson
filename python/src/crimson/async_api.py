@@ -14,10 +14,18 @@ from camoucore.virtdisplay import VirtualDisplay
 
 from . import _humanize_playwright, driver_defaults
 from .licensing import (
+    browser_launch_options,
     async_attach_lease_heartbeat,
     discard_lease_heartbeat_plan,
     stop_lease_heartbeat,
     take_lease_heartbeat_plan,
+)
+from .tunnels import (
+    WireGuardConfig,
+    async_attach_tunnel,
+    discard_tunnel_plan,
+    stop_tunnel,
+    take_tunnel_plan,
 )
 from .utils import (
     ProxyInput,
@@ -32,6 +40,7 @@ from .utils import (
     launch_options_of,
     new_context_options,
     refuse_context_options,
+    resolve_launch_proxy,
     set_context_identity_params,
     persistent_context_options,
     start_virtual_display,
@@ -137,6 +146,7 @@ async def AsyncNewBrowser(
         )
     except BaseException:
         if browser is not None:
+            stop_tunnel(browser)
             stop_lease_heartbeat(browser)
         if virtual_display:
             virtual_display.kill()
@@ -164,6 +174,8 @@ async def _new_browser(
             partial(launch_options, headless=headless, debug=debug, **kwargs),
         )
 
+    from_options = browser_launch_options(from_options)
+
     # Pin the driver (and so the browser it is about to spawn) to as many
     # cores as the identity reports, so measurable parallelism matches
     # navigator.hardwareConcurrency; the driver gets its cores back afterwards.
@@ -171,7 +183,15 @@ async def _new_browser(
     from .utils import driver_pid, pinned_core_count
 
     auto_heartbeat = kwargs.get('auto_heartbeat') is not False
-    pin_to = pinned_core_count(from_options) if kwargs.get('pin_cpu_cores') else None
+    # Patch 0080 pins each renderer independently when cpu:pinCores is set,
+    # keeping the browser, GPU, and NetworkService processes unpinned across
+    # all host cores. Only fall back to driver pinning for legacy configs.
+    pin_in_browser = launch_config(from_options).get('cpu:pinCores') is True
+    pin_to = (
+        pinned_core_count(from_options)
+        if kwargs.get('pin_cpu_cores') and not pin_in_browser
+        else None
+    )
     pid = driver_pid(playwright) if pin_to else None
     if not pid:
         return await _launch(
@@ -212,7 +232,10 @@ async def _launch(
     from .widevine import maybe_ensure_widevine_for_launch
 
     heartbeat_plan = take_lease_heartbeat_plan(from_options) if auto_heartbeat else None
+    tunnel_plan = take_tunnel_plan(from_options)
     attached_heartbeat = False
+    attached_tunnel = False
+    target: Any = None
     try:
         await asyncio.get_running_loop().run_in_executor(
             None,
@@ -228,6 +251,8 @@ async def _launch(
             attach_socks5_request_warning(context, launch_config(from_options))
             driver_defaults.mark(context)
             target = await async_attach_vd(context, virtual_display)
+            async_attach_tunnel(target, tunnel_plan)
+            attached_tunnel = True
             async_attach_lease_heartbeat(target, heartbeat_plan)
             attached_heartbeat = True
             return target
@@ -236,12 +261,18 @@ async def _launch(
         browser = await playwright.chromium.launch(**from_options)
         attach_context_defaults(browser, from_options)
         target = await async_attach_vd(browser, virtual_display)
+        async_attach_tunnel(target, tunnel_plan)
+        attached_tunnel = True
         async_attach_lease_heartbeat(target, heartbeat_plan)
         attached_heartbeat = True
         return target
     except BaseException:
+        if attached_tunnel:
+            stop_tunnel(target)
+        else:
+            discard_tunnel_plan(tunnel_plan)
         if not attached_heartbeat:
-            discard_lease_heartbeat_plan(heartbeat_plan)
+            await asyncio.to_thread(discard_lease_heartbeat_plan, heartbeat_plan)
         raise
 
 
@@ -249,6 +280,7 @@ async def AsyncNewContext(
     browser: Browser,
     *,
     proxy: Optional[ProxyInput] = None,
+    wireguard_config: Optional[Union[WireGuardConfig, str, Any]] = None,
     geolocation: Optional[Dict[str, float]] = None,
     os: Optional[str] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
@@ -257,6 +289,7 @@ async def AsyncNewContext(
     webrtc_ip: Optional[str] = None,
     network_profile: Optional[str] = None,
     rotate_identity: Optional[bool] = None,
+    canvas_noise: Optional[bool] = None,
     fonts: Optional[List[str]] = None,
     custom_fonts_only: Optional[bool] = None,
     locale: Optional[Union[str, List[str]]] = None,
@@ -269,31 +302,115 @@ async def AsyncNewContext(
     crimson.sync_api.NewContext for the options.
     """
     refuse_context_options(context_kwargs)
-    identity, languages = await asyncio.get_running_loop().run_in_executor(
-        None,
-        partial(
-            context_identity, launch_options_of(browser), proxy=proxy, os=os, fingerprint=fingerprint,
-            config=config, webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
-            rotate_identity=rotate_identity, fonts=fonts, custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
-            i_know_what_im_doing=i_know_what_im_doing,
-        ),
+    resolved_proxy, owned_tunnel = await asyncio.get_running_loop().run_in_executor(
+        None, partial(resolve_launch_proxy, proxy, wireguard_config)
     )
-    options = new_context_options(context_kwargs, identity, proxy, geolocation)
-    # The new context is the one getBrowserContexts gains, and it takes its
-    # identity before its first renderer.
-    async with _context_lock(browser):
-        session = await browser.new_browser_cdp_session()
-        try:
-            before = await session.send('Target.getBrowserContexts')
-            context = await browser.new_context(**options)
-            context_id = created_context_id(before, await session.send('Target.getBrowserContexts'))
-            await session.send(
-                'Target.setBrowserContextIdentity', set_context_identity_params(context_id, identity, languages)
-            )
-        finally:
-            await session.detach()
-    attach_socks5_request_warning(context, identity)
-    return context
+    attached = False
+    try:
+        identity, languages = await asyncio.get_running_loop().run_in_executor(
+            None,
+            partial(
+                context_identity, launch_options_of(browser), proxy=resolved_proxy, os=os, fingerprint=fingerprint,
+                config=config, webgl_config=webgl_config, webrtc_ip=webrtc_ip, network_profile=network_profile,
+                rotate_identity=rotate_identity, canvas_noise=canvas_noise, fonts=fonts, custom_fonts_only=custom_fonts_only, locale=locale, timezone_id=timezone_id,
+                i_know_what_im_doing=i_know_what_im_doing,
+            ),
+        )
+        options = new_context_options(context_kwargs, identity, resolved_proxy, geolocation)
+        # The new context is the one getBrowserContexts gains, and it takes its
+        # identity before its first renderer.
+        async with _context_lock(browser):
+            session = await browser.new_browser_cdp_session()
+            try:
+                before = await session.send('Target.getBrowserContexts')
+                context = await browser.new_context(**options)
+                context_id = created_context_id(before, await session.send('Target.getBrowserContexts'))
+                await session.send(
+                    'Target.setBrowserContextIdentity', set_context_identity_params(context_id, identity, languages)
+                )
+            finally:
+                await session.detach()
+        attach_socks5_request_warning(context, identity)
+        async_attach_tunnel(context, owned_tunnel)
+        attached = True
+        return context
+    except BaseException:
+        if not attached and owned_tunnel is not None:
+            owned_tunnel.stop()
+        raise
+
+
+async def wait_until_closed(
+    target: Union[Browser, BrowserContext],
+    *,
+    exit_when_no_pages: Optional[bool] = None,
+) -> None:
+    """Await closure of an interactive async ``Browser`` or ``BrowserContext``
+    without polling or blocking the asyncio event loop."""
+    is_browser = hasattr(target, 'is_connected') and hasattr(target, 'contexts')
+    if is_browser and not target.is_connected():
+        return
+    if not is_browser and hasattr(target, 'is_closed') and target.is_closed():
+        return
+    event_name = 'disconnected' if is_browser else 'close'
+    auto_exit_empty = (not is_browser) if exit_when_no_pages is None else bool(exit_when_no_pages)
+    loop = asyncio.get_running_loop()
+    done = asyncio.Event()
+    saw_page = False
+    listeners: List[Tuple[Any, str, Any]] = []
+
+    def _add_listener(emitter: Any, event: str, cb: Any) -> None:
+        if hasattr(emitter, 'on'):
+            emitter.on(event, cb)
+            listeners.append((emitter, event, cb))
+
+    def _signal(*_args: Any) -> None:
+        loop.call_soon_threadsafe(done.set)
+
+    def _check_empty(*_args: Any) -> None:
+        if not auto_exit_empty or not saw_page:
+            return
+        if is_browser:
+            remaining = [
+                p
+                for c in getattr(target, 'contexts', ()) or ()
+                for p in getattr(c, 'pages', ()) or ()
+                if not (hasattr(p, 'is_closed') and p.is_closed())
+            ]
+        else:
+            remaining = [
+                p
+                for p in getattr(target, 'pages', ()) or ()
+                if not (hasattr(p, 'is_closed') and p.is_closed())
+            ]
+        if not remaining:
+            _signal()
+
+    def _on_page(page: Any) -> None:
+        nonlocal saw_page
+        saw_page = True
+        if auto_exit_empty:
+            _add_listener(page, 'close', _check_empty)
+
+    _add_listener(target, event_name, _signal)
+    if not is_browser:
+        for p in getattr(target, 'pages', ()) or ():
+            _on_page(p)
+        _add_listener(target, 'page', _on_page)
+    elif auto_exit_empty:
+        for c in getattr(target, 'contexts', ()) or ():
+            for p in getattr(c, 'pages', ()) or ():
+                _on_page(p)
+            _add_listener(c, 'page', _on_page)
+    try:
+        await done.wait()
+    finally:
+        for emitter, event, cb in listeners:
+            if hasattr(emitter, 'remove_listener'):
+                try:
+                    emitter.remove_listener(event, cb)
+                except Exception:
+                    pass
 
 
 def _context_lock(browser: Browser) -> asyncio.Lock:

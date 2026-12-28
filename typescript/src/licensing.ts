@@ -11,10 +11,13 @@
  *   - `iv  (12B) = SHA256("crimson-iv-v1|" + nonce_lower_hex + "|" + chunk_index)[:12]`
  *   - value = `base64url_no_pad(AES-256-GCM(key, iv, plaintext_chunk_utf8, aad="") || tag_16B)`
  */
+
+import { execFileSync } from "node:child_process";
 import {
 	createCipheriv,
 	createDecipheriv,
 	createHash,
+	createHmac,
 	createPrivateKey,
 	createPublicKey,
 	sign as cryptoSign,
@@ -33,6 +36,49 @@ const SEALED_ENV_RE = /^CRIMSON_CONFIG_SEALED_(\d+)$/;
 export const MAX_CLOCK_SKEW_SEC = 300;
 export const ACTIVATED_LICENSE_FILENAME = "license.json";
 export const ACTIVATED_LEASE_FILENAME = "activated.lease";
+export const DEFAULT_LICENSE_URL = "https://license.crimsonbrowser.com";
+
+// Only desktop/runtime settings are inherited automatically. Explicit env
+// overrides can add application settings, never launcher credentials.
+const runtimeVariable =
+	/^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|COMMONPROGRAMFILES(?:\(X86\))?|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TMP|TEMP|TMPDIR|LANG|LANGUAGE|LC_\w+|TZ|DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_(?:RUNTIME_DIR|CONFIG_HOME|CACHE_HOME|DATA_HOME|DATA_DIRS|SESSION_TYPE|CURRENT_DESKTOP)|DBUS_SESSION_BUS_ADDRESS|GDK_BACKEND|FONTCONFIG_(?:FILE|PATH)|LD_LIBRARY_PATH|DYLD_LIBRARY_PATH|LIBGL_DRIVERS_PATH|LIBGL_ALWAYS_SOFTWARE|VK_ICD_FILENAMES|DRI_PRIME|NO_AT_BRIDGE)$/i;
+const nativeVariable =
+	/^CRIMSON_(?:LEASE|LEASE_FILE|DEVICE_ID|UCRT_MATH|AUTO_WIDEVINE)$/;
+const nativeConfig = /^CRIMSON_CONFIG(?:_(?:SEALED_)?[1-9]\d*)?$/;
+const credentialVariable =
+	/(?:^|_)(?:SECRET|KEY|PASSWORD|PASSWD|TOKEN|CREDENTIALS?|AUTHORIZATION|COOKIE|CONNECTION_STRING|PRIVATE_KEY|DATABASE_URL|SSH_AUTH_SOCK|VAULT_ADDR)(?:_|$)/i;
+
+export function browserEnvironment<T>(
+	input: Record<string, T>,
+	options: { inherited?: boolean; keepConfig?: boolean } = {},
+): Record<string, T> {
+	return Object.fromEntries(
+		Object.entries(input).filter(([name]) => {
+			if (/^CRIMSON_/i.test(name)) {
+				return (
+					nativeVariable.test(name) ||
+					(options.keepConfig && nativeConfig.test(name))
+				);
+			}
+			return (
+				runtimeVariable.test(name) ||
+				(!options.inherited && !credentialVariable.test(name))
+			);
+		}),
+	);
+}
+const DEVICE_SEED_FILENAME = "device.seed";
+export const TERMINAL_LEASE_ERROR_CODES = new Set<string>([
+	"license_revoked",
+	"license_expired",
+	"license_suspended",
+	"invalid_license_key",
+	"client_version_unsupported",
+	"client_version_blocked",
+	"client_version_required",
+	"device_limit_reached",
+	"session_device_mismatch",
+]);
 
 // RFC 8410 ASN.1 DER prefixes for raw 32-byte Ed25519 keys.
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -79,6 +125,8 @@ export interface LeasePayload {
 	grace: number;
 	nonce: string;
 	machine: string;
+	device_id?: string;
+	context?: { url: string; limit: number; token: string; binding?: string };
 	seats: number;
 	sealed_key: string;
 	[key: string]: unknown;
@@ -212,25 +260,134 @@ export function ed25519Verify(
 	}
 }
 
-/** Deterministic 16-hex-char host fingerprint for optional seat machine binding. */
-export function machineFingerprint(): string {
-	const macs: string[] = [];
-	const nets = os.networkInterfaces();
-	for (const entries of Object.values(nets)) {
-		if (!entries) continue;
-		for (const entry of entries) {
-			if (!entry.internal && entry.mac && entry.mac !== "00:00:00:00:00:00") {
-				macs.push(entry.mac.toLowerCase());
+function canonicalOsFamily(): string {
+	const p = os.platform();
+	if (p === "win32") return "win32";
+	if (p === "darwin") return "darwin";
+	return "linux";
+}
+
+function canonicalArch(): string {
+	const a = os.arch();
+	if (a === "x64") return "x86_64";
+	if (a === "arm64") return "arm64";
+	if (a === "ia32") return "x86";
+	return a || "unknown";
+}
+
+function readOrCreateDeviceSeed(): string {
+	const seedPath = path.join(os.homedir(), ".crimson", DEVICE_SEED_FILENAME);
+	try {
+		if (fs.existsSync(seedPath)) {
+			const existing = fs.readFileSync(seedPath, "utf8").trim().toLowerCase();
+			if (/^[0-9a-f]{32,64}$/.test(existing)) return existing;
+		}
+	} catch {
+		// fall through to seed generation
+	}
+	const seed = randomBytes(16).toString("hex");
+	try {
+		fs.mkdirSync(path.dirname(seedPath), { recursive: true });
+		fs.writeFileSync(seedPath, `${seed}\n`, { encoding: "utf8", mode: 0o600 });
+	} catch {
+		// best effort
+	}
+	return seed;
+}
+
+/** Return a stable, network-independent, OS-minor-version-independent host ID. */
+export function getStableHostId(): string {
+	const osFam = canonicalOsFamily();
+	if (osFam === "linux") {
+		for (const candidate of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+			try {
+				const val = fs.readFileSync(candidate, "utf8").trim().toLowerCase();
+				if (val.length >= 16) return val;
+			} catch {
+				// try next
 			}
 		}
+	} else if (osFam === "darwin") {
+		try {
+			const out = execFileSync(
+				"ioreg",
+				["-rd1", "-c", "IOPlatformExpertDevice"],
+				{
+					encoding: "utf8",
+					timeout: 3000,
+					stdio: ["ignore", "pipe", "ignore"],
+				},
+			);
+			const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(out);
+			if (match && match[1].trim().length >= 16) {
+				return match[1].trim().toLowerCase();
+			}
+		} catch {
+			// fall back to persistent seed
+		}
+	} else if (osFam === "win32") {
+		try {
+			const out = execFileSync(
+				"reg",
+				[
+					"query",
+					"HKLM\\SOFTWARE\\Microsoft\\Cryptography",
+					"/v",
+					"MachineGuid",
+				],
+				{
+					encoding: "utf8",
+					timeout: 3000,
+					stdio: ["ignore", "pipe", "ignore"],
+				},
+			);
+			const match = /MachineGuid\s+REG_SZ\s+([0-9a-fA-F-]{16,})/.exec(out);
+			if (match && match[1].trim().length >= 16) {
+				return match[1].trim().toLowerCase();
+			}
+		} catch {
+			// fall back to persistent seed
+		}
 	}
-	macs.sort();
-	const raw = [
-		os.hostname(),
-		os.platform(),
-		os.arch(),
-		macs[0] ?? "no-mac",
-	].join("|");
+	return readOrCreateDeviceSeed();
+}
+
+/** Privacy-preserving 32-hex HMAC-SHA256 device binding matching Python SDK byte-for-byte. */
+export function computeDeviceId(
+	licenseKey: string,
+	options: { hostId?: string } = {},
+): string {
+	const prefix = (licenseKey ?? "").trim().slice(0, 14) || "crimson-anon";
+	const hid = (options.hostId ?? getStableHostId()).trim().toLowerCase();
+	const msg = `crimson-device-v2|${canonicalOsFamily()}|${canonicalArch()}|${hid}`;
+	return createHmac("sha256", prefix)
+		.update(msg, "utf8")
+		.digest("hex")
+		.slice(0, 32);
+}
+
+/** Read license key from `~/.crimson/license.key` or `./license.key` when present. */
+export function readLicenseKeyFallback(): string {
+	const candidates = [
+		path.join(os.homedir(), ".crimson", "license.key"),
+		path.resolve("license.key"),
+	];
+	for (const p of candidates) {
+		try {
+			if (fs.existsSync(p)) {
+				const val = fs.readFileSync(p, "utf8").trim();
+				if (val) return val;
+			}
+		} catch {
+			// ignore unreadable fallback file
+		}
+	}
+	return "";
+}
+
+/** Deterministic 16-hex-char host fingerprint for optional seat machine binding. */
+export function machineFingerprint(): string {
+	const raw = `crimson-machine-v2|${canonicalOsFamily()}|${canonicalArch()}|${getStableHostId()}`;
 	return createHash("sha256").update(raw, "utf8").digest("hex").slice(0, 16);
 }
 
@@ -272,6 +429,23 @@ export function parseLease(lease: string): ParsedLease {
 	}
 	if (!isPlainObject(parsed)) {
 		throw new LicenseError("Lease payload must be a JSON object");
+	}
+	// The browser counts the offline grace period toward its lifetime ceiling.
+	const { iat, exp, grace = 0 } = parsed;
+	if (
+		typeof iat === "number" &&
+		typeof exp === "number" &&
+		typeof grace === "number"
+	) {
+		const offline =
+			parsed.offline_enterprise === true ||
+			parsed.tier === "offline_enterprise";
+		if (exp - iat + grace > (offline ? 2_592_000 : 86_400)) {
+			throw new LicenseError(
+				"Lease duration including grace exceeds the browser limit. Request a fresh lease.",
+				{ code: "lease_duration_exceeded" },
+			);
+		}
 	}
 	return {
 		payload: parsed as LeasePayload,
@@ -667,6 +841,12 @@ export interface LicenseClientOptions {
 	fetchImpl?: FetchLike;
 }
 
+export function requireCredentialTls(url: string): void {
+	if (new URL(url).protocol === "https:" && process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+		throw new LicenseError("TLS certificate verification must be enabled for credentialed requests.");
+	}
+}
+
 export class LicenseClient {
 	readonly licenseKey: string;
 	readonly licenseUrl: string;
@@ -675,16 +855,38 @@ export class LicenseClient {
 	private readonly fetchImpl: FetchLike;
 
 	constructor(options: LicenseClientOptions = {}) {
-		this.licenseKey = (
-			options.licenseKey ??
-			process.env.CRIMSON_LICENSE_KEY ??
-			""
-		).trim();
-		const rawUrl = (
+		const rawKey = options.licenseKey ?? process.env.CRIMSON_LICENSE_KEY ?? "";
+		this.licenseKey = rawKey.trim() || readLicenseKeyFallback();
+		let rawUrl = (
 			options.licenseUrl ??
 			process.env.CRIMSON_LICENSE_URL ??
 			""
 		).trim();
+		if (!rawUrl && this.licenseKey) {
+			rawUrl = DEFAULT_LICENSE_URL;
+		}
+		if (rawUrl) {
+			let endpoint: URL;
+			try {
+				endpoint = new URL(rawUrl);
+			} catch {
+				throw new LicenseError("Invalid license server address.");
+			}
+			const local =
+				endpoint.protocol === "http:" &&
+				["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname);
+			if (
+				(!local && endpoint.protocol !== "https:") ||
+				endpoint.username ||
+				endpoint.password ||
+				rawUrl.includes("?") ||
+				rawUrl.includes("#")
+			) {
+				throw new LicenseError(
+					"Use HTTPS or a loopback test issuer without credentials, query or fragment.",
+				);
+			}
+		}
 		this.licenseUrl = rawUrl.replace(/\/+$/, "");
 		const rawPub = (
 			options.pubkeyHex ??
@@ -696,6 +898,11 @@ export class LicenseClient {
 		this.pubkeyHex = rawPub || null;
 		this.timeoutMs = options.timeoutMs ?? 15_000;
 		this.fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
+	}
+
+	private send(input: string, init: RequestInit) {
+		requireCredentialTls(input);
+		return this.fetchImpl(input, init);
 	}
 
 	private async postJson(
@@ -721,8 +928,9 @@ export class LicenseClient {
 		let resp: { status: number; text: () => Promise<string> };
 		let rawText: string;
 		try {
-			resp = await this.fetchImpl(url, {
+			resp = await this.send(url, {
 				method: "POST",
+				redirect: "error",
 				headers: {
 					Authorization: `Bearer ${this.licenseKey}`,
 					"Content-Type": "application/json",
@@ -797,28 +1005,94 @@ export class LicenseClient {
 		return makeLeaseResult(lease, payload, sessionId, refreshAfterSec);
 	}
 
+	private async resolveClientVersion(): Promise<string> {
+		try {
+			const pkgman = await import("./pkgman.js");
+			const v = pkgman.installedVerStr?.();
+			return v?.trim() || "0.2.0";
+		} catch {
+			return "0.2.0";
+		}
+	}
+
 	async acquireLease(
-		options: { sessionId?: string; machine?: string } = {},
+		options: {
+			sessionId?: string;
+			machine?: string;
+			deviceId?: string;
+			clientVersion?: string;
+		} = {},
 	): Promise<LeaseResult> {
 		const sessionId = options.sessionId ?? randomBytes(16).toString("hex");
 		const machine = options.machine ?? machineFingerprint();
+		const deviceId = options.deviceId ?? computeDeviceId(this.licenseKey);
+		const clientVersion =
+			options.clientVersion ?? (await this.resolveClientVersion());
 		const data = await this.postJson("/v1/lease", {
 			session_id: sessionId,
 			machine,
+			device_id: deviceId,
+			os: canonicalOsFamily(),
+			arch: canonicalArch(),
+			client_version: clientVersion,
 		});
 		return this.buildResult(data, sessionId);
 	}
 
 	async heartbeat(
 		sessionId: string,
-		options: { machine?: string } = {},
+		options: {
+			machine?: string;
+			deviceId?: string;
+			clientVersion?: string;
+		} = {},
 	): Promise<LeaseResult> {
 		const machine = options.machine ?? machineFingerprint();
+		const deviceId = options.deviceId ?? computeDeviceId(this.licenseKey);
+		const clientVersion =
+			options.clientVersion ?? (await this.resolveClientVersion());
 		const data = await this.postJson("/v1/heartbeat", {
 			session_id: sessionId,
 			machine,
+			device_id: deviceId,
+			os: canonicalOsFamily(),
+			arch: canonicalArch(),
+			client_version: clientVersion,
 		});
 		return this.buildResult(data, sessionId);
+	}
+
+	/** Best-effort seat release via `POST /v1/release`; never throws. */
+	async releaseLease(
+		sessionId: string,
+		options: { timeoutMs?: number } = {},
+	): Promise<boolean> {
+		if (!sessionId || !this.licenseUrl || !this.licenseKey) return false;
+		const url = `${this.licenseUrl}/v1/release`;
+		const controller = new AbortController();
+		const timer = setTimeout(
+			() => controller.abort(),
+			options.timeoutMs ?? Math.min(this.timeoutMs, 3_000),
+		);
+		timer.unref?.();
+		try {
+			const resp = await this.send(url, {
+				method: "POST",
+				redirect: "error",
+				headers: {
+					Authorization: `Bearer ${this.licenseKey}`,
+					"Content-Type": "application/json",
+					Accept: "application/json",
+				},
+				body: JSON.stringify({ session_id: sessionId }),
+				signal: controller.signal,
+			});
+			return resp.status >= 200 && resp.status < 300;
+		} catch {
+			return false;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 }
 
@@ -946,6 +1220,16 @@ export class LeaseRefresher {
 					// ignore callback failure
 				}
 			}
+			if (
+				err instanceof LicenseError &&
+				(TERMINAL_LEASE_ERROR_CODES.has(err.code) ||
+					err.statusCode === 401 ||
+					err.statusCode === 403 ||
+					err.statusCode === 426)
+			) {
+				this.stop();
+				return;
+			}
 			const retryMs = this.currentBackoffMs;
 			this.currentBackoffMs = Math.min(
 				this.currentBackoffMs * 2,
@@ -1012,19 +1296,24 @@ export function takeLeaseHeartbeatPlan(
 }
 
 /** Clean up an unstarted heartbeat plan (e.g. if browser launch fails). */
-export function discardLeaseHeartbeatPlan(
+export async function discardLeaseHeartbeatPlan(
 	plan: LeaseHeartbeatPlan | null | undefined,
-): void {
+): Promise<void> {
 	if (!plan) return;
-	if (plan.ownsLeaseFile) {
-		removeTempLeaseFile(plan.leaseFile);
+	try {
+		await new LicenseClient({
+			licenseKey: plan.licenseKey,
+			licenseUrl: plan.licenseUrl,
+		}).releaseLease(plan.leaseResult.sessionId);
+	} finally {
+		if (plan.ownsLeaseFile) removeTempLeaseFile(plan.leaseFile);
 	}
 }
 
 /** Start a `LeaseRefresher` for `plan` and return `{ refresher, cleanup }`. */
 export async function startLeaseHeartbeat(
 	plan: LeaseHeartbeatPlan,
-): Promise<{ refresher: LeaseRefresher; cleanup: () => void }> {
+): Promise<{ refresher: LeaseRefresher; cleanup: () => Promise<void> }> {
 	const client = new LicenseClient({
 		licenseKey: plan.licenseKey,
 		licenseUrl: plan.licenseUrl,
@@ -1034,22 +1323,28 @@ export async function startLeaseHeartbeat(
 		initialLease: plan.leaseResult,
 		machine: plan.machine,
 	});
-	let cleaned = false;
-	const cleanup = () => {
-		if (cleaned) return;
-		cleaned = true;
+	let cleanupPromise: Promise<void> | null = null;
+	const cleanup = (): Promise<void> => {
+		if (cleanupPromise) return cleanupPromise;
+		let sessionId: string | null = null;
 		try {
 			refresher.stop();
+			const cur = refresher.current ?? plan.leaseResult;
+			sessionId = cur?.sessionId ?? null;
 		} finally {
 			if (plan.ownsLeaseFile) {
 				removeTempLeaseFile(plan.leaseFile);
 			}
 		}
+		cleanupPromise = sessionId
+			? client.releaseLease(sessionId).then(() => undefined)
+			: Promise.resolve();
+		return cleanupPromise;
 	};
 	try {
 		await refresher.start();
 	} catch (err) {
-		cleanup();
+		await cleanup();
 		throw err;
 	}
 	return { refresher, cleanup };
@@ -1058,7 +1353,7 @@ export async function startLeaseHeartbeat(
 /** Run any attached lease heartbeat cleanup on `target`, if present. */
 export function stopLeaseHeartbeat(target: unknown): void {
 	const cleanup = (target as any)?.[LEASE_CLEANUP_SYM];
-	if (typeof cleanup === "function") cleanup();
+	if (typeof cleanup === "function") void cleanup();
 }
 
 /** Return the `LeaseRefresher` attached to `target`, if any. */
@@ -1100,7 +1395,7 @@ export async function attachLeaseHeartbeat<T>(
 			try {
 				return await boundClose(...args);
 			} finally {
-				cleanup();
+				await cleanup();
 			}
 		};
 	}
@@ -1108,7 +1403,9 @@ export async function attachLeaseHeartbeat<T>(
 	if (typeof obj?.on === "function") {
 		const event = typeof obj.contexts === "function" ? "disconnected" : "close";
 		try {
-			obj.on(event, () => cleanup());
+			obj.on(event, () => {
+				void cleanup();
+			});
 		} catch {
 			// Ignore test stubs with strict .on() assertions.
 		}
@@ -1242,6 +1539,111 @@ export function loadActivatedLicense(
 	}
 }
 
+async function terminalInput(message: string, secret = false): Promise<string> {
+	const { createInterface } = await import("node:readline/promises");
+	const { Writable } = await import("node:stream");
+	const sink = new Writable({
+		write(_data, _encoding, done) {
+			done();
+		},
+	});
+	const rl = createInterface({
+		input: process.stdin,
+		output: secret ? sink : process.stderr,
+		terminal: true,
+		historySize: 0,
+	});
+	const cancel = new AbortController();
+	rl.once("SIGINT", () => cancel.abort());
+	rl.once("close", () => cancel.abort());
+	try {
+		if (secret) process.stderr.write(message);
+		return (
+			await rl.question(secret ? "" : message, { signal: cancel.signal })
+		).trim();
+	} finally {
+		rl.close();
+		sink.destroy();
+		if (secret) process.stderr.write("\n");
+	}
+}
+
+async function trialApi(path: string, body?: Record<string, string>) {
+	const response = await fetch(DEFAULT_LICENSE_URL + path, {
+		method: body ? "POST" : "GET",
+		headers: body ? { "Content-Type": "application/json" } : {},
+		body: body ? JSON.stringify(body) : undefined,
+		redirect: "error",
+		signal: AbortSignal.timeout(15000),
+	});
+	if (!response.ok)
+		throw new LicenseError(
+			"Trial signup unavailable. Use https://www.crimsonbrowser.com/?trial=1",
+		);
+	return response.json() as Promise<{
+		trial?: { enabled?: boolean; policy_version?: string };
+		novelcaptcha_enabled?: boolean;
+		email_sent?: boolean;
+	}>;
+}
+
+export async function terminalLogin(firstLaunch = false): Promise<void> {
+	if (
+		!process.stdin.isTTY ||
+		!process.stderr.isTTY ||
+		process.env.CI ||
+		process.env.CRIMSON_NONINTERACTIVE
+	) {
+		if (firstLaunch) return;
+		throw new LicenseError(
+			"Login requires a terminal. Set CRIMSON_LICENSE_KEY for automation.",
+		);
+	}
+	if (firstLaunch && (loadActivatedLicense() || readLicenseKeyFallback()))
+		return;
+	let key = await terminalInput(
+		"Paste a Crimson key (hidden), or press Enter for a free trial: ",
+		true,
+	);
+	if (!key) {
+		const plans = await trialApi("/v1/plans");
+		const revision = plans.trial?.policy_version;
+		if (!plans.trial?.enabled)
+			throw new LicenseError("Trial signup is currently closed.");
+		if (plans.novelcaptcha_enabled !== false || !revision) {
+			console.error(
+				"Sign up and verify your email at https://www.crimsonbrowser.com/?trial=1",
+			);
+		} else {
+			const email = await terminalInput("Trial email: ");
+			if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+				throw new LicenseError("Enter a valid email address.");
+			console.error(
+				"Terms https://www.crimsonbrowser.com/legal/terms\nRefund policy https://www.crimsonbrowser.com/legal/refunds\nPrivacy policy https://www.crimsonbrowser.com/legal/privacy",
+			);
+			const agree = await terminalInput(
+				"Accept all three policies and request a trial? Type yes: ",
+			);
+			if (agree.toLowerCase() !== "yes")
+				throw new LicenseError("Signup cancelled. No email was sent.");
+			const result = await trialApi("/v1/trial", {
+				email,
+				accepted_policies: revision,
+			});
+			if (!result.email_sent)
+				throw new LicenseError("Trial email delivery was not confirmed.");
+			console.error("Open the verification message and copy your key.");
+		}
+		key = await terminalInput("Paste the verified key (hidden): ", true);
+	}
+	if (!/^crim_(?:trial|live)_[a-f0-9]{48}$/.test(key))
+		throw new LicenseError("Expected a Crimson trial or paid key.");
+	await activateLicense(key, { licenseUrl: DEFAULT_LICENSE_URL });
+	console.error(
+		"Crimson key verified and saved. The verification slot was released.",
+	);
+}
+
 function looksLikeLeaseToken(value: string): boolean {
 	const stripped = value.trim();
 	const dot = stripped.indexOf(".");
@@ -1349,27 +1751,31 @@ export async function activateLicense(
 	if (effectiveUrl) record.license_url = effectiveUrl;
 	if (effectivePub) record.pubkey_hex = effectivePub;
 
+	const statusEnv: Record<string, string | undefined> = {
+		...effectiveEnv,
+		CRIMSON_LICENSE_KEY: rawInput,
+		CRIMSON_LEASE: "",
+		CRIMSON_LEASE_FILE: "",
+	};
 	if (effectiveUrl) {
-		const acquired = await acquireLease({
+		// Verify the key once. Keeping this session would charge a seat between launches.
+		const client = new LicenseClient({
 			licenseKey: rawInput,
 			licenseUrl: effectiveUrl,
 			pubkeyHex: effectivePub,
 			fetchImpl: options.fetchImpl,
 		});
-		writeLeaseFileAtomic(activatedLeasePath, acquired.lease);
-		record.lease_file = activatedLeasePath;
+		const acquired = await client.acquireLease();
+		if (!(await client.releaseLease(acquired.sessionId))) {
+			throw new LicenseError("Could not release the verification session.", {
+				code: "activation_release_failed",
+			});
+		}
+		statusEnv.CRIMSON_LICENSE_URL = effectiveUrl;
+		statusEnv.CRIMSON_LEASE = acquired.lease;
 	}
 
 	writePrivateJsonAtomic(cfgPath, record);
-	const statusEnv: Record<string, string | undefined> = {
-		...effectiveEnv,
-		CRIMSON_LICENSE_KEY: rawInput,
-	};
-	if (effectiveUrl) statusEnv.CRIMSON_LICENSE_URL = effectiveUrl;
-	if (typeof record.lease_file === "string") {
-		statusEnv.CRIMSON_LEASE = "";
-		statusEnv.CRIMSON_LEASE_FILE = record.lease_file;
-	}
 	return licenseStatus({
 		env: statusEnv,
 		installDir: root,

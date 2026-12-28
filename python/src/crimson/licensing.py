@@ -28,11 +28,13 @@ import platform
 import re
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 import orjson
 import requests
@@ -44,6 +46,54 @@ _SEALED_ENV_RE = re.compile(r'^CRIMSON_CONFIG_SEALED_(\d+)$')
 MAX_CLOCK_SKEW_SEC = 300
 ACTIVATED_LICENSE_FILENAME = 'license.json'
 ACTIVATED_LEASE_FILENAME = 'activated.lease'
+DEFAULT_LICENSE_URL = 'https://license.crimsonbrowser.com'
+_RUNTIME_ENV = re.compile(
+    r'^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|'
+    r'PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|COMMONPROGRAMFILES(?:\(X86\))?|SYSTEMROOT|'
+    r'SYSTEMDRIVE|WINDIR|COMSPEC|TMP|TEMP|TMPDIR|LANG|LANGUAGE|LC_\w+|TZ|DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|'
+    r'XDG_(?:RUNTIME_DIR|CONFIG_HOME|CACHE_HOME|DATA_HOME|DATA_DIRS|SESSION_TYPE|CURRENT_DESKTOP)|'
+    r'DBUS_SESSION_BUS_ADDRESS|GDK_BACKEND|FONTCONFIG_(?:FILE|PATH)|LD_LIBRARY_PATH|DYLD_LIBRARY_PATH|'
+    r'LIBGL_DRIVERS_PATH|LIBGL_ALWAYS_SOFTWARE|VK_ICD_FILENAMES|DRI_PRIME|NO_AT_BRIDGE)$', re.I,
+)
+_NATIVE_ENV = re.compile(r'^CRIMSON_(?:LEASE|LEASE_FILE|DEVICE_ID|UCRT_MATH|AUTO_WIDEVINE)$')
+_CONFIG_ENV = re.compile(r'^CRIMSON_CONFIG(?:_(?:SEALED_)?[1-9]\d*)?$')
+_CREDENTIAL_ENV = re.compile(
+    r'(?:^|_)(?:SECRET|KEY|PASSWORD|PASSWD|TOKEN|CREDENTIALS?|AUTHORIZATION|COOKIE|CONNECTION_STRING|'
+    r'PRIVATE_KEY|DATABASE_URL|SSH_AUTH_SOCK|VAULT_ADDR)(?:_|$)', re.I,
+)
+
+
+def browser_environment(source: Mapping[str, Any], *, inherited: bool = False,
+                        keep_config: bool = False) -> Dict[str, Any]:
+    """Keep launcher credentials private when preparing a child environment."""
+    return {
+        name: value for name, value in source.items()
+        if ((_NATIVE_ENV.fullmatch(name) or (keep_config and _CONFIG_ENV.fullmatch(name)))
+            if name.upper().startswith('CRIMSON_')
+            else (_RUNTIME_ENV.fullmatch(name) or (not inherited and not _CREDENTIAL_ENV.search(name))))
+    }
+
+
+def browser_launch_options(options: Mapping[str, Any]) -> Dict[str, Any]:
+    """Copy caller options before crossing the process boundary."""
+    source = options.get('env')
+    if source is None:
+        source = os.environ
+    return {**options, 'env': browser_environment(source, inherited=source is os.environ, keep_config=True)}
+
+
+DEVICE_SEED_FILENAME = 'device.seed'
+TERMINAL_LEASE_ERROR_CODES = frozenset({
+    'license_revoked',
+    'license_expired',
+    'license_suspended',
+    'invalid_license_key',
+    'client_version_unsupported',
+    'client_version_blocked',
+    'client_version_required',
+    'device_limit_reached',
+    'session_device_mismatch',
+})
 
 
 class LicenseError(RuntimeError):
@@ -427,17 +477,107 @@ def _aes256_gcm_decrypt(key: bytes, iv: bytes, ciphertext_and_tag: bytes, aad: b
 # ---- Wire Contract: Lease Verification & Config Sealing --------------------
 
 
+def _canonical_os_family() -> str:
+    sys_name = platform.system().lower()
+    if sys_name.startswith('win'):
+        return 'win32'
+    if sys_name == 'darwin':
+        return 'darwin'
+    return 'linux'
+
+
+def _canonical_arch() -> str:
+    m = platform.machine().lower()
+    if m in ('amd64', 'x86_64', 'x64'):
+        return 'x86_64'
+    if m in ('arm64', 'aarch64'):
+        return 'arm64'
+    if m in ('i386', 'i686', 'x86'):
+        return 'x86'
+    return m or 'unknown'
+
+
+def _read_or_create_device_seed() -> str:
+    seed_path = Path.home() / '.crimson' / DEVICE_SEED_FILENAME
+    try:
+        if seed_path.is_file():
+            existing = seed_path.read_text(encoding='utf-8').strip().lower()
+            if re.fullmatch(r'[0-9a-f]{32,64}', existing):
+                return existing
+    except OSError:
+        pass
+    seed = secrets.token_hex(16)
+    try:
+        seed_path.parent.mkdir(parents=True, exist_ok=True)
+        seed_path.write_text(seed + '\n', encoding='utf-8')
+        if os.name == 'posix':
+            os.chmod(seed_path, 0o600)
+    except OSError:
+        pass
+    return seed
+
+
+def get_stable_host_id() -> str:
+    """Return a stable, network-independent, OS-minor-version-independent host ID."""
+    os_fam = _canonical_os_family()
+    if os_fam == 'linux':
+        for candidate in ('/etc/machine-id', '/var/lib/dbus/machine-id'):
+            try:
+                val = Path(candidate).read_text(encoding='utf-8').strip().lower()
+                if len(val) >= 16:
+                    return val
+            except OSError:
+                continue
+    elif os_fam == 'darwin':
+        try:
+            import subprocess
+            out = subprocess.check_output(
+                ['ioreg', '-rd1', '-c', 'IOPlatformExpertDevice'],
+                text=True,
+                timeout=3,
+                stderr=subprocess.DEVNULL,
+            )
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+            if m and len(m.group(1).strip()) >= 16:
+                return m.group(1).strip().lower()
+        except Exception:
+            pass
+    elif os_fam == 'win32':
+        try:
+            import winreg  # type: ignore[import-not-found]
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Cryptography') as key:
+                val, _ = winreg.QueryValueEx(key, 'MachineGuid')
+                if isinstance(val, str) and len(val.strip()) >= 16:
+                    return val.strip().lower()
+        except Exception:
+            pass
+    return _read_or_create_device_seed()
+
+
+def compute_device_id(license_key: str, *, host_id: Optional[str] = None) -> str:
+    """Return a privacy-preserving 32-hex HMAC-SHA256 device binding salted by key prefix."""
+    prefix = (license_key or '').strip()[:14] or 'crimson-anon'
+    hid = (host_id if host_id is not None else get_stable_host_id()).strip().lower()
+    msg = f'crimson-device-v2|{_canonical_os_family()}|{_canonical_arch()}|{hid}'
+    return hmac.new(prefix.encode('utf-8'), msg.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
+
+
+def read_license_key_fallback() -> str:
+    """Read license key from ``~/.crimson/license.key`` or ``./license.key`` if present."""
+    for path in (Path.home() / '.crimson' / 'license.key', Path('license.key')):
+        try:
+            if path.is_file():
+                val = path.read_text(encoding='utf-8').strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+    return ''
+
+
 def machine_fingerprint() -> str:
     """Return a stable 16-char lowercase hex SHA-256 machine fingerprint prefix."""
-    raw = '|'.join(
-        [
-            'crimson-machine-v1',
-            socket.gethostname(),
-            platform.system(),
-            platform.machine(),
-            str(uuid.getnode()),
-        ]
-    )
+    raw = f'crimson-machine-v2|{_canonical_os_family()}|{_canonical_arch()}|{get_stable_host_id()}'
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
 
 
@@ -459,6 +599,15 @@ def parse_lease(lease: str) -> Tuple[Dict[str, Any], bytes, bytes]:
         raise LicenseError(f'Lease payload is not valid UTF-8 JSON: {exc}') from exc
     if not isinstance(payload, dict):
         raise LicenseError('Lease payload must be a JSON object')
+    # The browser counts the offline grace period toward its lifetime ceiling.
+    iat, exp, grace = payload.get('iat'), payload.get('exp'), payload.get('grace', 0)
+    if all(type(value) in (int, float) for value in (iat, exp, grace)):
+        offline = payload.get('offline_enterprise') is True or payload.get('tier') == 'offline_enterprise'
+        if exp - iat + grace > (2_592_000 if offline else 86_400):
+            raise LicenseError(
+                'Lease duration including grace exceeds the browser limit. Request a fresh lease.',
+                code='lease_duration_exceeded',
+            )
     return payload, payload_bytes, sig_bytes
 
 
@@ -724,6 +873,11 @@ def remove_temp_lease_file(lease_file: Union[str, Path]) -> None:
 # ---- HTTP LicenseClient & Background LeaseRefresher ------------------------
 
 
+def _license_http_post(url: str, **kwargs: Any) -> Any:
+    # Account credentials stay on the selected endpoint and use the SDK CA bundle.
+    return requests.post(url, allow_redirects=False, verify=requests.certs.where(), **kwargs)
+
+
 class LicenseClient:
     """Client for the CrimsonBrowser Cloudflare Worker license server."""
 
@@ -736,14 +890,29 @@ class LicenseClient:
         timeout: float = 15.0,
         http_post: Optional[Callable[..., Any]] = None,
     ) -> None:
-        self.license_key = (license_key if license_key is not None else os.environ.get('CRIMSON_LICENSE_KEY', '')).strip()
+        raw_key = license_key if license_key is not None else os.environ.get('CRIMSON_LICENSE_KEY', '')
+        self.license_key = raw_key.strip() or read_license_key_fallback()
         raw_url = (license_url if license_url is not None else os.environ.get('CRIMSON_LICENSE_URL', '')).strip()
+        if not raw_url and self.license_key:
+            raw_url = DEFAULT_LICENSE_URL
+        if raw_url:
+            try:
+                endpoint = urlsplit(raw_url)
+                port = endpoint.port
+                local = endpoint.scheme == 'http' and endpoint.hostname in ('127.0.0.1', '::1', 'localhost')
+                if (not endpoint.hostname or (not local and endpoint.scheme != 'https')
+                        or endpoint.username is not None or endpoint.password is not None
+                        or '?' in raw_url or '#' in raw_url or '\\' in raw_url
+                        or any(ord(char) < 33 for char in raw_url) or port == 0):
+                    raise ValueError('Invalid issuer address')
+            except ValueError:
+                raise LicenseError('Use HTTPS or a loopback test issuer without credentials, query or fragment.') from None
         self.license_url = raw_url.rstrip('/')
         self.pubkey_hex = (
             pubkey_hex if pubkey_hex is not None else os.environ.get('CRIMSON_LICENSE_PUBKEY', '')
         ).strip().lower() or None
         self.timeout = float(timeout)
-        self._http_post = http_post or requests.post
+        self._http_post = http_post or _license_http_post
 
     def _post_json(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
         if not self.license_url:
@@ -783,7 +952,7 @@ class LicenseClient:
                 status_code=status,
                 details=data,
             )
-        if status >= 400:
+        if not 200 <= status < 300:
             msg = data.get('message') or f'License server rejected request (HTTP {status})'
             if status == 401 and 'key length' not in msg.lower():
                 msg = f'{msg} (sent key length: {len(self.license_key)} chars)'
@@ -816,16 +985,37 @@ class LicenseClient:
             refresh_after_sec=refresh_after,
         )
 
+    def _client_version(self) -> str:
+        try:
+            from .pkgman import installed_verstr
+            return str(installed_verstr() or '0.2.0')
+        except Exception:
+            return '0.2.0'
+
     def acquire_lease(
         self,
         *,
         session_id: Optional[str] = None,
         machine: Optional[str] = None,
+        device_id: Optional[str] = None,
+        client_version: Optional[str] = None,
     ) -> LeaseResult:
         """Acquire a signed Ed25519 lease from ``POST /v1/lease``."""
         sid = session_id or secrets.token_hex(16)
         mach = machine if machine is not None else machine_fingerprint()
-        data = self._post_json('/v1/lease', {'session_id': sid, 'machine': mach})
+        dev_id = device_id if device_id is not None else compute_device_id(self.license_key)
+        cver = client_version if client_version is not None else self._client_version()
+        data = self._post_json(
+            '/v1/lease',
+            {
+                'session_id': sid,
+                'machine': mach,
+                'device_id': dev_id,
+                'os': _canonical_os_family(),
+                'arch': _canonical_arch(),
+                'client_version': cver,
+            },
+        )
         return self._build_result(data, sid)
 
     def heartbeat(
@@ -833,11 +1023,51 @@ class LicenseClient:
         session_id: str,
         *,
         machine: Optional[str] = None,
+        device_id: Optional[str] = None,
+        client_version: Optional[str] = None,
     ) -> LeaseResult:
         """Refresh an active lease via ``POST /v1/heartbeat``."""
         mach = machine if machine is not None else machine_fingerprint()
-        data = self._post_json('/v1/heartbeat', {'session_id': session_id, 'machine': mach})
+        dev_id = device_id if device_id is not None else compute_device_id(self.license_key)
+        cver = client_version if client_version is not None else self._client_version()
+        data = self._post_json(
+            '/v1/heartbeat',
+            {
+                'session_id': session_id,
+                'machine': mach,
+                'device_id': dev_id,
+                'os': _canonical_os_family(),
+                'arch': _canonical_arch(),
+                'client_version': cver,
+            },
+        )
         return self._build_result(data, session_id)
+
+    def release_lease(
+        self,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+    ) -> bool:
+        """Best-effort seat release via ``POST /v1/release``; never raises."""
+        if not session_id or not self.license_url or not self.license_key:
+            return False
+        url = f'{self.license_url}/v1/release'
+        try:
+            resp = self._http_post(
+                url,
+                json={'session_id': session_id},
+                headers={
+                    'Authorization': f'Bearer {self.license_key}',
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+                timeout=min(self.timeout, 3.0) if timeout is None else float(timeout),
+            )
+            status = int(getattr(resp, 'status_code', 0))
+            return 200 <= status < 300
+        except Exception:
+            return False
 
 
 def acquire_lease(
@@ -960,6 +1190,12 @@ class LeaseRefresher:
                             self._on_error(exc)
                         except Exception:
                             pass
+                    if isinstance(exc, LicenseError) and (
+                        exc.code in TERMINAL_LEASE_ERROR_CODES
+                        or exc.status_code in (401, 403, 426)
+                    ):
+                        self._stop_event.set()
+                        return
                     if self._stop_event.wait(timeout=backoff):
                         return
                     backoff = min(backoff * 2.0, self.max_backoff_sec)
@@ -1032,8 +1268,13 @@ def discard_lease_heartbeat_plan(plan: Optional[LeaseHeartbeatPlan]) -> None:
     """Clean up an unstarted heartbeat plan (e.g. if browser spawn fails)."""
     if plan is None:
         return
-    if plan.owns_lease_file:
-        remove_temp_lease_file(plan.lease_file)
+    try:
+        LicenseClient(license_key=plan.license_key, license_url=plan.license_url).release_lease(
+            plan.lease_result.session_id
+        )
+    finally:
+        if plan.owns_lease_file:
+            remove_temp_lease_file(plan.lease_file)
 
 
 def start_lease_heartbeat(plan: LeaseHeartbeatPlan) -> Tuple[LeaseRefresher, Callable[[], None]]:
@@ -1064,6 +1305,9 @@ def start_lease_heartbeat(plan: LeaseHeartbeatPlan) -> Tuple[LeaseRefresher, Cal
             cleaned = True
         try:
             refresher.stop()
+            cur = refresher.current or plan.lease_result
+            if cur is not None and cur.session_id:
+                client.release_lease(cur.session_id)
         finally:
             if plan.owns_lease_file:
                 remove_temp_lease_file(plan.lease_file)
@@ -1222,6 +1466,70 @@ def load_activated_license(*, install_dir: Optional[Union[str, Path]] = None) ->
     return data if isinstance(data, dict) else None
 
 
+def _interactive() -> bool:
+    return bool(sys.stdin and sys.stderr and sys.stdin.isatty() and sys.stderr.isatty()
+                and not os.getenv('CI') and not os.getenv('CRIMSON_NONINTERACTIVE'))
+
+
+def _terminal_input(message: str, *, secret: bool = False) -> str:
+    if secret:
+        import getpass
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            return getpass.getpass(message).strip()
+    print(message, file=sys.stderr, end='', flush=True)
+    return input().strip()
+
+
+def _trial_api(path: str, body: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    try:
+        response = requests.request('GET' if body is None else 'POST', DEFAULT_LICENSE_URL + path,
+                                    json=body, timeout=15, allow_redirects=False)
+        if response.status_code in (200, 201):
+            return response.json()
+    except (requests.RequestException, ValueError):
+        pass
+    raise LicenseError('Trial signup unavailable. Use https://www.crimsonbrowser.com/?trial=1')
+
+
+def terminal_login(*, first_launch: bool = False) -> None:
+    """The hosted form handles human verification. Automation never blocks on input."""
+    if not _interactive():
+        if first_launch:
+            return
+        raise LicenseError('Login requires a terminal. Set CRIMSON_LICENSE_KEY for automation.')
+    if first_launch and (load_activated_license() or read_license_key_fallback()):
+        return
+    key = _terminal_input('Paste a Crimson key (hidden), or press Enter for a free trial: ', secret=True)
+    if not key:
+        plans = _trial_api('/v1/plans')
+        trial = plans.get('trial') or {}
+        revision = trial.get('policy_version')
+        if not trial.get('enabled'):
+            raise LicenseError('Trial signup is currently closed.')
+        if plans.get('novelcaptcha_enabled') is not False or not revision:
+            print('Sign up and verify your email at https://www.crimsonbrowser.com/?trial=1', file=sys.stderr)
+        else:
+            email = _terminal_input('Trial email: ')
+            if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+                raise LicenseError('Enter a valid email address.')
+            print('Terms https://www.crimsonbrowser.com/legal/terms\n'
+                  'Refund policy https://www.crimsonbrowser.com/legal/refunds\n'
+                  'Privacy policy https://www.crimsonbrowser.com/legal/privacy', file=sys.stderr)
+            if _terminal_input('Accept all three policies and request a trial? Type yes: ').lower() != 'yes':
+                raise LicenseError('Signup cancelled. No email was sent.')
+            result = _trial_api('/v1/trial', {'email': email, 'accepted_policies': revision})
+            if not result.get('email_sent'):
+                raise LicenseError('Trial email delivery was not confirmed.')
+            print('Open the verification message and copy your key.', file=sys.stderr)
+        key = _terminal_input('Paste the verified key (hidden): ', secret=True)
+    if not re.fullmatch(r'crim_(?:trial|live)_[a-f0-9]{48}', key):
+        raise LicenseError('Expected a Crimson trial or paid key.')
+    activate_license(key, license_url=DEFAULT_LICENSE_URL)
+    print('Crimson key verified and saved. The verification slot was released.', file=sys.stderr)
+
+
 def _looks_like_lease_token(value: str) -> bool:
     stripped = value.strip()
     if stripped.count('.') != 1:
@@ -1242,7 +1550,7 @@ def activate_license(
     """Activate a Crimson license key, ``.lease`` file path, or inline lease string.
 
     Persists the activated configuration atomically inside ``<install_dir>/license.json``
-    (and ``<install_dir>/activated.lease`` when a signed lease is supplied or acquired)
+    (and ``<install_dir>/activated.lease`` when a signed lease is supplied)
     with ``0o600`` permissions on POSIX, and returns redacted :func:`license_status`.
     """
     raw_input = str(key_or_lease_path or '').strip()
@@ -1326,24 +1634,20 @@ def activate_license(
     if effective_pub:
         record['pubkey_hex'] = effective_pub
 
-    if effective_url:
-        acquired = acquire_lease(
-            license_key=raw_input,
-            license_url=effective_url,
-            pubkey_hex=effective_pub,
-            http_post=http_post,
-        )
-        write_lease_file_atomic(activated_lease_path, acquired.lease)
-        record['lease_file'] = str(activated_lease_path)
-
-    _write_private_json_atomic(cfg_path, record)
     status_env = dict(effective_env)
     status_env['CRIMSON_LICENSE_KEY'] = raw_input
+    status_env['CRIMSON_LEASE'] = ''
+    status_env['CRIMSON_LEASE_FILE'] = ''
     if effective_url:
+        # Verify the key once. Keeping this session would charge a seat between launches.
+        client = LicenseClient(license_key=raw_input, license_url=effective_url, pubkey_hex=effective_pub,
+                               http_post=http_post)
+        acquired = client.acquire_lease()
+        if not client.release_lease(acquired.session_id):
+            raise LicenseError('Could not release the verification session.', code='activation_release_failed')
         status_env['CRIMSON_LICENSE_URL'] = effective_url
-    if record.get('lease_file'):
-        status_env['CRIMSON_LEASE'] = ''
-        status_env['CRIMSON_LEASE_FILE'] = record['lease_file']
+        status_env['CRIMSON_LEASE'] = acquired.lease
+    _write_private_json_atomic(cfg_path, record)
     return license_status(env=status_env, install_dir=root, pubkey_hex=effective_pub)
 
 

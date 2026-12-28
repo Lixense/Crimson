@@ -5,6 +5,7 @@ AES-256-GCM sealed-config transport, LeaseRefresher, and launch_options wiring.
 from __future__ import annotations
 
 import json
+import asyncio
 import os
 import subprocess
 import time
@@ -404,6 +405,133 @@ def test_lease_refresher_atomic_file_and_backoff_recovery(tmp_path: Path) -> Non
     assert not list(tmp_path.glob('*.tmp'))
 
 
+def test_helper_returns_online_session_before_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed, _ = ed25519_generate_keypair()
+    events: list[str] = []
+    grants: list[str] = []
+
+    def acquire(**_: Any) -> LeaseResult:
+        events.append('acquire')
+        token, payload = _make_signed_lease(seed, nonce=str(len(grants) + 1) * 64)
+        grants.append(token)
+        return LeaseResult(token, {**payload, 'context': {'limit': 10}}, str(len(grants)), 300)
+
+    def helper(_exe: Any, _headless: bool, env: Dict[str, Any], _args: Any) -> None:
+        assert env['CRIMSON_LEASE'] == grants[0]
+        events.append('helper')
+
+    def release(_: Any, sid: str) -> bool:
+        assert sid == '1'
+        events.append('release')
+        return True
+
+    monkeypatch.setattr(crimson_utils, 'acquire_lease', acquire)
+    monkeypatch.setattr(LicenseClient, 'release_lease', release)
+    monkeypatch.setattr(crimson_utils, 'host_gpu', helper)
+    options = launch_options(
+        executable_path=_make_fake_binary(tmp_path), headless=True, env={}, auto_heartbeat=False,
+        os=crimson_utils.OS_NAMES[crimson_utils.OS_NAME], license_key='fixture',
+        license_url='http://127.0.0.1:9999', i_know_what_im_doing=True,
+    )
+    assert events == ['acquire', 'helper', 'release', 'acquire']
+    assert options['env']['CRIMSON_LEASE'] == grants[1]
+
+
+@pytest.mark.parametrize('inherited', [True, False])
+def test_launcher_keeps_account_credentials_out_of_browser(tmp_path, monkeypatch, inherited):
+    from crimson.licensing import take_lease_heartbeat_plan, remove_temp_lease_file
+    seed, pub = ed25519_generate_keypair()
+    token, payload = _make_signed_lease(seed)
+    private = {
+        'CRIMSON_LICENSE_KEY': 'fixture-account-key', 'CRIMSON_LICENSE_URL': 'http://127.0.0.1:9999',
+        'CRIMSON_LICENSE_PUBKEY': pub.hex(), 'CRIMSON_MANIFEST_PUBKEY': pub.hex(),
+        'Crimson_License_Key': 'fixture-account-key', 'CRIMSON_CONFIG_SEALED_999': 'stale',
+        'CRIMSON_CONFIG': '{}', 'CRIMSON_TIER': 'fixture', 'GITHUB_TOKEN': 'fixture-token',
+        'DATABASE_URL': 'fixture-database', 'PRIVATE_APP_VALUE': 'fixture-inherited',
+    }
+    source = {**private, 'PATH': os.environ.get('PATH', ''), 'CUSTOM_FLAG': 'enabled'}
+    if inherited:
+        for name, value in source.items():
+            monkeypatch.setenv(name, value)
+    calls = []
+
+    def acquire(**kwargs):
+        calls.append(kwargs)
+        return LeaseResult(token, payload, 'fixture-session', 300)
+
+    monkeypatch.setattr(crimson_utils, 'acquire_lease', acquire)
+    options = launch_options(executable_path=_make_fake_binary(tmp_path), headless=True,
+                             canvas_noise=False, env=None if inherited else source, i_know_what_im_doing=True)
+    browser_env = options['env']
+    assert all(name not in browser_env for name in private if name != 'PRIVATE_APP_VALUE')
+    assert ('PRIVATE_APP_VALUE' in browser_env) is not inherited
+    assert ('CUSTOM_FLAG' in browser_env) is not inherited
+    assert browser_env['PATH'] == source['PATH']
+    assert browser_env['CRIMSON_LEASE'] == token
+    assert calls[0]['license_key'] == private['CRIMSON_LICENSE_KEY']
+    assert calls[0]['pubkey_hex'] == pub.hex()
+    plan = take_lease_heartbeat_plan(options)
+    assert plan.license_key == private['CRIMSON_LICENSE_KEY']
+    assert plan.license_url == private['CRIMSON_LICENSE_URL']
+    remove_temp_lease_file(plan.lease_file)
+    assert source['CRIMSON_LICENSE_KEY'] == 'fixture-account-key'
+
+
+@pytest.mark.parametrize('asynchronous', [False, True])
+def test_from_options_cannot_reintroduce_credentials(tmp_path, monkeypatch, asynchronous):
+    from crimson import sync_api, async_api, widevine
+    from unittest.mock import Mock
+    options = {'executable_path': str(_make_fake_binary(tmp_path)), 'headless': True,
+               'env': {'CRIMSON_LICENSE_KEY': 'fixture', 'GITHUB_TOKEN': 'fixture',
+                       'CRIMSON_CONFIG_1': '{}', 'PATH': os.environ.get('PATH', '')}}
+    original = dict(options['env'])
+    monkeypatch.setattr(widevine, 'maybe_ensure_widevine_for_launch', lambda *args, **kwargs: None)
+
+    def capture(**kwargs):
+        assert kwargs['env'] == {'CRIMSON_CONFIG_1': '{}', 'PATH': original['PATH']}
+        raise RuntimeError('captured browser options')
+
+    async def async_capture(**kwargs):
+        capture(**kwargs)
+
+    pw = Mock()
+    pw.chromium.launch = async_capture if asynchronous else capture
+    with pytest.raises(RuntimeError, match='captured browser options'):
+        if asynchronous:
+            asyncio.run(async_api.AsyncNewBrowser(pw, from_options=options))
+        else:
+            sync_api.NewBrowser(pw, from_options=options)
+    assert options['env'] == original
+
+
+def test_host_helper_does_not_inherit_launcher_secrets(monkeypatch):
+    from crimson import host_rendering
+    monkeypatch.setenv('GITHUB_TOKEN', 'fixture-token')
+    monkeypatch.setenv('CRIMSON_LICENSE_KEY', 'fixture-key')
+    seen = []
+
+    class Child:
+        returncode = 0
+
+        def communicate(self, body, **kwargs):
+            seen.append(json.loads(body)['env'])
+            return 'null', ''
+
+    def popen(*args, **kwargs):
+        assert 'GITHUB_TOKEN' not in kwargs['env']
+        assert 'CRIMSON_LICENSE_KEY' not in kwargs['env']
+        return Child()
+
+    monkeypatch.setattr(host_rendering.subprocess, 'Popen', popen)
+    host_rendering._host_gpu.cache_clear()
+    assert host_rendering.host_gpu('fixture-browser', True, {
+        'CRIMSON_LICENSE_KEY': 'fixture-key', 'GITHUB_TOKEN': 'fixture-token',
+        'CRIMSON_LEASE': 'signed-fixture', 'DISPLAY': ':fixture',
+    }) is None
+    assert seen == [{'CRIMSON_LEASE': 'signed-fixture', 'DISPLAY': ':fixture'}]
+    host_rendering._host_gpu.cache_clear()
+
+
 def test_launch_options_licensing_and_sealed_config_wiring(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -523,7 +651,9 @@ def _make_heartbeat_http_mock(seed: bytes, *, refresh_after_sec: float = 0.04):
     calls: list[tuple[str, Dict[str, Any]]] = []
     leases: list[str] = []
 
-    def fake_post(url: str, *, json: Dict[str, Any], headers: Dict[str, str], timeout: float) -> _FakeResponse:
+    def fake_post(url: str, *, json: Dict[str, Any], headers: Dict[str, str], timeout: float,
+                  allow_redirects: bool = False, verify: Any = True) -> _FakeResponse:
+        assert allow_redirects is False and verify
         calls.append((url, dict(json)))
         idx = len(calls)
         nonce = f'{idx:064x}'
@@ -608,7 +738,7 @@ def test_auto_heartbeat_sync_new_browser_and_crimson_context_manager(
     assert temp_lease_path.exists()
     if os.name == 'posix':
         assert (temp_lease_path.stat().st_mode & 0o777) == 0o600
-    assert temp_lease_path.read_text(encoding='utf-8').strip() == leases[0]
+    assert temp_lease_path.read_text(encoding='utf-8').strip() in leases
 
     refresher = getattr(browser, '_crimson_lease_refresher', None)
     assert isinstance(refresher, LeaseRefresher)
@@ -887,3 +1017,210 @@ def test_auto_heartbeat_launch_server(
     assert calls[1][0] == 'https://license.example/v1/heartbeat'
     assert verify_lease_locally(observed['rotated'], pub.hex())['v'] == 1
     assert not observed['lease_path'].exists()
+
+
+def test_sealed_launch_config_supports_geolocation_cores_os_and_new_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import camoucore.cpu_affinity as cpu_affinity
+    from crimson import sync_api
+
+    exe = _make_fake_binary(tmp_path)
+    seed, _pub = ed25519_generate_keypair()
+    lease_str, _payload = _make_signed_lease(seed)
+    lease_file = tmp_path / 'sealed-only.lease'
+    write_lease_file_atomic(lease_file, lease_str)
+
+    monkeypatch.setattr(crimson_utils, 'OS_NAME', 'lin')
+    monkeypatch.setattr(cpu_affinity, 'supported', lambda: True)
+    monkeypatch.setattr(cpu_affinity, 'host_cores', lambda: list(range(32)))
+
+    sealed_opts = launch_options(
+        executable_path=exe,
+        os='windows',
+        headless=True,
+        canvas_noise=False,
+        pin_cpu_cores=True,
+        config={
+            'geolocation:latitude': 40.7128,
+            'geolocation:longitude': -74.006,
+            'geolocation:accuracy': 18.5,
+            'navigator.hardwareConcurrency': 8,
+            'timezone': 'America/New_York',
+        },
+        env={},
+        lease=lease_str,
+        lease_file=lease_file,
+        seal_config=True,
+        i_know_what_im_doing=True,
+    )
+    assert not any(
+        k.startswith('CRIMSON_CONFIG_') and not k.startswith('CRIMSON_CONFIG_SEALED_')
+        for k in sealed_opts['env']
+    )
+
+    # 1. Inline CRIMSON_LEASE unsealing
+    cfg_inline = crimson_utils.launch_config(sealed_opts)
+    assert cfg_inline['timezone'] == 'America/New_York'
+    assert crimson_utils.launch_os(sealed_opts) == 'windows'
+    assert crimson_utils.launch_geolocation(sealed_opts) == {
+        'latitude': 40.7128,
+        'longitude': -74.006,
+        'accuracy': 18.5,
+    }
+    assert crimson_utils.pinned_core_count(sealed_opts) == 8
+    ctx_cfg, ctx_langs = crimson_utils.context_identity(sealed_opts, locale='en-US')
+    assert ctx_cfg['navigator.platform'] == 'Win32'
+    assert ctx_cfg['navigator.hardwareConcurrency'] == 8
+    assert ctx_langs[0] == 'en-US'
+
+    # 2. CRIMSON_LEASE_FILE fallback when CRIMSON_LEASE is absent
+    file_only_opts = {
+        **sealed_opts,
+        'env': {k: v for k, v in sealed_opts['env'].items() if k != 'CRIMSON_LEASE'},
+    }
+    assert crimson_utils.launch_config(file_only_opts)['timezone'] == 'America/New_York'
+    assert crimson_utils.launch_os(file_only_opts) == 'windows'
+    assert crimson_utils.launch_geolocation(file_only_opts) == {
+        'latitude': 40.7128,
+        'longitude': -74.006,
+        'accuracy': 18.5,
+    }
+    assert crimson_utils.pinned_core_count(file_only_opts) == 8
+
+    # 3. Missing or malformed lease returns {} cleanly without raising
+    no_lease_opts = {
+        **sealed_opts,
+        'env': {
+            k: v
+            for k, v in sealed_opts['env'].items()
+            if k not in ('CRIMSON_LEASE', 'CRIMSON_LEASE_FILE')
+        },
+    }
+    assert crimson_utils.launch_config(no_lease_opts) == {}
+    bad_lease_opts = {
+        **sealed_opts,
+        'env': {**no_lease_opts['env'], 'CRIMSON_LEASE': 'malformed.lease'},
+    }
+    assert crimson_utils.launch_config(bad_lease_opts) == {}
+
+    # 4. End-to-end sync_api.NewBrowser(seal_config=True) -> NewContext() + new_context() geolocation
+    monkeypatch.setattr('crimson.widevine.maybe_ensure_widevine_for_launch', lambda *a, **kw: None)
+
+    class _Ctx:
+        def __init__(self, kw: Dict[str, Any]) -> None:
+            self.kw = kw
+
+    class _Sess:
+        def __init__(self, b: Any) -> None:
+            self.b = b
+
+        def send(self, method: str, params: Any = None) -> Dict[str, Any]:
+            if method == 'Target.getBrowserContexts':
+                return {'browserContextIds': [f'ctx{i}' for i in range(len(self.b.contexts))]}
+            assert method == 'Target.setBrowserContextIdentity'
+            self.b.identities.append(params)
+            return {}
+
+        def detach(self) -> None:
+            pass
+
+    class _Browser:
+        def __init__(self) -> None:
+            self.contexts: list[Dict[str, Any]] = []
+            self.identities: list[Dict[str, Any]] = []
+
+        def on(self, *_a: Any) -> None:
+            pass
+
+        def new_context(self, **kw: Any) -> _Ctx:
+            self.contexts.append(kw)
+            return _Ctx(kw)
+
+        def new_browser_cdp_session(self) -> _Sess:
+            return _Sess(self)
+
+    fake_browser = _Browser()
+    fake_pw = type('FakePW', (), {'chromium': type('FakeChr', (), {'launch': lambda self, **kw: fake_browser})()})()
+    launched = sync_api.NewBrowser(fake_pw, from_options=sealed_opts)
+    launched.new_context()
+    assert launched.contexts[0]['geolocation'] == {
+        'latitude': 40.7128,
+        'longitude': -74.006,
+        'accuracy': 18.5,
+    }
+    sync_api.NewContext(launched, locale='en-US')
+    assert len(launched.identities) == 1
+    assert json.loads(launched.identities[0]['identity'])['navigator.platform'] == 'Win32'
+
+
+def test_release_lease_and_heartbeat_cleanup_swallows_errors(tmp_path, monkeypatch):
+    from crimson.licensing import LeaseHeartbeatPlan, LeaseResult, LicenseClient, start_lease_heartbeat
+
+    calls: list[tuple[str, Any]] = []
+
+    def fake_post(url: str, json: Any = None, headers: Any = None, timeout: float = 0.0):
+        calls.append((url, json, headers, timeout))
+        if url.endswith('/v1/release'):
+            return _FakeResponse(200, {'ok': True})
+        return _FakeResponse(200, {'lease': 'tok', 'refresh_after_sec': 60})
+
+    client = LicenseClient(
+        license_key='crm_trial_abc',
+        license_url='https://license.example',
+        http_post=fake_post,
+    )
+    assert client.release_lease('sess-123') is True
+    assert calls[-1][0] == 'https://license.example/v1/release'
+    assert calls[-1][1] == {'session_id': 'sess-123'}
+    assert calls[-1][2]['Authorization'] == 'Bearer crm_trial_abc'
+    assert calls[-1][3] <= 3.0
+
+    # Older servers returning 404 or network errors must never raise.
+    err_client = LicenseClient(
+        license_key='crm_trial_abc',
+        license_url='https://license.example',
+        http_post=lambda *_a, **_kw: _FakeResponse(404, {'error': 'not_found'}),
+    )
+    assert err_client.release_lease('sess-404') is False
+
+    def boom(*_a, **_kw):
+        raise RuntimeError('network down')
+
+    net_client = LicenseClient(
+        license_key='crm_trial_abc',
+        license_url='https://license.example',
+        http_post=boom,
+    )
+    assert net_client.release_lease('sess-net') is False
+
+    # start_lease_heartbeat cleanup must call /v1/release with active session_id.
+    release_calls: list[tuple[str, Any]] = []
+
+    def hb_post(url: str, json: Any = None, headers: Any = None, timeout: float = 0.0,
+                allow_redirects: bool = False, verify: Any = True):
+        assert allow_redirects is False and verify
+        if url.endswith('/v1/release'):
+            release_calls.append((url, json))
+            return _FakeResponse(200, {'ok': True})
+        return _FakeResponse(404, {})
+
+    monkeypatch.setattr('crimson.licensing.requests.post', hb_post)
+    lease_file = tmp_path / 'trial.lease'
+    plan = LeaseHeartbeatPlan(
+        license_key='crm_trial_abc',
+        license_url='https://license.example',
+        lease_result=LeaseResult(
+            lease='dummy.lease',
+            payload={'sub': 'trial', 'exp': 9999999999},
+            session_id='sess-hb-1',
+            refresh_after_sec=60.0,
+        ),
+        lease_file=lease_file,
+        owns_lease_file=True,
+    )
+    _refresher, cleanup = start_lease_heartbeat(plan)
+    cleanup()
+    assert release_calls == [('https://license.example/v1/release', {'session_id': 'sess-hb-1'})]
+    assert not lease_file.exists()

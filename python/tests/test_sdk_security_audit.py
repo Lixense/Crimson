@@ -167,7 +167,7 @@ def test_selenium_warns_on_http_proxy_credentials_and_keeps_stealth_flags(bundle
             proxy='http://alice:secret@127.0.0.1:8080',
         )
     assert any('HTTP(S) proxy credentials cannot be passed' in str(w.message) for w in caught)
-    assert '--disable-blink-features=AutomationControlled' in spec.arguments
+    assert not any('AutomationControlled' in arg for arg in spec.arguments)
     assert 'enable-automation' in spec.exclude_switches
 
 

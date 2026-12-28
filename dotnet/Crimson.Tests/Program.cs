@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -183,6 +184,89 @@ await Check("untrusted TLS receives zero application bytes", async () =>
     await server;
     Require(bytes == 0);
 });
+
+const string framework = "crimson-test/Crimson.app/Contents/Frameworks/Crimson Framework.framework/";
+const int linkMode = 0xA1FF;
+const int executableMode = 0x81ED;
+const int dataMode = 0x81A4;
+var extract = typeof(CrimsonLauncher).GetMethod("ExtractZipSafely",
+    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+    .CreateDelegate<Action<string, string>>();
+
+await Check("framework extraction preserves links, signed resources and helper modes", () =>
+{
+    WithArchive([
+        (framework + "Resources", linkMode, "Versions/Current/Resources"),
+        (framework + "Crimson Framework", linkMode, "Versions/Current/Crimson Framework"),
+        (framework + "Versions/Current", linkMode, "159"),
+        (framework + "Versions/159/Crimson Framework", executableMode, "framework"),
+        (framework + "Versions/159/Helpers/Crimson Helper.app/Contents/MacOS/Crimson Helper", executableMode, "helper"),
+        (framework + "Versions/159/Resources/a.pak", dataMode, "resource"),
+        ("crimson-test/Crimson.app/Contents/_CodeSignature/CodeResources", dataMode, "signature"),
+    ], (zip, stage) =>
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            RequireInvalidArchive(zip, stage);
+            return;
+        }
+        extract(zip, stage);
+        var root = Path.Combine(stage, framework);
+        Require(new DirectoryInfo(Path.Combine(root, "Versions/Current")).LinkTarget == "159");
+        Require(new FileInfo(Path.Combine(root, "Crimson Framework")).LinkTarget == "Versions/Current/Crimson Framework");
+        Require(File.ReadAllText(Path.Combine(root, "Resources/a.pak")) == "resource");
+        Require(File.ReadAllText(Path.Combine(stage, "crimson-test/Crimson.app/Contents/_CodeSignature/CodeResources")) == "signature");
+        var helper = Path.Combine(root, "Versions/Current/Helpers/Crimson Helper.app/Contents/MacOS/Crimson Helper");
+        Require(File.GetUnixFileMode(helper) == (UnixFileMode)0x1ED);
+        Require(File.GetUnixFileMode(Path.Combine(root, "Resources/a.pak")) == (UnixFileMode)0x1A4);
+    });
+    return Task.CompletedTask;
+});
+
+await Check("archive traversal and writes through links are rejected before extraction", () =>
+{
+    foreach (var target in new[] { "../outside", "/absolute", @"C:\outside", "", "bad\0target", new string('a', 4097) })
+        WithArchive([(framework + "Resources", linkMode, target)], RequireInvalidArchive);
+    WithArchive([("crimson-test/../payload", dataMode, "bad")], RequireInvalidArchive);
+    WithArchive([("link", linkMode, "target")], RequireInvalidArchive);
+    var alias = (framework + "Resources", linkMode, "Versions/Current/Resources");
+    var write = (framework + "Resources/injected", dataMode, "bad");
+    WithArchive([alias, write], RequireInvalidArchive);
+    WithArchive([write, alias], RequireInvalidArchive);
+    return Task.CompletedTask;
+});
+
+void WithArchive((string Name, int Mode, string Data)[] files, Action<string, string> check)
+{
+    var tmp = Directory.CreateTempSubdirectory("crimson-archive-");
+    try
+    {
+        var zip = Path.Combine(tmp.FullName, "fixture.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            foreach (var (name, mode, data) in files)
+            {
+                var entry = archive.CreateEntry(name);
+                entry.ExternalAttributes = mode << 16;
+                using var stream = new StreamWriter(entry.Open());
+                stream.Write(data);
+            }
+        }
+        check(zip, tmp.CreateSubdirectory("stage").FullName);
+    }
+    finally { tmp.Delete(true); }
+}
+
+void RequireInvalidArchive(string zip, string stage)
+{
+    try { extract(zip, stage); }
+    catch (InvalidDataException)
+    {
+        Require(!Directory.EnumerateFileSystemEntries(stage).Any());
+        return;
+    }
+    throw new Exception("Unexpected archive accepted");
+}
 
 Environment.ExitCode = failures.Count == 0 ? 0 : 1;
 Console.WriteLine($"Failures {failures.Count}");

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import threading
 import time
 import tomllib
@@ -299,16 +300,94 @@ def test_prefers_standalone_slim_zip_and_ignores_sha256_sidecar_as_asset(
     assert versions[0].sha256_url == "https://example.invalid/crimson.zip.sha256"
 
 
+def _mac_zip(entries: dict[str, tuple[int, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, (mode, data) in entries.items():
+            entry = zipfile.ZipInfo("crimson-158.0.1-beta.5/Crimson.app/Contents/" + name)
+            entry.create_system = 3
+            entry.external_attr = mode << 16
+            archive.writestr(entry, data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+def test_mac_install_preserves_framework_links_and_modes(tmp_path, monkeypatch, arch):
+    root = _isolate_install_dir(tmp_path, monkeypatch)
+    monkeypatch.setattr(multiversion, "OS_NAME", "mac")
+    framework = "C.framework/"
+    metadata = json.dumps({"arch": arch}).encode()
+    data = _mac_zip({
+        "MacOS/crimson": (0o100755, b"launcher"),
+        "Resources/version.json": (0o100644, metadata),
+        "_CodeSignature/CodeResources": (0o100644, b"signed"),
+        framework + "Helpers": (0o120777, b"Versions/Current/Helpers"),
+        framework + "Versions/Current": (0o120777, b"159"),
+        framework + "Versions/159/Helpers/": (0o40750, b""),
+        framework + "Versions/159/Helpers/helper": (0o100751, b"helper"),
+    })
+    selected = pkgman.AvailableVersion(
+        version=pkgman.Version(build="beta.5", version="158.0.1"),
+        url=f"https://example.invalid/crimson-158.0.1-beta.5-mac.{arch}.zip",
+        is_prerelease=True, sha256=hashlib.sha256(data).hexdigest(),
+    )
+    fetcher = pkgman.CrimsonFetcher(repo_config=pkgman.RepoConfig.get_default(), selected_version=selected)
+    monkeypatch.setattr(fetcher, "download_file", lambda buf, *args, **kw: buf.write(data))
+    monkeypatch.setattr(os, "system", lambda *_: pytest.fail("recursive chmod mutates signed resources"))
+    links, modes = {}, {}
+    if os.name == "nt":
+        # Windows lacks Unix modes and can require administrator rights to create links.
+        monkeypatch.setattr(os, "symlink", lambda src, dst, **kw: links.update({Path(dst).name: src}))
+        monkeypatch.setattr(os, "chmod", lambda path, mode, **kw: modes.update({Path(path).name: mode}))
+    assert multiversion.install_versioned(fetcher)
+    contents = root / multiversion.load_config()["active_version"] / "Crimson.app/Contents"
+    assert (contents / "Resources/version.json").read_bytes() == metadata
+    assert (contents / "_CodeSignature/CodeResources").read_bytes() == b"signed"
+    if os.name != "nt":
+        assert (contents / framework / "Helpers/helper").read_bytes() == b"helper"
+        links = {p.name: os.readlink(p) for p in contents.rglob("*") if p.is_symlink()}
+        modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in contents.rglob("*") if not p.is_symlink()}
+    assert links == {"Helpers": "Versions/Current/Helpers", "Current": "159"}
+    assert modes["crimson"] == 0o755 and modes["helper"] == 0o751
+    assert modes["Helpers"] == 0o750 and modes["CodeResources"] == 0o644
+
+
+@pytest.mark.parametrize("entries", [
+    {"MacOS/crimson": (0o100644, b"launcher")},
+    {"MacOS/crimson": (0o120777, b"helper"), "MacOS/helper": (0o100755, b"helper")},
+    {"../../outside": (0o100644, b"bad")},
+    {"alias": (0o120777, b"../../outside")},
+    {"alias": (0o120777, b"/tmp/other")},
+    {"alias": (0o120777, b"missing")},
+    {"alias": (0o120777, b"alias")},
+    {"alias": (0o120777, b"MacOS"), "alias/extra": (0o100644, b"bad")},
+    {"alias": (0o120777, b".."), "other": (0o120777, b"alias/../outside")},
+    {"special": (stat.S_IFIFO | 0o644, b"")},
+])
+def test_mac_archive_rejects_unsafe_entries(tmp_path, entries):
+    data = _mac_zip({"MacOS/crimson": (0o100755, b"launcher"), **entries})
+    with pytest.raises(ValueError):
+        multiversion._extract_mac_app(io.BytesIO(data), tmp_path, "158.0.1-beta.5")
+    assert not list(tmp_path.rglob("outside"))
+
+
+def test_mac_archive_requires_launcher(tmp_path):
+    data = _mac_zip({"Resources/version.json": (0o100644, b"{}")})
+    with pytest.raises(ValueError, match="launcher"):
+        multiversion._extract_mac_app(io.BytesIO(data), tmp_path, "158.0.1-beta.5")
+
+
 def test_install_versioned_verifies_sha256_sidecar_and_stages_atomically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _isolate_install_dir(tmp_path, monkeypatch)
-    archive_bytes = _make_zip_bytes(
-        {
+    if multiversion.OS_NAME == "mac":
+        archive_bytes = _mac_zip({"MacOS/crimson": (0o100755, b"launcher")})
+    else:
+        archive_bytes = _make_zip_bytes({
             "crimson-158.0.1-beta.5/crimson": b"\x7fELFfake",
             "crimson-158.0.1-beta.5/crimson.exe": b"MZfake",
-        }
-    )
+        })
     good_sha = hashlib.sha256(archive_bytes).hexdigest()
     bad_sha = "0" * 64
 

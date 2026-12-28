@@ -135,6 +135,7 @@ AUTO_DOWNLOAD_ENV = 'CRIMSON_AUTO_DOWNLOAD'
 SKIP_FONTS_ENV = 'CRIMSON_SKIP_FONTS'
 DEFAULT_RELEASES_URL = 'https://license.crimsonbrowser.com/v1/releases'
 DEFAULT_DOWNLOAD_BASE_URL = 'https://license.crimsonbrowser.com/v1/download'
+OFFICIAL_RELEASE_CATALOG_ORIGIN = 'https://license.crimsonbrowser.com'
 FONTS_CACHE_DIR_NAME = 'fonts-cache'
 FONT_FILE_SUFFIXES = ('.ttf', '.otf', '.ttc', '.woff', '.woff2', '.pfb')
 LOCK_FILENAME = '.crimson-download.lock'
@@ -234,6 +235,36 @@ def _origin_for_auth(url: str) -> Tuple[str, str, Optional[int]]:
 
 def _same_origin_for_auth(url_a: str, url_b: str) -> bool:
     return _origin_for_auth(url_a) == _origin_for_auth(url_b)
+
+
+def _release_manifest_pubkey(catalog_url: Optional[str] = None, *, required: bool = False) -> Optional[str]:
+    """Resolve release trust from explicit config or the packaged official root."""
+    override = os.environ.get('CRIMSON_MANIFEST_PUBKEY', '').strip()
+    if override:
+        return override
+
+    source = (catalog_url or get_download_base_url() or DEFAULT_RELEASES_URL).strip()
+    if _same_origin_for_auth(source, OFFICIAL_RELEASE_CATALOG_ORIGIN):
+        trust_path = LOCAL_DATA / 'data' / 'release-trust.json'
+        try:
+            trust = orjson.loads(trust_path.read_bytes())
+            key = str(trust.get('public_key_hex') or '').strip().lower()
+            if (trust.get('schema') != 1
+                    or trust.get('catalog_origin') != OFFICIAL_RELEASE_CATALOG_ORIGIN
+                    or trust.get('algorithm') != 'ed25519'
+                    or not re.fullmatch(r'[0-9a-f]{64}', key)):
+                raise ValueError('unsupported trust-root schema')
+            return key
+        except (OSError, orjson.JSONDecodeError, AttributeError, ValueError) as exc:
+            raise UnsupportedVersion(
+                'The packaged release verification key is missing or invalid'
+            ) from exc
+
+    if required:
+        raise UnsupportedVersion(
+            'Set CRIMSON_MANIFEST_PUBKEY to the trusted Ed25519 release key for this catalog.'
+        )
+    return None
 
 
 def auth_headers(
@@ -353,7 +384,7 @@ def verify_release_manifest(
 
     effective_pub = (
         pubkey_hex if pubkey_hex is not None else
-        os.environ.get('CRIMSON_MANIFEST_PUBKEY') or os.environ.get('CRIMSON_LICENSE_PUBKEY', '')
+        os.environ.get('CRIMSON_MANIFEST_PUBKEY', '')
     ).strip().lower()
     sig_b64 = (sig_override if sig_override is not None else str(manifest.get('manifest_sig') or '')).strip()
 
@@ -1021,12 +1052,21 @@ def interface_supported(interface: int) -> bool:
 _release_manifests: Dict[Any, Dict[str, Any]] = {}
 
 
-def fetch_release_manifest(release: Dict) -> Optional[Dict[str, Any]]:
+def fetch_release_manifest(
+    release: Dict,
+    *,
+    require_signature: bool = False,
+    catalog_url: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """Fetch and verify ``manifest.json`` (including Ed25519 ``manifest_sig``) for a release."""
+    pubkey = (
+        _release_manifest_pubkey(catalog_url, required=True)
+        if require_signature else os.environ.get('CRIMSON_MANIFEST_PUBKEY', '').strip() or None
+    )
     manifest_asset = next((a for a in release.get('assets', []) if a.get('name') == 'manifest.json'), None)
     if manifest_asset is None:
-        if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
-            raise UnsupportedVersion('The configured release feed must include a signed manifest')
+        if require_signature or pubkey:
+            raise UnsupportedVersion('The release feed must include a signed manifest')
         return None
     key = resolve_asset_url(manifest_asset['browser_download_url'])
     if key not in _release_manifests:
@@ -1040,17 +1080,19 @@ def fetch_release_manifest(release: Dict) -> Optional[Dict[str, Any]]:
                 sig_resp = http_get(resolve_asset_url(sig_asset['browser_download_url']), timeout=20)
                 if getattr(sig_resp, 'status_code', 0) == 200:
                     sig_override = (getattr(sig_resp, 'text', '') or '').strip()
-        verify_release_manifest(manifest, sig_override=sig_override)
+        verify_release_manifest(manifest, pubkey_hex=pubkey, sig_override=sig_override)
         if sig_override:
             manifest = {**manifest, 'manifest_sig': sig_override}
         _release_manifests[key] = manifest
     # Recheck cached bytes against current trust, including after key rotation.
-    return verify_release_manifest(_release_manifests[key])
+    return verify_release_manifest(_release_manifests[key], pubkey_hex=pubkey)
 
 
-def _release_sha256(asset: Dict, release: Optional[Dict]) -> Optional[str]:
-    if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
-        manifest = fetch_release_manifest(release or {}) or {}
+def _release_sha256(
+    asset: Dict, release: Optional[Dict], *, require_signature: bool = False
+) -> Optional[str]:
+    if require_signature or os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+        manifest = fetch_release_manifest(release or {}, require_signature=require_signature) or {}
         entry = manifest.get('assets', {}).get(asset['name'], {})
         digest = entry.get('sha256')
         if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
@@ -1060,13 +1102,13 @@ def _release_sha256(asset: Dict, release: Optional[Dict]) -> Optional[str]:
     return digest.split(':', 1)[1] if digest.startswith('sha256:') else None
 
 
-def release_interface(release: Dict) -> int:
+def release_interface(release: Dict, *, require_signature: bool = False) -> int:
     """
     The browser interface a GitHub release declares in its manifest.json. A
     release without a manifest, or a manifest without the field, predates the
     field and is interface 1.
     """
-    manifest = fetch_release_manifest(release)
+    manifest = fetch_release_manifest(release, require_signature=require_signature)
     return int((manifest or {}).get('interface', 1))
 
 
@@ -1238,12 +1280,12 @@ class CrimsonFetcher:
         is_prerelease = bool(release and release.get('prerelease')) or version.is_alpha
         if not pin and not self.repo_config.is_version_supported(version, is_prerelease):
             return None
-        interface = release_interface(release) if release else 1
+        interface = release_interface(release, require_signature=True) if release else 1
         if not interface_supported(interface):
             rprint(incompatible_message(version, interface), fg="yellow")
             return None
         if release:
-            manifest = fetch_release_manifest(release)
+            manifest = fetch_release_manifest(release, require_signature=True)
             if isinstance(manifest, dict):
                 enforce_min_safe_version(
                     match['version'],
@@ -1253,7 +1295,7 @@ class CrimsonFetcher:
                 )
         self.installed_interface = interface
 
-        self.installed_sha256 = _release_sha256(asset, release)
+        self.installed_sha256 = _release_sha256(asset, release, require_signature=bool(release))
         self.release = release
         self.installed_sha256_url = find_sidecar_sha256_url(asset, release)
         self.installed_asset_name = asset.get('name')
@@ -1354,9 +1396,65 @@ class CrimsonFetcher:
         from .multiversion import install_versioned
         from .widevine import _resolve_default_executable, maybe_ensure_widevine_for_launch
 
+        if self._selected_version:
+            self._revalidate_selected_version()
         install_versioned(self, replace=replace)
         ensure_browser_profile_dir()
         maybe_ensure_widevine_for_launch(_resolve_default_executable(INSTALL_DIR))
+
+    def _revalidate_selected_version(self) -> None:
+        """Replace sync-cache metadata with the corresponding signed release asset."""
+        selected = self._selected_version
+        if selected is None:
+            return
+
+        release = selected.release
+        if release is None:
+            tag = f"v{selected.version.full_string}"
+            for repo in self.github_repos:
+                try:
+                    release = github_api(f"repos/{repo}/releases/tags/{tag}")
+                    break
+                except requests.HTTPError as exc:
+                    if exc.response is None or exc.response.status_code != 404:
+                        raise
+            if release is None:
+                raise MissingRelease(f"No signed release found for {tag}")
+
+        manifest = fetch_release_manifest(release, require_signature=True) or {}
+        if (manifest.get("version"), manifest.get("release")) != (
+            selected.version.version, selected.version.build
+        ):
+            raise UnsupportedVersion("The signed release does not match the selected build")
+
+        asset = next((
+            item for item in release.get("assets", [])
+            if item.get("name") == selected.asset_name
+        ), None) if selected.asset_name else None
+        if asset is None:
+            asset = next((
+                item for item in release.get("assets", [])
+                if (match := self.pattern.match(str(item.get("name") or "")))
+                and match["version"] == selected.version.version
+                and match["build"] == selected.version.build
+            ), None)
+        if asset is None or not asset.get("browser_download_url"):
+            raise MissingRelease(f"The signed release does not contain {selected.version.full_string}")
+
+        digest = _release_sha256(asset, release, require_signature=True)
+        if selected.sha256 and selected.sha256.lower() != (digest or "").lower():
+            raise UnsupportedVersion("The cached release digest does not match the signed release")
+        selected.release = release
+        selected.asset_name = asset.get("name")
+        selected.sha256 = digest
+        selected.sha256_url = find_sidecar_sha256_url(asset, release)
+        selected.url = resolve_asset_url(asset["browser_download_url"])
+        self.release = release
+        self._url = selected.url
+        self.installed_asset_name = selected.asset_name
+        self.installed_sha256 = digest
+        self.installed_sha256_url = selected.sha256_url
+        self.installed_interface = int(manifest.get("interface", 1))
 
     @property
     def url(self) -> str:
@@ -1499,11 +1597,11 @@ def ensure_fonts_installed(
                     raw_url = candidate.get('browser_download_url')
                     if raw_url:
                         font_url = resolve_asset_url(str(raw_url), base_url=base_url)
-                    expected_zip_sha = _release_sha256(candidate, release)
+                    expected_zip_sha = _release_sha256(candidate, release, require_signature=True)
                     sha256_url = find_sidecar_sha256_url(candidate, release)
                     break
         if not font_url:
-            if os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
+            if release is not None or os.environ.get('CRIMSON_MANIFEST_PUBKEY'):
                 raise UnsupportedVersion('The signed release feed must include the requested font pack')
             dl_base = _resolve_default_download_base(base_url)
             font_url = f'{dl_base}/{asset_name}'
@@ -1646,8 +1744,6 @@ def download_archives(os_short: str, arch: str, destination: Path, core_only: bo
 
     from .browser_pin import load_pin
 
-    if not os.environ.get("CRIMSON_MANIFEST_PUBKEY", "").strip():
-        raise UnsupportedVersion("Set CRIMSON_MANIFEST_PUBKEY to the trusted release verification key.")
     pin = load_pin()
     config = RepoConfig.find_by_name(pin.repo_name) if pin else RepoConfig.get_default()
     if config is None:
@@ -1658,7 +1754,7 @@ def download_archives(os_short: str, arch: str, destination: Path, core_only: bo
     if not selected or not selected.release:
         raise MissingRelease(f"No compatible release for {os_short}/{arch}")
     release = selected.release
-    manifest = fetch_release_manifest(release) or {}
+    manifest = fetch_release_manifest(release, require_signature=True) or {}
     version = selected.version
     if (manifest.get("version"), manifest.get("release")) != (version.version, version.build):
         raise UnsupportedVersion("The signed release does not match the selected build")
@@ -1676,7 +1772,8 @@ def download_archives(os_short: str, arch: str, destination: Path, core_only: bo
         if name not in assets:
             raise MissingRelease(f"Missing archive: {name}")
         entry = assets[name]
-        archives.append((name, resolve_asset_url(entry["browser_download_url"]), _release_sha256(entry, release)))
+        archives.append((name, resolve_asset_url(entry["browser_download_url"]),
+                         _release_sha256(entry, release, require_signature=True)))
     dest = destination.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     with download_lock(dest):

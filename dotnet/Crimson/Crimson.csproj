@@ -28,6 +28,8 @@
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <EmbeddedResource Include="../../python/src/crimson/browser-pin.json" Link="data/browser-pin.json" LogicalName="Crimson.data.browser-pin.json" />
+    <EmbeddedResource Include="data/release-trust.json" LogicalName="Crimson.data.release-trust.json" />
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 

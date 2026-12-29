@@ -485,6 +485,7 @@ describe("Archive safety, prototype-pollution guards, manager server & licensing
 	});
 
 	it("keeps LicenseClient timeout active during body read and skips lease write after stop", async () => {
+		let bodyAborted = false;
 		const stalledFetch = async (
 			_url: string,
 			init?: { signal?: AbortSignal },
@@ -492,9 +493,10 @@ describe("Archive safety, prototype-pollution guards, manager server & licensing
 			status: 200,
 			text: () =>
 				new Promise<string>((_resolve, reject) => {
-					init?.signal?.addEventListener("abort", () =>
-						reject(new Error("aborted")),
-					);
+					init?.signal?.addEventListener("abort", () => {
+						bodyAborted = true;
+						reject(new Error("private transport diagnostic"));
+					});
 				}),
 		});
 		const client = new LicenseClient({
@@ -503,7 +505,12 @@ describe("Archive safety, prototype-pollution guards, manager server & licensing
 			timeoutMs: 40,
 			fetchImpl: stalledFetch as any,
 		});
-		await expect(client.acquireLease()).rejects.toThrow(/aborted/);
+		await expect(client.acquireLease()).rejects.toMatchObject({
+			name: "LicenseError",
+			code: "network_error",
+			message: "License server request failed.",
+		});
+		expect(bodyAborted).toBe(true);
 
 		const dir = makeTempDir();
 		const leaseFile = path.join(dir, "temp.lease");

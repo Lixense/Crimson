@@ -1,193 +1,118 @@
-# CrimsonBrowser
+<p align="center">
+  <a href="https://www.crimsonbrowser.com">
+    <img src="docs/media/crimson-browser.png" width="100%" alt="Crimson Browser — SDKs for Python, Node.js and .NET">
+  </a>
+</p>
 
-CrimsonBrowser SDKs for Python, TypeScript and .NET 8.
+<p align="center">
+  <strong><a href="#install-an-sdk">Install an SDK</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/Lixense/Crimson-Manager">Desktop Manager</a>
+  &nbsp; · &nbsp; <a href="https://www.crimsonbrowser.com/docs">Documentation</a>
+  &nbsp; · &nbsp; <a href="https://www.crimsonbrowser.com/status">Service status</a>
+</p>
 
-CrimsonBrowser injects coherent device fingerprints directly inside the Chromium C++ engine via `CRIMSON_CONFIG_n` environment variables rather than JavaScript shims, pairs with automatic Google Widevine CDM provisioning, includes Neuromotor v3 humanization by default (`humanize=True`), and supports Ed25519 seat-enforced licensing with automatic background heartbeats.
+**Crimson Browser** runs local browser sessions for testing and authorized automation. Use Playwright in Python, Node.js or .NET. Save a profile to reuse its browsing data across launches, or create fresh contexts to keep tests separate.
 
-## Packages
+## Choose how to start
 
-| Runtime | Package | Supported Automation Drivers |
-|---|---|---|
-| Python 3.11+ | `crimsonbrowser` (imports as `crimsonbrowser` or `crimson`) | Playwright (sync & async), Selenium (`CrimsonChrome`, `CrimsonWebDriver`) |
-| Node.js 22.15+ / TypeScript | `crimsonbrowser` | Playwright (`playwright-core`), Puppeteer (`launchPuppeteer`, `connectPuppeteer`), Selenium (`CrimsonWebDriver`) |
-| .NET 8 | `CrimsonBrowser` | [Launch options for Microsoft.Playwright](dotnet/Crimson/README.md) |
+| I want to… | Start here |
+| --- | --- |
+| Open and manage profiles on Windows | [Download Manager for Windows x64](https://github.com/Lixense/Crimson-Manager/releases/tag/v0.1.0-alpha.1). Sign in on the website and let Manager install the SDK and browser. |
+| Run a test from a project | [Pick an SDK](#install-an-sdk) and run a small headless check. |
+| Connect an AI assistant | [Set up the local MCP server](https://github.com/Lixense/Crimson-Manager#connect-an-assistant). You choose the permissions. |
+| Review or replay a saved workflow | [Open the Recorder guide](https://www.crimsonbrowser.com/docs#recorder). |
 
-This branch prepares a prerelease. Browser launch requires the matching browser build and an activated license. Check the available versions in your package registry before installing. The npm version `0.0.0-stage` is a placeholder.
+## Install an SDK
 
-## Alpha 5 SDK previews
+These published previews target **Chromium 159 · Alpha 5**. The browser downloads separately and requires an active [trial or subscription](https://www.crimsonbrowser.com/). You can use the pinned packages below even when the source branch is ahead of the registries.
 
-### Python
+| Runtime | Published package | Browser integration |
+| --- | --- | --- |
+| Python 3.11+ | [crimsonbrowser 0.2.0.dev3](https://pypi.org/project/crimsonbrowser/0.2.0.dev3/) | Playwright, Selenium |
+| Node.js 22.15+ | [crimsonbrowser 0.2.0-dev.1](https://www.npmjs.com/package/crimsonbrowser/v/0.2.0-dev.1) | Playwright, Puppeteer, Selenium |
+| .NET 8 | [CrimsonBrowser 0.2.0-dev.3](https://www.nuget.org/packages/CrimsonBrowser/0.2.0-dev.3) | Microsoft.Playwright |
 
-```bash
-python -m pip install "crimsonbrowser[geoip]==0.2.0.dev4" "playwright==1.62.0"
-python -m crimsonbrowser login
-python -m crimsonbrowser download
-crimson doctor
-```
+<details open>
+<summary><strong>Python</strong></summary>
 
-### TypeScript / Node.js
-
-```bash
-npm install crimsonbrowser@0.2.0-dev.4 playwright-core@1.62.0
-npx crimsonbrowser login
-npx crimsonbrowser download
-npx crimsonbrowser doctor
-```
-
-`crimson fetch` installs the paired browser binary, fingerprint model, GeoIP database, default addon, and automatically provisions Google Widevine CDM (`WidevineCdm/`). On first launch, the SDK also auto-downloads missing binaries under a cross-process lockfile and automatically provisions Widevine CDM (from a local Chrome install or verified official Google `.crx3` with SHA-512 verification).
-
-### .NET 8
+Use a dedicated virtual environment. Follow the interactive login prompt and keep credentials out of your source files.
 
 ```sh
-dotnet add package CrimsonBrowser --version 0.2.0-dev.4
+python -m pip install "crimsonbrowser==0.2.0.dev3" "playwright==1.62.0"
+python -m crimsonbrowser login
+python -m crimsonbrowser download
+```
+
+You can check the browser without visiting an external site.
+
+```python
+from crimsonbrowser import Crimson
+
+with Crimson(headless=True) as browser:
+    page = browser.new_page()
+    page.set_content("<title>Crimson</title>")
+    assert page.title() == "Crimson"
+```
+
+</details>
+
+<details>
+<summary><strong>Node.js and TypeScript</strong></summary>
+
+Install the explicit preview version. The default npm tag points to a placeholder.
+
+```sh
+npm install crimsonbrowser@0.2.0-dev.1 playwright-core@1.62.0
+```
+
+This preview needs the separate download-verification setup in the [Node.js installation guide](https://www.crimsonbrowser.com/docs#quickstart). Complete that step before running the download command.
+
+```sh
+npx crimsonbrowser login
+npx crimsonbrowser download
+```
+
+Run this example as an ES module.
+
+```js
+import { Crimson } from "crimsonbrowser";
+
+const browser = await Crimson({ headless: true });
+try {
+  const page = await browser.newPage();
+  await page.setContent("<title>Crimson</title>");
+  console.log(await page.title());
+} finally {
+  await browser.close();
+}
+```
+
+</details>
+
+<details>
+<summary><strong>.NET 8</strong></summary>
+
+Add both packages to your project.
+
+```sh
+dotnet add package CrimsonBrowser --version 0.2.0-dev.3
 dotnet add package Microsoft.Playwright --version 1.62.0
 ```
 
-Follow the [.NET setup guide](dotnet/Crimson/README.md) to activate your license. All three previews verify the signed browser release using the public key included in the package. Keep account and license credentials out of source code.
+Follow the [.NET installation guide](https://www.crimsonbrowser.com/docs#quickstart) to configure access. Keep the launch resources alive while the browser is running and dispose them when your test finishes.
 
-To review a saved recording offline, use `crimson inspect flow.json --json` or `npx crimsonbrowser inspect flow.json --json`. The summary contains counts and omits recorded field values and addresses.
+</details>
 
-## Drop-in Quickstarts
+## Working with sessions
 
-### Playwright (Python)
+**Profiles** keep data on this device between launches. **Browser contexts** give tests separate cookies and storage while a browser runs. A saved profile uses no live capacity. Close unused contexts and browsers when a test finishes.
 
-```python
-from crimsonbrowser import Crimson
+The 60-day trial includes one running browser and two live contexts. View the current limits and usage in your [account](https://www.crimsonbrowser.com/dashboard).
 
-with Crimson(
-    os="windows",
-    headless=True,
-    proxy="socks5://user:pass@proxy.example:1080",
-    geoip=True,
-    humanize=True,  # Neuromotor v3 mouse, keyboard, and scroll by default
-) as browser:
-    page = browser.new_page()
-    page.goto("https://example.com")
-    page.click("a")
-```
+[Profile guide](https://www.crimsonbrowser.com/docs#profiles) · [SDK reference](https://www.crimsonbrowser.com/docs#sdk-ref) · [Troubleshooting](https://www.crimsonbrowser.com/docs#troubleshooting) · [Guide for AI tools](https://crimsonbrowser.com/llms.txt)
 
-Async Playwright uses `AsyncCrimson`:
+## About this repository
 
-```python
-from crimsonbrowser import AsyncCrimson
+This repository contains the [Python](python/), [TypeScript](typescript/) and [.NET](dotnet/) clients. The browser is a separate download. See the [SDK license](LICENSE) and [Crimson terms](https://www.crimsonbrowser.com/legal/terms).
 
-async with AsyncCrimson(os="windows", humanize=True) as browser:
-    page = await browser.new_page()
-    await page.goto("https://example.com")
-```
-
-### Playwright (TypeScript)
-
-```ts
-import { Crimson } from "crimsonbrowser";
-
-const browser = await Crimson({
-  os: "windows",
-  headless: true,
-  proxy: "socks5://user:pass@proxy.example:1080",
-  geoip: true,
-  humanize: true,
-});
-
-try {
-  const page = await browser.newPage();
-  await page.goto("https://example.com");
-  await page.click("a");
-} finally {
-  await browser.close();
-}
-```
-
-### Puppeteer (TypeScript)
-
-```ts
-import puppeteer from "puppeteer-core";
-import { launchPuppeteer } from "crimsonbrowser";
-
-const browser = await launchPuppeteer(puppeteer, {
-  os: "windows",
-  headless: true,
-  proxy: "http://user:pass@proxy.example:8080",
-  geoip: true,
-});
-
-try {
-  const page = await browser.newPage();
-  await page.goto("https://example.com");
-} finally {
-  await browser.close();
-}
-```
-
-### Selenium (Python)
-
-```python
-from crimsonbrowser import CrimsonChrome
-
-with CrimsonChrome(
-    os="windows",
-    headless=True,
-    proxy="socks5://user:pass@proxy.example:1080",
-    geoip=True,
-) as driver:
-    driver.get("https://example.com")
-```
-
-## Licensing & Automatic Heartbeats
-
-Licensed Crimson binaries enforce Ed25519 leases at runtime. Pass `license_key` and `license_url` (or export `CRIMSON_LICENSE_KEY` and `CRIMSON_LICENSE_URL`), and the SDK automatically:
-
-1. Acquires a signed Ed25519 lease from `POST /v1/lease`.
-2. Seals `CRIMSON_CONFIG_*` into AES-256-GCM encrypted `CRIMSON_CONFIG_SEALED_*` chunks.
-3. Starts a background `LeaseRefresher` heartbeat (`auto_heartbeat=True` / `autoHeartbeat: true` by default) that keeps `CRIMSON_LEASE_FILE` refreshed via `POST /v1/heartbeat` for long-running sessions.
-4. Stops the refresher and removes the temporary lease file cleanly when the browser closes.
-
-```python
-from crimsonbrowser import Crimson
-
-with Crimson(
-    license_key="crm_live_...",
-    license_url="https://license.example.com",
-    humanize=True,
-) as browser:
-    page = browser.new_page()
-    page.goto("https://example.com")
-```
-
-## Widevine CDM Auto-Provisioning
-
-Both SDKs automatically provision Google Widevine CDM (`WidevineCdm/`) beside the Crimson binary on `crimson fetch` and before launch:
-
-- Copies from a local Google Chrome install on matching OS/arch when available (zero download).
-- Otherwise downloads Google's official Widevine `.crx3` component, verifies its exact SHA-512 digest, validates the CRX3 envelope, strips quarantine/MOTW attributes, and installs atomically.
-- Disable automatic downloads with `CRIMSON_AUTO_WIDEVINE=0`, or inspect/refresh explicitly with `crimson widevine [--force] [--json]`.
-
-## Profile Manager & Portable Personas
-
-`ProfileManager` persists named customer profiles with pinned hardware/OS personas (`export_identity`), GPU vendor preferences (`webgl_config`), proxy and `network_profile` presets, tags, notes, and optional AES-256-GCM encrypted session state:
-
-```python
-from crimsonbrowser import Crimson, ProfileManager
-
-pm = ProfileManager()
-pm.create("acct-us-01", os="windows", webgl_config="nvidia", network_profile="wifi", tags=["prod"])
-pm.export_archive("acct-us-01", "acct-us-01.json")
-
-with Crimson(**pm.launch_kwargs("acct-us-01", headless=True)) as browser:
-    page = browser.new_page()
-    page.goto("https://example.com")
-```
-
-## CLI Commands
-
-- `crimson fetch` - Download and verify the active Crimson browser release, fpgen model, GeoIP database, default addon, and Widevine CDM.
-- `crimson doctor [--support-bundle <out.zip>] [--json]` - Run environment, binary, platform, font, Widevine, display, commercial CDN, and fpgen coherence diagnostics (or export a redacted support bundle).
-- `crimson license status [--json]` / `crimson license activate <key_or_lease_path>` - Inspect active lease tier, seats, and expiry countdown, or activate a license key/lease file.
-- `crimson profiles <list|create|show|delete|export|import>` - Manage persistent customer personas and portable single-file profile archives from the terminal.
-- `crimson manager [--host 127.0.0.1] [--port 8765] [--open]` - Start the localhost Customer & Profile Manager dashboard and REST API (`127.0.0.1`-bound with `X-Crimson-Token` CSRF protection).
-- `crimson widevine [--force] [--json]` - Provision or inspect Widevine CDM status.
-- `crimson version` - Show installed library and browser versions.
-
-## License
-
-The Python and TypeScript SDK wrappers in this repository are licensed under the [MIT License](LICENSE).
+Please send security concerns through a private channel. Leave account details, keys, cookies and browser data out of public issues.

@@ -17,7 +17,7 @@
 
 | I want to… | Start here |
 | --- | --- |
-| Open and manage profiles on Windows | [Download Manager for Windows x64](https://github.com/Lixense/Crimson-Manager/releases/tag/v0.1.0-alpha.1). Sign in on the website and let Manager install the SDK and browser. |
+| Open and manage profiles on Windows | [Download Manager for Windows x64](https://www.crimsonbrowser.com/manager). Sign in on the website and let Manager install the SDK and browser. |
 | Run a test from a project | [Pick an SDK](#install-an-sdk) and run a small headless check. |
 | Connect an AI assistant | [Set up the local MCP server](https://github.com/Lixense/Crimson-Manager#connect-an-assistant). You choose the permissions. |
 | Review or replay a saved workflow | [Open the Recorder guide](https://www.crimsonbrowser.com/docs#recorder). |

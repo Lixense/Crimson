@@ -1,10 +1,12 @@
 # Crimson Browser for Node.js
 
-Use Node.js 22.15 or newer with Playwright below 1.63. Supply CRIMSON_LICENSE_KEY through
-your environment or a secret manager. The browser is downloaded separately.
+Use Node.js 22.15 or newer with Playwright below 1.63. The browser is downloaded separately.
+The preview below targets Chromium `159.0.8154.112-alpha.5`. The default npm
+`latest` tag points to a placeholder. Install the version below to get the SDK
+and its built-in public key for verifying official downloads.
 
 ```sh
-npm install crimsonbrowser playwright-core@1.62.0
+npm install crimsonbrowser@0.2.0-dev.4 playwright-core@1.62.0
 npx crimsonbrowser login
 npx crimsonbrowser download
 npx crimsonbrowser doctor
@@ -34,18 +36,19 @@ A different platform exports the SDK's paired ZIPs into `crimson-downloads`
 without changing the active installation. `--output` always exports.
 Export targets are `linux` and `windows` on x64 and `macos` on Apple Silicon.
 The `linux-arm64` and `macos-intel` selectors need a paired release containing those builds.
-Export requires the trusted release public key. Existing files are verified
-before reuse. Without `--core-only`, the matching font pack is included.
+Existing files are verified before reuse. Without `--core-only`, the matching
+font pack is included.
 An exported archive does not replace platform signing or notarization.
 
 Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
 `<root>/crimson`. Use a private directory for each independent install.
-`crimson fetch` leaves unrelated files and existing profiles in place. If your
-distributor supplies a release verification key, set `CRIMSON_MANIFEST_PUBKEY`
-to that Ed25519 public key in hex and point `CRIMSON_DOWNLOAD_URL` at the
-release feed. This requires a signed catalog and checks the downloaded browser
-and font pack against its SHA-256 digests. Keep the lease verification key
-in `CRIMSON_LICENSE_PUBKEY` separate from the release key.
+`npx crimsonbrowser fetch` leaves unrelated files and existing profiles in place.
+For a private release mirror, set
+`CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
+`CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
+manifest and verify the browser and font pack against its SHA-256 digests.
+Keep the lease verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
+release key.
 
 ## Open a page
 
@@ -106,12 +109,40 @@ If no language is specified, it uses Chromium's recorded default language list.
 Use this pool with a browser started by Crimson. Per-context proxies in that
 mode require GeoIP support. A reused context retains site data until retired.
 
-## Record the first interaction
+## Record and check a browser test
 
 Call `const page = await recorder.startPage()` on a new `CrimsonRecorder`.
 This uses the context's first page or creates one and finishes connecting the
 recorder before navigation. Use `await recorder.stop()` to finish. Keep output
-private because recordings can contain page content.
+private because recordings can contain URLs and page content even with default
+redaction. Use a test account and synthetic input. Keep secrets out of command
+arguments.
+
+Start an app you control, then replace the example address. Complete one task.
+Close the browser or press Ctrl+C and wait for the save message. Review the
+actions and destination before replaying, since replay can submit forms.
+
+```sh
+npx crimsonbrowser record http://127.0.0.1:8000 -o flow.json --bundle-dir ./my_flow
+npx crimsonbrowser replay flow.json --strict
+npx crimsonbrowser codegen flow.json --lang typescript -o automate.ts
+```
+
+Use `npx crimsonbrowser inspect flow.json` or
+`npx crimsonbrowser inspect ./my_flow --json`. Both forms validate the structure and show
+counts without opening a browser or printing recorded URLs and field values.
+In an application, call `inspectRecording` for the same offline check.
+
+```ts
+import { inspectRecording } from "crimsonbrowser";
+
+const report = inspectRecording("./my_flow");
+if (!report.total_steps) throw new Error("Record an interaction first.");
+console.log(report.actions);
+```
+
+Step numbers in validation messages start at 1. Check the indicated step in
+your private recording. The CLI also checks the file before replay or code generation.
 
 ## Reopen a named profile
 

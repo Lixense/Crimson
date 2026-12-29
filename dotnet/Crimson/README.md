@@ -2,9 +2,12 @@
 
 The `CrimsonBrowser` NuGet package provides the launcher in the `Crimson`
 namespace. Add Microsoft.Playwright to your application and supply
-`CRIMSON_LICENSE_KEY` through your environment or secret manager.
+`CRIMSON_LICENSE_KEY` through your environment or secret manager. This preview
+targets Chromium `159.0.8154.112-alpha.5` and includes the official release
+verification key. Run both commands in your project directory.
+
 ```sh
-dotnet add package CrimsonBrowser
+dotnet add package CrimsonBrowser --version 0.2.0-dev.4
 dotnet add package Microsoft.Playwright --version 1.62.0
 ```
 

@@ -12,14 +12,20 @@ On every launch it draws a coherent Chrome device identity from [fpgen](https://
 
 ## Install
 
+These preview versions target Chromium `159.0.8154.112-alpha.5`. Use Python
+3.11 or newer in a dedicated virtual environment, or Node.js 22.15 or newer.
+Keep Playwright below 1.63.
+
 ### Python
 
 ```bash
-pip install -U "crimsonbrowser[geoip]"
-crimson login          # existing key or verified email trial
-crimson download       # browser and matching fonts
+python -m pip install "crimsonbrowser==0.2.0.dev4" "playwright==1.62.0"
+python -m crimsonbrowser login
+python -m crimsonbrowser download
 crimson doctor         # verify binary, fonts, Xvfb, CDN config, and fpgen coherence
 ```
+
+For GeoIP support, use `"crimsonbrowser[geoip]==0.2.0.dev4"` in the install command.
 
 On macOS the Python installer restores framework symlinks and Unix permissions
 from the verified archive. It rejects links that leave `Crimson.app` and keeps
@@ -27,8 +33,12 @@ downloaded fonts outside signed applications.
 
 ### TypeScript / Node.js
 
+Install the explicit preview version below. The default npm tag is a placeholder.
+This preview includes the public key for the official release catalog. The SDK
+verifies the signed manifest and checks the downloaded files before installation.
+
 ```bash
-npm install crimsonbrowser playwright-core@1.62.0
+npm install crimsonbrowser@0.2.0-dev.4 playwright-core@1.62.0
 npx crimsonbrowser login
 npx crimsonbrowser download
 npx crimsonbrowser doctor
@@ -49,7 +59,7 @@ Custom issuers can continue using `crimson license activate`.
 
 ### Local downloads
 
-The SDK and browser ship separately. The SDK verifies the official licensed
+The SDK and browser ship separately. The Python SDK verifies the official licensed
 release feed with its packaged Ed25519 trust root before downloading. A private
 release mirror needs an explicitly provisioned `CRIMSON_MANIFEST_PUBKEY`.
 Keep license keys out of command arguments. `crimson install` is an alias for
@@ -93,7 +103,7 @@ Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
 `<root>/crimson`. Use a private directory for each independent install.
 `crimson fetch` leaves unrelated files and existing profiles in place. The
 official `license.crimsonbrowser.com` catalog uses the release public key
-packaged with the SDK. For a private release mirror, set
+packaged with the Python SDK. For a private release mirror, set
 `CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
 `CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
 manifest and verify the browser and font pack against its SHA-256 digests.
@@ -153,23 +163,36 @@ crimson open --standalone --proxy "anytls://..." --geoip https://example.com
 
 `crimson open` allocates a temporary profile directory when `--user-data-dir` is omitted (avoiding `ChromeProcessSingleton` delegation in `--standalone` mode and exiting cleanly when the last window closes in Playwright mode), then tears down any managed tunnel and lease heartbeat on exit.
 
-### Crimson Recorder (`record`, `replay`, `codegen`)
+### Crimson Recorder
 
 Call `start_page()` when the script acts immediately after opening a tab. It
 uses the first page in the context or creates one, then finishes attaching
 the recorder before returning the page. The async version uses
 `page = await recorder.start_page()`. Call `stop()` when capture is complete.
 
-Record any Step A to Step B workflow into a `crimson.recording.v1` JSON file or an AI-ready bundle directory (`README.md`, `SUMMARY.json`, `timeline.json`, `recording.json`, `transactions/`, and `websockets/` when sockets are present):
+Start your own test app and substitute its address below. Record one task with
+synthetic data. Close the browser or press Ctrl+C and wait for the save message.
+The JSON file holds the complete workflow. The optional bundle also contains a
+timeline, individual transactions and WebSocket logs.
 
 ```bash
-crimson record https://example.com -o flow.json --bundle-dir ./my_flow
-crimson replay flow.json --var password=your_password
+crimson record http://127.0.0.1:8000 -o flow.json --bundle-dir ./my_flow
+crimson replay flow.json --strict
 crimson codegen flow.json --lang python -o automate.py
 crimson codegen flow.json --lang typescript -o automate.ts
 ```
 
-Network requests, WebSocket frames, navigations, and dialogs are captured passively outside the page, while DOM actions execute inside the isolated `__crimson_utility__` world with zero main-world `window` globals or prototype mutations. Password inputs, sensitive form or JSON keys, and authorization or cookie headers are redacted to `[REDACTED]` by default, and binary or oversized payloads are capped safely.
+Keep the files private. Default redaction covers common sensitive fields, but
+URLs, page content and network data can still identify people. Keep secrets
+out of command arguments. Review the steps and destination before replaying
+or running generated code, since forms can submit real changes.
+
+Run `crimson inspect flow.json` for a readable summary
+or `crimson inspect ./my_flow --json` for machine-readable counts. The Python
+equivalent is `crimsonbrowser.inspect_recording("flow.json")`. Both recompute
+counts without printing recorded values or opening a browser. A step error
+reports its position starting at 1. Check that step in your private recording.
+Replay and code generation check the same structure before they start.
 
 In Python:
 
@@ -188,18 +211,21 @@ with Crimson(headless=True) as browser:
     page = rec.start_page()
     try:
         page.goto("https://example.com")
+        expected_title = page.title()
     finally:
         rec.stop()
         ctx.close()
     save_bundle(rec.recording, "./my_flow")
     fresh = browser.new_page()
-    replay_recording(fresh, "flow.json", strict=True)
+    result = replay_recording(fresh, "flow.json", strict=True)
+    assert result["ok"] and fresh.title() == expected_title
     print(fresh.title())
 
 script = generate_script("flow.json", lang="python")
 ```
 
-Replay uses Neuromotor v3 input (`humanize=True`) and falls back automatically across `primary_selector`, recorded fallbacks, role/name locators, and bounding-box coordinates. Pass `--no-humanize`, `--no-redact-passwords`, `--no-redact-secrets`, `--max-body-bytes`, or `--strict` to tune behavior.
+Use `--max-body-bytes` to cap individual payload sizes. For a shorter test
+loop, record only the interactions you intend to verify.
 
 ### Playwright (TypeScript)
 
@@ -466,7 +492,7 @@ Both `crimson` and `crimsonbrowser` invoke the same CLI:
 ```
 crimson doctor [--json]     verify binary, OS/arch, fonts, Xvfb, CDN env, and fpgen coherence
 crimson proxy-check <target> grade a proxy URL or .txt list (JA4T OS, TLS/TCP RTT ratio, SOCKS5 UDP)
-crimson license [status]    show active license tier, seats, lease validity, and expiry countdown
+crimson license [status]    inspect local activation and details of any saved signed lease
 crimson license activate    activate a license key or signed .lease file
 crimson profiles ...        list, create, show, delete, export, or import persistent profiles
 crimson manager             start the 127.0.0.1 Customer & Profile Manager Web UI + REST API
@@ -478,6 +504,7 @@ crimson active | list | remove | version | path
 crimson test [url]          open a browser with the Playwright inspector
 crimson open [url]         open an interactive session with event pumping (or --standalone)
 crimson record [url]       record Step A to Step B into crimson.recording.v1 JSON or --bundle-dir
+crimson inspect <flow>     check a file or bundle offline and print counts (source version)
 crimson replay <flow.json> replay a recorded workflow with Neuromotor v3 input and fallbacks
 crimson codegen <flow>     generate a standalone Python or TypeScript crimsonbrowser script
 crimson server              launch a Playwright server and print its endpoint

@@ -1541,7 +1541,7 @@ def license_group(ctx) -> None:
 @click.option("--pubkey", default=None, help="Optional 64-hex Ed25519 public key to verify signature against")
 def license_status_cmd(as_json: bool, pubkey: Optional[str]) -> None:
     """
-    Show active license tier, seats, lease validity, expiry countdown, and pubkey status
+    Show local key configuration and any saved lease details without contacting the issuer.
     """
     from .licensing import license_status
 
@@ -2284,6 +2284,45 @@ def record_cmd(
         )
 
 
+def _read_workflow(path: str) -> Tuple[dict[str, Any], dict[str, Any]]:
+    import json
+
+    from .recorder import inspect_recording, load_recording
+
+    try:
+        data = load_recording(path)
+        return data, inspect_recording(data)
+    except OSError:
+        _fail("Cannot read the recording. Choose a readable JSON file or a bundle containing recording.json.")
+    except (UnicodeError, RecursionError):
+        _fail("Cannot decode the recording. Choose a valid UTF-8 JSON file.")
+    except json.JSONDecodeError as exc:
+        _fail(f"Invalid recording JSON at line {exc.lineno}. Check that the file was saved completely.")
+    except ValueError as exc:
+        _fail(str(exc))
+
+
+@cli.command(name="inspect")
+@click.argument("recording_path")
+@click.option("--json", "as_json", is_flag=True, help="Print a machine-readable summary.")
+def inspect_cmd(recording_path: str, as_json: bool) -> None:
+    """Check a recording or bundle offline and show counts without recorded content."""
+    import json
+
+    _, info = _read_workflow(recording_path)
+    if as_json:
+        click.echo(json.dumps(info, indent=2))
+        return
+    def counted(n: int, label: str) -> str:
+        return f"{n} {label}{'' if n == 1 else 's'}"
+
+    labels = (counted(info['total_steps'], 'step'), counted(info['total_requests'], 'request'),
+              counted(info['websocket_frames'], 'WebSocket frame'), counted(info['redacted_steps'], 'redacted step'))
+    click.echo(info['format'] + "  " + ", ".join(labels))
+    click.echo(", ".join(f"{kind} {count}" for kind, count in info["actions"].items())
+               or "No steps recorded. Record an interaction before replaying.")
+
+
 @cli.command(name="replay")
 @click.argument("recording_path")
 @click.option("--executable-path", default=None, help="Path to the Crimson executable")
@@ -2295,8 +2334,8 @@ def record_cmd(
 @click.option("--headless", is_flag=True, help="Launch headless")
 @click.option("--no-humanize", is_flag=True, help="Disable humanized input during replay")
 @click.option("--var", "vars_kv", multiple=True, help="Override template/redacted variable as KEY=VALUE (repeatable)")
-@click.option("--timeout-ms", default=10_000, show_default=True, type=int, help="Per-step locator timeout in milliseconds")
-@click.option("--step-delay-ms", default=150, show_default=True, type=int, help="Delay between replayed steps in milliseconds")
+@click.option("--timeout-ms", default=10_000, show_default=True, type=click.IntRange(min=0), help="Per-step locator timeout in milliseconds")
+@click.option("--step-delay-ms", default=150, show_default=True, type=click.IntRange(min=0), help="Delay between replayed steps in milliseconds")
 @click.option("--strict", is_flag=True, help="Fail immediately on the first missing selector or redacted variable")
 def replay_cmd(
     recording_path: str,
@@ -2321,10 +2360,11 @@ def replay_cmd(
     from .recorder import replay_recording
     from .sync_api import Crimson
 
+    recording, _ = _read_workflow(recording_path)
     variables: dict[str, str] = {}
     for item in vars_kv:
-        if "=" not in item:
-            _fail(f"Invalid --var entry {item!r}; expected KEY=VALUE.")
+        if "=" not in item or item.startswith("="):
+            _fail("Invalid --var entry. Expected KEY=VALUE.")
         k, v = item.split("=", 1)
         variables[k] = v
 
@@ -2350,7 +2390,7 @@ def replay_cmd(
         context = browser.new_context()
         result = replay_recording(
             context,
-            recording_path,
+            recording,
             humanize=not no_humanize,
             variables=variables,
             timeout_ms=timeout_ms,
@@ -2378,8 +2418,9 @@ def codegen_cmd(
 
     from .recorder import generate_script
 
+    recording, _ = _read_workflow(recording_path)
     try:
-        code = generate_script(recording_path, lang=lang)  # type: ignore[arg-type]
+        code = generate_script(recording, lang=lang)  # type: ignore[arg-type]
     except Exception as exc:
         _fail(f"Codegen failed: {exc}")
 

@@ -27,6 +27,7 @@ export const DATA_FILES: readonly string[] = [
 	"data/bundle-fonts.json",
 	"data/chrome-languages.json",
 	"data/properties.json",
+	"data/release-trust.json",
 	"data/system-colors.json",
 	"data/ubo.json",
 	"data/widevine.json",

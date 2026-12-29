@@ -48,10 +48,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
@@ -70,7 +70,7 @@ jobs:
           python -m pip install -e ./python pytest -q
       - run: |
           cd python
-          python -m pytest tests/test_licensing.py tests/test_widevine.py tests/test_humanize.py tests/test_neuromotor.py tests/test_selenium.py tests/test_auto_downloader.py tests/test_sdk_enhancements.py tests/test_premium_support.py tests/test_customer_manager.py tests/test_sdk_security_audit.py tests/test_cli_list.py -q
+          python -m pytest tests/test_recorder_offline.py tests/test_licensing.py tests/test_widevine.py tests/test_humanize.py tests/test_neuromotor.py tests/test_selenium.py tests/test_auto_downloader.py tests/test_sdk_enhancements.py tests/test_premium_support.py tests/test_customer_manager.py tests/test_sdk_security_audit.py tests/test_cli_list.py -q
 
   typescript:
     name: TypeScript SDK
@@ -78,13 +78,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: "22.15"
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
         with:
           version: 10.33.4
       - run: |
@@ -92,5 +92,5 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm typecheck
           pnpm build
-          pnpm exec vitest run tests/licensing.test.ts tests/widevine.test.ts tests/humanize-playwright.test.ts tests/neuromotor.test.ts tests/doctor-and-downloader.test.ts tests/sdk-enhancements.test.ts tests/premium-support.test.ts tests/customer-manager.test.ts tests/sdk-security-audit.test.ts tests/cli-list.test.ts
+          pnpm exec vitest run tests/recorder-offline.test.ts tests/licensing.test.ts tests/widevine.test.ts tests/humanize-playwright.test.ts tests/neuromotor.test.ts tests/doctor-and-downloader.test.ts tests/sdk-enhancements.test.ts tests/premium-support.test.ts tests/customer-manager.test.ts tests/sdk-security-audit.test.ts tests/cli-list.test.ts
           pnpm check:pack

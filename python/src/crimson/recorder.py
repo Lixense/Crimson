@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import secrets
 import time
@@ -27,6 +28,8 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qsl, urlencode, urlparse
+
+import orjson
 
 RECORDING_FORMAT = "crimson.recording.v1"
 REDACTED_VALUE = "[REDACTED]"
@@ -1294,13 +1297,36 @@ class _RecordingState:
         }
 
 
+def _plain_json(value: Any) -> bool:
+    # orjson turns nonfinite floats into null and accepts some Python-only objects.
+    # Preserve the previous encoder's behavior outside the recorder's JSON types.
+    kind = type(value)
+    if kind is dict:
+        return all(type(key) is str and _plain_json(item) for key, item in value.items())
+    if kind is list:
+        return all(_plain_json(item) for item in value)
+    if kind is float:
+        return math.isfinite(value)
+    if kind is int:
+        return -(2**63) <= value < 2**64
+    return value is None or kind is str or kind is bool
+
+
 def save_recording(recording: Mapping[str, Any], path: Union[str, Path]) -> Path:
-    """Write a ``crimson.recording.v1`` JSON dict cleanly to disk."""
+    """Write a private JSON file and replace its destination only after a successful save."""
+    from .licensing import _private_atomic_output
+
     dest = Path(path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_text(json.dumps(recording, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(dest)
+    try:
+        plain = _plain_json(recording)
+    except RecursionError:
+        plain = False
+    if plain:
+        encoded = orjson.dumps(recording, option=orjson.OPT_INDENT_2 | orjson.OPT_APPEND_NEWLINE)
+    else:
+        encoded = (json.dumps(recording, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    with _private_atomic_output(dest, binary=True) as output:
+        output.write(encoded)
     return dest
 
 
@@ -1314,8 +1340,46 @@ def load_recording(source: Union[str, Path, Mapping[str, Any]]) -> Dict[str, Any
             p = p / "recording.json"
         data = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("format") != RECORDING_FORMAT:
-        raise ValueError(f"Expected {RECORDING_FORMAT} recording, got format={data.get('format') if isinstance(data, dict) else type(data).__name__!r}")
+        raise ValueError(f"Unsupported recording format. Expected {RECORDING_FORMAT}.")
     return data
+
+
+_STEP_KINDS = frozenset({
+    "navigate", "click", "dblclick", "input", "keypress", "select", "check", "uncheck",
+    "submit", "scroll", "tab_open", "tab_close", "tab_switch", "dialog",
+})
+
+
+def inspect_recording(source: Union[str, Path, Mapping[str, Any]]) -> Dict[str, Any]:
+    """Check the recording structure offline and return counts without recorded content."""
+    data = load_recording(source)
+    steps = data.get("steps")
+    if not isinstance(steps, list):
+        raise ValueError("Expected a steps array. Choose recording.json rather than a bundle summary.")
+    actions: Dict[str, int] = {}
+    redacted = 0
+    for number, step in enumerate(steps, 1):
+        kind = step.get("type") if isinstance(step, dict) else None
+        if not isinstance(kind, str) or kind not in _STEP_KINDS:
+            raise ValueError(f"Step {number} has a missing or unsupported action. Check the recording version.")
+        if step.get("target") is not None and not isinstance(step["target"], dict):
+            raise ValueError(f"Step {number} has an invalid target. Expected an object or null.")
+        actions[kind] = actions.get(kind, 0) + 1
+        redacted += int(step.get("redacted") is True)
+    network = data.get("network", [])
+    if not isinstance(network, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in network):
+        raise ValueError("Expected a network array of requests with IDs.")
+    sockets = data.get("websockets", [])
+    if not isinstance(sockets, list) or any(not isinstance(row, dict) or not isinstance(row.get("frames"), list) for row in sockets):
+        raise ValueError("Expected a websockets array with a frames list for each connection.")
+    return {
+        "format": RECORDING_FORMAT,
+        "total_steps": len(steps),
+        "total_requests": len(network),
+        "websocket_frames": sum(len(row["frames"]) for row in sockets),
+        "redacted_steps": redacted,
+        "actions": actions,
+    }
 
 
 def save_bundle(recording: Mapping[str, Any], bundle_dir: Union[str, Path]) -> Path:
@@ -3522,6 +3586,7 @@ __all__ = [
     "async_record_session",
     "save_recording",
     "load_recording",
+    "inspect_recording",
     "save_bundle",
     "replay_recording",
     "async_replay_recording",

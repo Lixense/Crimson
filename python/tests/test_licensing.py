@@ -353,6 +353,32 @@ def test_license_client_lease_heartbeat_401_and_429() -> None:
     assert exc_429.value.code == 'seat_limit_reached'
 
 
+@pytest.mark.parametrize('status,reported,expected,fields', [
+    (429, 'seat_limit_reached', 'seat_limit_reached', {'active_seats': 2, 'max_seats': 2}),
+    (429, 'seat_churn_limit_reached', 'seat_churn_limit_reached', {'retry_after_sec': 87}),
+    (429, 'rate_limited', 'rate_limited', {'retry_after_sec': 60}),
+    (403, 'device_limit_reached', 'device_limit_reached', {'device_count': 4, 'max_devices': 4}),
+    (429, 'device_limit_reached', 'device_limit_reached', {}),
+    (429, 'private-diagnostic', 'rate_limited', {}),
+    (429, None, 'rate_limited', {}),
+    (403, 'private-diagnostic', 'http_403', {}),
+])
+def test_license_admission_errors(status, reported, expected, fields) -> None:
+    body = {
+        'error': reported, 'message': 'private-diagnostic', 'sub': 'private-diagnostic',
+        'retry_after_sec': 'private-diagnostic', 'device_count': True, 'max_devices': -1, **fields,
+    }
+    client = LicenseClient(license_key='fixture', license_url='https://issuer.example',
+                           http_post=lambda *args, **kwargs: _FakeResponse(status, body))
+    with pytest.raises(LicenseError) as caught:
+        client.acquire_lease(machine='fixture', device_id='fixture', client_version='fixture')
+    error = caught.value
+    assert error.code == expected and error.status_code == status
+    assert isinstance(error, SeatLimitError) == (expected == 'seat_limit_reached')
+    assert error.details == {'error': expected, **fields}
+    assert 'private-diagnostic' not in str(error)
+
+
 def test_lease_refresher_atomic_file_and_backoff_recovery(tmp_path: Path) -> None:
     seed, pub = ed25519_generate_keypair()
     pub_hex = pub.hex()

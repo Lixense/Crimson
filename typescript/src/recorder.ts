@@ -29,6 +29,7 @@ import type {
 } from "playwright-core";
 import { LIBRARY_VERSION } from "./__version__.js";
 import { humanizeBrowser } from "./_humanize_playwright.js";
+import { atomicWriteJson } from "./atomic-json.js";
 import { OS_NAMES } from "./fingerprints.js";
 import { launchOptionsOf, launchOs, type OsName, utilsDeps } from "./utils.js";
 
@@ -75,21 +76,23 @@ const IGNORED_NET_PREFIXES = [
 	"chrome-extension:",
 ];
 
-export type RecordingStepType =
-	| "navigate"
-	| "click"
-	| "dblclick"
-	| "input"
-	| "keypress"
-	| "select"
-	| "check"
-	| "uncheck"
-	| "submit"
-	| "scroll"
-	| "tab_open"
-	| "tab_close"
-	| "tab_switch"
-	| "dialog";
+const STEP_KINDS = [
+	"navigate",
+	"click",
+	"dblclick",
+	"input",
+	"keypress",
+	"select",
+	"check",
+	"uncheck",
+	"submit",
+	"scroll",
+	"tab_open",
+	"tab_close",
+	"tab_switch",
+	"dialog",
+] as const;
+export type RecordingStepType = (typeof STEP_KINDS)[number];
 
 export interface RecordingBBox {
 	x: number;
@@ -2010,23 +2013,94 @@ export function saveRecording(
 	recording: CrimsonRecording,
 ): string {
 	const resolved = path.resolve(filePath);
-	fs.mkdirSync(path.dirname(resolved), { recursive: true });
-	fs.writeFileSync(resolved, `${JSON.stringify(recording, null, 2)}\n`, "utf8");
+	atomicWriteJson(resolved, recording);
 	return resolved;
 }
 
 export function loadRecording(pathOrDir: string): CrimsonRecording {
 	let resolved = path.resolve(pathOrDir);
-	if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-		resolved = path.join(resolved, "recording.json");
+	let text: string;
+	try {
+		if (fs.statSync(resolved).isDirectory()) {
+			resolved = path.join(resolved, "recording.json");
+		}
+		text = fs.readFileSync(resolved, "utf8");
+	} catch {
+		throw new Error(
+			"Cannot read the recording. Choose a readable JSON file or a bundle containing recording.json.",
+		);
 	}
-	const raw = JSON.parse(fs.readFileSync(resolved, "utf8")) as CrimsonRecording;
+	let raw: CrimsonRecording;
+	try {
+		raw = JSON.parse(text);
+	} catch {
+		throw new Error(
+			"Invalid recording JSON. Check that the file was saved completely.",
+		);
+	}
 	if (!raw || raw.format !== RECORDING_FORMAT) {
 		throw new Error(
-			`Unsupported recording format: expected "${RECORDING_FORMAT}", got ${JSON.stringify(raw?.format)}.`,
+			`Unsupported recording format. Expected ${RECORDING_FORMAT}.`,
 		);
 	}
 	return raw;
+}
+
+/** Check a workflow offline. Return recomputed counts without recorded content. */
+export function inspectRecording(source: string | CrimsonRecording) {
+	const data = typeof source === "string" ? loadRecording(source) : source;
+	if (data?.format !== RECORDING_FORMAT) {
+		throw new Error(
+			`Unsupported recording format. Expected ${RECORDING_FORMAT}.`,
+		);
+	}
+	const { steps, network = [], websockets = [] } = data;
+	if (!Array.isArray(steps)) {
+		throw new Error(
+			"Expected a steps array. Choose recording.json rather than a bundle summary.",
+		);
+	}
+	const actions: Partial<Record<RecordingStepType, number>> = {};
+	let redacted = 0;
+	for (const [index, step] of steps.entries()) {
+		if (!STEP_KINDS.includes(step?.type)) {
+			throw new Error(
+				`Step ${index + 1} has a missing or unsupported action. Check the recording version.`,
+			);
+		}
+		if (
+			step.target != null &&
+			(typeof step.target !== "object" || Array.isArray(step.target))
+		) {
+			throw new Error(
+				`Step ${index + 1} has an invalid target. Expected an object or null.`,
+			);
+		}
+		actions[step.type] = (actions[step.type] ?? 0) + 1;
+		if (step.redacted === true) redacted++;
+	}
+	if (
+		!Array.isArray(network) ||
+		network.some((row) => typeof row?.id !== "string")
+	) {
+		throw new Error("Expected a network array of requests with IDs.");
+	}
+	if (
+		!Array.isArray(websockets) ||
+		websockets.some((row) => !Array.isArray(row?.frames))
+	) {
+		throw new Error(
+			"Expected a websockets array with a frames list for each connection.",
+		);
+	}
+	return {
+		format: RECORDING_FORMAT,
+		total_steps: steps.length,
+		total_requests: network.length,
+		websocket_frames: websockets.reduce((n, row) => n + row.frames.length, 0),
+		redacted_steps: redacted,
+		actions,
+	};
 }
 
 export function saveBundle(
@@ -2624,7 +2698,7 @@ export function generateCodeFromRecording(
 			: (options.language ?? options.lang ?? "typescript");
 
 	const reqById = new Map<string, RecordingNetworkEntry>();
-	for (const req of recording.network) {
+	for (const req of recording.network ?? []) {
 		reqById.set(req.id, req);
 	}
 

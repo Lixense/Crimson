@@ -14,25 +14,38 @@ CrimsonBrowser injects coherent device fingerprints directly inside the Chromium
 
 This branch prepares a prerelease. Browser launch requires the matching browser build and an activated license. Check the available versions in your package registry before installing. The npm version `0.0.0-stage` is a placeholder.
 
-## Installation after release
+## Alpha 5 SDK previews
 
 ### Python
 
 ```bash
-pip install -U "crimsonbrowser[geoip]"
-crimson fetch
+python -m pip install "crimsonbrowser[geoip]==0.2.0.dev4" "playwright==1.62.0"
+python -m crimsonbrowser login
+python -m crimsonbrowser download
 crimson doctor
 ```
 
 ### TypeScript / Node.js
 
 ```bash
-npm install crimsonbrowser playwright-core@1.62.0
-npx crimson fetch
-npx crimson doctor
+npm install crimsonbrowser@0.2.0-dev.4 playwright-core@1.62.0
+npx crimsonbrowser login
+npx crimsonbrowser download
+npx crimsonbrowser doctor
 ```
 
 `crimson fetch` installs the paired browser binary, fingerprint model, GeoIP database, default addon, and automatically provisions Google Widevine CDM (`WidevineCdm/`). On first launch, the SDK also auto-downloads missing binaries under a cross-process lockfile and automatically provisions Widevine CDM (from a local Chrome install or verified official Google `.crx3` with SHA-512 verification).
+
+### .NET 8
+
+```sh
+dotnet add package CrimsonBrowser --version 0.2.0-dev.4
+dotnet add package Microsoft.Playwright --version 1.62.0
+```
+
+Follow the [.NET setup guide](dotnet/Crimson/README.md) to activate your license. All three previews verify the signed browser release using the public key included in the package. Keep account and license credentials out of source code.
+
+To review a saved recording offline, use `crimson inspect flow.json --json` or `npx crimsonbrowser inspect flow.json --json`. The summary contains counts and omits recorded field values and addresses.
 
 ## Drop-in Quickstarts
 

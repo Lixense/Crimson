@@ -116,6 +116,80 @@ export class SeatLimitError extends LicenseError {
 	}
 }
 
+// Temporary limits must not terminate an existing lease refresher.
+const LEASE_REJECTIONS = new Set([
+	...TERMINAL_LEASE_ERROR_CODES,
+	"seat_limit_reached",
+	"seat_churn_limit_reached",
+	"rate_limited",
+	"account_inactive",
+	"account_suspended",
+	"account_terminated",
+	"subscription_unavailable",
+	"subscription_expired",
+	"subscription_canceled_ended",
+	"subscription_ended",
+	"past_due_grace_exceeded",
+	"trial_expired",
+	"license_unavailable",
+	"license_service_unavailable",
+	"maintenance_mode",
+	"device_id_required",
+	"missing_license_key",
+	"missing_session_id",
+	"session_not_found",
+	"invalid_json",
+]);
+
+function leaseRejection(
+	status: number,
+	data: Record<string, unknown>,
+	keyLength: number,
+): LicenseError {
+	const code =
+		typeof data.error === "string" && LEASE_REJECTIONS.has(data.error)
+			? data.error
+			: status === 429
+				? "rate_limited"
+				: `http_${status}`;
+	const details: Record<string, unknown> = { error: code };
+	// Never copy a free-form message, customer identifier or provider body into an exception.
+	for (const field of [
+		"retry_after_sec",
+		"active_seats",
+		"max_seats",
+		"device_count",
+		"max_devices",
+	]) {
+		const value = data[field];
+		if (
+			typeof value === "number" &&
+			Number.isInteger(value) &&
+			value >= 0 &&
+			value <= 2 ** 31 - 1
+		) {
+			details[field] = value;
+		}
+	}
+	const hints: Record<string, string> = {
+		seat_limit_reached:
+			"All browser slots are in use. Close an unused browser.",
+		seat_churn_limit_reached:
+			"New session limit reached. Wait for the start window to reset.",
+		rate_limited: "License requests are temporarily rate limited.",
+		device_limit_reached:
+			"Device activation limit reached. Release an unused device in the dashboard.",
+	};
+	let message =
+		hints[code] ??
+		`License server rejected the request (${code}, HTTP ${status}).`;
+	if (details.retry_after_sec !== undefined)
+		message += ` Retry after ${details.retry_after_sec} seconds.`;
+	if (status === 401) message += ` (sent key length: ${keyLength} chars)`;
+	const Failure = code === "seat_limit_reached" ? SeatLimitError : LicenseError;
+	return new Failure(message, { code, statusCode: status, details });
+}
+
 export interface LeasePayload {
 	v: number;
 	sub: string;
@@ -940,11 +1014,10 @@ export class LicenseClient {
 				signal: controller.signal,
 			});
 			rawText = await resp.text();
-		} catch (err) {
-			throw new LicenseError(
-				`License server request to ${url} failed: ${err instanceof Error ? err.message : String(err)}`,
-				{ code: "network_error" },
-			);
+		} catch {
+			throw new LicenseError("License server request failed.", {
+				code: "network_error",
+			});
 		} finally {
 			clearTimeout(timer);
 		}
@@ -952,33 +1025,17 @@ export class LicenseClient {
 		let data: Record<string, unknown>;
 		try {
 			const parsed = JSON.parse(rawText);
-			data = isPlainObject(parsed) ? parsed : { message: rawText };
+			data = isPlainObject(parsed) ? parsed : {};
 		} catch {
-			data = { message: rawText };
+			data = {};
 		}
 
-		if (resp.status === 429 || data.error === "seat_limit_reached") {
-			throw new SeatLimitError(
-				String(data.message ?? `Seat limit reached (HTTP ${resp.status})`),
-				{
-					code: "seat_limit_reached",
-					statusCode: resp.status,
-					details: data,
-				},
-			);
-		}
-		if (resp.status >= 400) {
-			let msg = String(
-				data.message ?? `License server rejected request (HTTP ${resp.status})`,
-			);
-			if (resp.status === 401 && !msg.toLowerCase().includes("key length")) {
-				msg = `${msg} (sent key length: ${this.licenseKey.length} chars)`;
-			}
-			throw new LicenseError(msg, {
-				code: String(data.error ?? `http_${resp.status}`),
-				statusCode: resp.status,
-				details: data,
-			});
+		if (
+			resp.status < 200 ||
+			resp.status >= 300 ||
+			data.error === "seat_limit_reached"
+		) {
+			throw leaseRejection(resp.status, data, this.licenseKey.length);
 		}
 		return data;
 	}
@@ -1582,6 +1639,8 @@ async function trialApi(path: string, body?: Record<string, string>) {
 		);
 	return response.json() as Promise<{
 		trial?: { enabled?: boolean; policy_version?: string };
+		browser_verification_required?: boolean;
+		browser_verification_provider?: string | null;
 		novelcaptcha_enabled?: boolean;
 		email_sent?: boolean;
 	}>;
@@ -1607,10 +1666,20 @@ export async function terminalLogin(firstLaunch = false): Promise<void> {
 	);
 	if (!key) {
 		const plans = await trialApi("/v1/plans");
-		const revision = plans.trial?.policy_version;
-		if (!plans.trial?.enabled)
+		if (plans?.trial?.enabled !== true)
 			throw new LicenseError("Trial signup is currently closed.");
-		if (plans.novelcaptcha_enabled !== false || !revision) {
+		const revision = plans.trial.policy_version;
+		// Only older catalogs omit the generic flag. Null or malformed flags require the browser.
+		const required =
+			"browser_verification_required" in plans
+				? plans.browser_verification_required
+				: plans.novelcaptcha_enabled;
+		if (
+			required !== false ||
+			plans.browser_verification_provider != null ||
+			typeof revision !== "string" ||
+			!revision.trim()
+		) {
 			console.error(
 				"Sign up and verify your email at https://www.crimsonbrowser.com/?trial=1",
 			);

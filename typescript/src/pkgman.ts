@@ -495,9 +495,7 @@ export async function verifyReleaseManifest(
 	}
 	const effectivePub = (
 		options?.pubkeyHex ??
-		(process.env.CRIMSON_MANIFEST_PUBKEY ||
-			process.env.CRIMSON_LICENSE_PUBKEY ||
-			"")
+		(process.env.CRIMSON_MANIFEST_PUBKEY || "")
 	)
 		.trim()
 		.toLowerCase();
@@ -1183,17 +1181,71 @@ export function interfaceSupported(iface: number): boolean {
 
 const releaseManifests = new Map<string | number, ReleaseManifest>();
 
+const OFFICIAL_RELEASE_CATALOG_ORIGIN = "https://license.crimsonbrowser.com";
+
+function releaseManifestPubkey(
+	catalogUrl?: string,
+	required = false,
+): string | undefined {
+	const override = process.env.CRIMSON_MANIFEST_PUBKEY?.trim();
+	if (override) return override;
+
+	const source = catalogUrl ?? getDownloadBaseUrl() ?? DEFAULT_RELEASES_URL;
+	let origin: string;
+	try {
+		origin = new URL(source).origin;
+	} catch {
+		if (required)
+			throw new UnsupportedVersion(
+				"Set CRIMSON_MANIFEST_PUBKEY to the trusted Ed25519 release key for this catalog.",
+			);
+		return undefined;
+	}
+	if (origin === OFFICIAL_RELEASE_CATALOG_ORIGIN) {
+		try {
+			const trust = loadDataFile<{
+				schema: number;
+				catalog_origin: string;
+				algorithm: string;
+				public_key_hex: string;
+			}>("data/release-trust.json");
+			if (
+				trust.schema !== 1 ||
+				trust.catalog_origin !== OFFICIAL_RELEASE_CATALOG_ORIGIN ||
+				trust.algorithm !== "ed25519" ||
+				!/^[0-9a-f]{64}$/.test(trust.public_key_hex)
+			) {
+				throw new Error("unsupported trust-root schema");
+			}
+			return trust.public_key_hex;
+		} catch {
+			throw new UnsupportedVersion(
+				"The packaged release verification key is missing or invalid",
+			);
+		}
+	}
+	if (required)
+		throw new UnsupportedVersion(
+			"Set CRIMSON_MANIFEST_PUBKEY to the trusted Ed25519 release key for this catalog.",
+		);
+	return undefined;
+}
+
 /** Fetch and verify `manifest.json` (including Ed25519 `manifest_sig`) for a release. */
 export async function fetchReleaseManifest(
 	release: GitHubRelease,
+	options?: { requireSignature?: boolean; catalogUrl?: string },
 ): Promise<ReleaseManifest | null> {
+	const pubkey = options?.requireSignature
+		? releaseManifestPubkey(options.catalogUrl, true)
+		: process.env.CRIMSON_MANIFEST_PUBKEY?.trim() || undefined;
 	const manifestAsset = (release.assets ?? []).find(
 		(a) => a.name === "manifest.json",
 	);
 	if (!manifestAsset) {
-		if (process.env.CRIMSON_MANIFEST_PUBKEY)
+		if (options?.requireSignature || pubkey)
 			throw new UnsupportedVersion(
-				"The configured release feed must include a signed manifest",
+				"The release feed must include a signed manifest",
 			);
 		return null;
 	}
@@ -1221,21 +1273,22 @@ export async function fetchReleaseManifest(
 				}
 			}
 		}
-		await verifyReleaseManifest(manifest, { sigOverride });
+		await verifyReleaseManifest(manifest, { pubkeyHex: pubkey, sigOverride });
 		if (sigOverride) manifest = { ...manifest, manifest_sig: sigOverride };
 		releaseManifests.set(key, manifest);
 	}
 	// Recheck cached bytes against current trust, including after key rotation.
-	return verifyReleaseManifest(manifest);
+	return verifyReleaseManifest(manifest, { pubkeyHex: pubkey });
 }
 
 async function releaseSha256(
 	release: GitHubRelease,
 	name: string,
 	digest?: string | null,
+	requireSignature = false,
 ): Promise<string | undefined> {
-	if (process.env.CRIMSON_MANIFEST_PUBKEY) {
-		const manifest = await fetchReleaseManifest(release);
+	if (requireSignature || process.env.CRIMSON_MANIFEST_PUBKEY) {
+		const manifest = await fetchReleaseManifest(release, { requireSignature });
 		const sha = manifest?.assets?.[name]?.sha256;
 		if (typeof sha !== "string" || !/^[0-9a-f]{64}$/i.test(sha))
 			throw new UnsupportedVersion(
@@ -1255,8 +1308,9 @@ async function releaseSha256(
  */
 export async function releaseInterface(
 	release: GitHubRelease,
+	options?: { requireSignature?: boolean; catalogUrl?: string },
 ): Promise<number> {
-	const manifest = await fetchReleaseManifest(release);
+	const manifest = await fetchReleaseManifest(release, options);
 	return Number(manifest?.interface ?? 1);
 }
 
@@ -1436,12 +1490,13 @@ export async function ensureFontsInstalled(
 					options.release,
 					match.name,
 					match.digest,
+					true,
 				);
 				sha256Url = findSidecarSha256Url(match, options.release);
 			}
 		}
 		if (!fontUrl) {
-			if (process.env.CRIMSON_MANIFEST_PUBKEY)
+			if (options?.release || process.env.CRIMSON_MANIFEST_PUBKEY)
 				throw new UnsupportedVersion(
 					"The signed release feed must include the requested font pack",
 				);
@@ -1748,22 +1803,24 @@ export class CrimsonFetcher {
 		release: GitHubRelease,
 		[version]: [Version, string],
 	): Promise<boolean> {
-		const iface = await releaseInterface(release);
+		const iface = await releaseInterface(release, { requireSignature: true });
 		if (!interfaceSupported(iface)) {
 			rprint(incompatibleMessage(version, iface), "yellow");
 			return false;
 		}
-		const manifest = await fetchReleaseManifest(release);
+		const manifest = await fetchReleaseManifest(release, { requireSignature: true });
 		if (manifest) {
 			enforceMinSafeVersion(version.version ?? "", version.build, {
 				minSafeVersion: manifest.min_safe_version,
 				approvedVersions: manifest.approved_versions,
 			});
 		}
-		if (process.env.CRIMSON_MANIFEST_PUBKEY && this.installedAssetName) {
+		if (this.installedAssetName) {
 			this.installedSha256 = await releaseSha256(
 				release,
 				this.installedAssetName,
+				undefined,
+				true,
 			);
 		}
 		this.installedInterface = iface;
@@ -1868,6 +1925,7 @@ export class CrimsonFetcher {
 	 * Download and install crimson to a versioned subdirectory.
 	 */
 	async install(replace: boolean = false): Promise<boolean> {
+		if (this._selectedVersion) await this.revalidateSelectedVersion();
 		const installed = await installVersioned(this, replace);
 		ensureBrowserProfileDir();
 		const active = getActivePath();
@@ -1886,6 +1944,68 @@ export class CrimsonFetcher {
 			await maybeEnsureWidevineForLaunch(exePath);
 		}
 		return installed;
+	}
+
+	private async revalidateSelectedVersion(): Promise<void> {
+		const selected = this._selectedVersion;
+		if (!selected) return;
+
+		let release = selected.release;
+		if (!release) {
+			const tag = `v${selected.version.fullString}`;
+			for (const repo of this.githubRepos) {
+				release = await fetchReleaseJson<GitHubRelease>(
+					`repos/${repo}/releases/tags/${tag}`,
+				) ?? undefined;
+				if (release) break;
+			}
+			if (!release) throw new MissingRelease(`No signed release found for ${tag}`);
+		}
+
+		const manifest = await fetchReleaseManifest(release, { requireSignature: true });
+		if (
+			!manifest ||
+			manifest.version !== selected.version.version ||
+			manifest.release !== selected.version.build
+		) {
+			throw new UnsupportedVersion(
+				"The signed release does not match the selected build",
+			);
+		}
+		const asset = (release.assets ?? []).find((item) => {
+			if (selected.assetName && item.name !== selected.assetName) return false;
+			const match = this.pattern.exec(item.name);
+			return Boolean(
+				match?.groups &&
+				match.groups.version === selected.version.version &&
+				match.groups.build === selected.version.build,
+			);
+		});
+		if (!asset?.browser_download_url)
+			throw new MissingRelease(
+				`The signed release does not contain ${selected.version.fullString}`,
+			);
+
+		const digest = await releaseSha256(release, asset.name, undefined, true);
+		if (!digest)
+			throw new UnsupportedVersion(
+				"Missing signed SHA-256 for the requested release asset",
+			);
+		if (selected.sha256 && selected.sha256.toLowerCase() !== digest.toLowerCase())
+			throw new UnsupportedVersion(
+				"The cached release digest does not match the signed release",
+			);
+		selected.release = release;
+		selected.assetName = asset.name;
+		selected.sha256 = digest;
+		selected.sha256Url = findSidecarSha256Url(asset, release);
+		selected.url = resolveAssetUrl(asset.browser_download_url);
+		this.release = release;
+		this._url = selected.url;
+		this.installedAssetName = asset.name;
+		this.installedSha256 = digest;
+		this.installedSha256Url = selected.sha256Url;
+		this.installedInterface = Number(manifest.interface ?? 1);
 	}
 
 	get url(): string {
@@ -2012,10 +2132,6 @@ export async function downloadArchives(
 	destination: string,
 	coreOnly: boolean,
 ): Promise<void> {
-	if (!process.env.CRIMSON_MANIFEST_PUBKEY?.trim())
-		throw new UnsupportedVersion(
-			"Set CRIMSON_MANIFEST_PUBKEY to the trusted release verification key.",
-		);
 	const pin = loadPin();
 	const config = pin
 		? RepoConfig.findByName(pin.repoName)
@@ -2031,7 +2147,7 @@ export async function downloadArchives(
 	if (!selected?.release)
 		throw new MissingRelease(`No compatible release for ${osShort}/${arch}`);
 	const { release, version } = selected;
-	const manifest = await fetchReleaseManifest(release);
+	const manifest = await fetchReleaseManifest(release, { requireSignature: true });
 	if (
 		!manifest ||
 		manifest.version !== version.version ||
@@ -2055,7 +2171,7 @@ export async function downloadArchives(
 			return {
 				name,
 				url: resolveAssetUrl(asset.browser_download_url),
-				expected: await releaseSha256(release, name),
+				expected: await releaseSha256(release, name, undefined, true),
 			};
 		}),
 	);

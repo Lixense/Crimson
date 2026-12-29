@@ -52,6 +52,14 @@ public static class CrimsonLauncher
         "session_device_mismatch",
     };
 
+    // Temporary admission limits can be shown to callers without ending a lease refresher.
+    private static readonly HashSet<string> DisplayLeaseErrorCodes = new(TerminalLeaseErrorCodes, StringComparer.Ordinal)
+    {
+        "seat_limit_reached",
+        "seat_churn_limit_reached",
+        "rate_limited",
+    };
+
     private static readonly string[] GpuConfigPrefixes = ["webGl:", "webGl2:", "webGpu:"];
 
     private static readonly Regex RuntimeEnvironment = new(
@@ -1768,17 +1776,24 @@ public static class CrimsonLauncher
             var text = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
-                string? code = null;
+                var code = resp.StatusCode == HttpStatusCode.TooManyRequests ? "rate_limited" : "error";
+                var retry = string.Empty;
                 try
                 {
                     using var errDoc = JsonDocument.Parse(text);
-                    if (errDoc.RootElement.ValueKind == JsonValueKind.Object
-                        && errDoc.RootElement.TryGetProperty("error", out var eProp)
-                        && eProp.ValueKind == JsonValueKind.String) code = eProp.GetString();
+                    var data = errDoc.RootElement;
+                    if (data.ValueKind == JsonValueKind.Object)
+                    {
+                        if (data.TryGetProperty("error", out var field) && field.ValueKind == JsonValueKind.String
+                            && field.GetString() is string reported && DisplayLeaseErrorCodes.Contains(reported))
+                            code = reported;
+                        if (data.TryGetProperty("retry_after_sec", out var delay) && delay.ValueKind == JsonValueKind.Number
+                            && delay.TryGetInt32(out var seconds) && seconds >= 0)
+                            retry = $" Retry after {seconds} seconds.";
+                    }
                 }
                 catch (JsonException) { }
-                var safeCode = code is not null && TerminalLeaseErrorCodes.Contains(code) ? code : "error";
-                throw new InvalidOperationException($"License endpoint failed with HTTP {(int)resp.StatusCode} ({safeCode}).");
+                throw new InvalidOperationException($"License endpoint failed with HTTP {(int)resp.StatusCode} ({code}).{retry}");
             }
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;

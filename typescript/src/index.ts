@@ -329,6 +329,7 @@ export {
 	type GenerateCodeOptions,
 	generateCodeFromRecording,
 	generateScript,
+	inspectRecording,
 	ISOLATED_BINDING_NAME,
 	ISOLATED_WORLD_NAME,
 	loadRecording,

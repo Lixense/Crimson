@@ -606,3 +606,61 @@ describe("automatic LeaseRefresher heartbeat lifecycle", () => {
 		expect(fs.existsSync(srvLeaseFile)).toBe(false);
 	});
 });
+
+it.each([
+	[
+		429,
+		"seat_limit_reached",
+		"seat_limit_reached",
+		{ active_seats: 2, max_seats: 2 },
+	],
+	[
+		429,
+		"seat_churn_limit_reached",
+		"seat_churn_limit_reached",
+		{ retry_after_sec: 87 },
+	],
+	[429, "rate_limited", "rate_limited", { retry_after_sec: 60 }],
+	[
+		403,
+		"device_limit_reached",
+		"device_limit_reached",
+		{ device_count: 4, max_devices: 4 },
+	],
+	[429, "device_limit_reached", "device_limit_reached", {}],
+	[429, "private-diagnostic", "rate_limited", {}],
+	[429, null, "rate_limited", {}],
+	[403, "private-diagnostic", "http_403", {}],
+] as const)("license admission errors %i %s", async (status, reported, expected, fields) => {
+	const body = {
+		error: reported,
+		message: "private-diagnostic",
+		sub: "private-diagnostic",
+		retry_after_sec: "private-diagnostic",
+		device_count: true,
+		max_devices: -1,
+		...fields,
+	};
+	const client = new LicenseClient({
+		licenseKey: "fixture",
+		licenseUrl: "https://issuer.example",
+		fetchImpl: async () => ({ status, text: async () => JSON.stringify(body) }),
+	});
+	const error = await client
+		.acquireLease({
+			machine: "fixture",
+			deviceId: "fixture",
+			clientVersion: "fixture",
+		})
+		.catch((err: LicenseError) => err);
+	expect(error).toBeInstanceOf(LicenseError);
+	expect(error instanceof SeatLimitError).toBe(
+		expected === "seat_limit_reached",
+	);
+	expect(error).toMatchObject({ code: expected, statusCode: status });
+	expect((error as LicenseError).details).toEqual({
+		error: expected,
+		...fields,
+	});
+	expect((error as LicenseError).message).not.toContain("private-diagnostic");
+});

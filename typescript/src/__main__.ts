@@ -1446,103 +1446,130 @@ program
 		const { CrimsonRecorder } = await import("./recorder.js");
 		const { Crimson, waitUntilClosed } = await import("./sync_api.js");
 
-		let tempProfileDir: string | null = null;
-		let userDataDir: string | undefined = opts.userDataDir;
-		if (!userDataDir) {
-			tempProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), "crimson-rec-"));
-			userDataDir = tempProfileDir;
-		}
-
-		const maxBodyBytes = Number.parseInt(
-			String(opts.maxBodyBytes ?? "262144"),
-			10,
-		);
-		if (!Number.isFinite(maxBodyBytes) || maxBodyBytes <= 0) {
+		const maxBodyBytes = Number(opts.maxBodyBytes);
+		if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) {
 			fail("--max-body-bytes must be a positive integer.");
 		}
 
-		const launchKwargs: Record<string, any> = {
-			headless: Boolean(opts.headless),
-			debug: Boolean(opts.debug),
-			user_data_dir: userDataDir,
-			persistent_context: true,
-		};
-		if (opts.executablePath) launchKwargs.executable_path = opts.executablePath;
-		if (opts.leaseFile) launchKwargs.lease_file = opts.leaseFile;
-		if (opts.proxy) launchKwargs.proxy = opts.proxy;
-		if (opts.geoip) launchKwargs.geoip = true;
-		if (opts.os) launchKwargs.os = opts.os;
-		if (opts.locale) launchKwargs.locale = opts.locale;
-
-		const handle = await Crimson(launchKwargs);
-		const ctx = handle as any;
-		const recorder = new CrimsonRecorder(ctx, {
-			output: opts.output ?? "recording.json",
-			bundleDir: opts.bundleDir ?? null,
-			redactPasswords: opts.redactPasswords !== false,
-			redactSecrets: opts.redactSecrets !== false,
-			maxBodyBytes,
-		});
-
-		let finalizePromise: Promise<void> | null = null;
-		let savedRecording: any = null;
-		const finalize = (): Promise<void> => {
-			if (finalizePromise) return finalizePromise;
-			finalizePromise = (async () => {
-				try {
-					savedRecording = await recorder.stop();
-				} finally {
-					try {
-						await handle.close();
-					} catch {
-						// Browser may already be closed.
-					}
-				}
-			})();
-			return finalizePromise;
-		};
-
-		const onSignal = () => {
-			void finalize();
-		};
-		process.once("SIGINT", onSignal);
-		process.once("SIGTERM", onSignal);
-
+		const tempProfileDir = opts.userDataDir
+			? null
+			: fs.mkdtempSync(path.join(os.tmpdir(), "crimson-rec-"));
 		try {
-			const first = await recorder.startPage();
-			for (let i = 0; i < urls.length; i++) {
-				const p = i === 0 ? first : await ctx.newPage();
-				await p.goto(urls[i]);
-			}
-			rprint(
-				`Recording to ${path.resolve(opts.output ?? "recording.json")}. Close the browser or press Ctrl+C to save.`,
-				"cyan",
-			);
-			await waitUntilClosed(handle, { exitWhenNoPages: true });
-		} finally {
-			process.removeListener("SIGINT", onSignal);
-			process.removeListener("SIGTERM", onSignal);
-			await finalize();
-			if (tempProfileDir) {
-				fs.rmSync(tempProfileDir, { recursive: true, force: true });
-			}
-		}
+			const launchKwargs: Record<string, any> = {
+				headless: Boolean(opts.headless),
+				debug: Boolean(opts.debug),
+				user_data_dir: tempProfileDir ?? opts.userDataDir,
+				persistent_context: true,
+			};
+			if (opts.executablePath)
+				launchKwargs.executable_path = opts.executablePath;
+			if (opts.leaseFile) launchKwargs.lease_file = opts.leaseFile;
+			if (opts.proxy) launchKwargs.proxy = opts.proxy;
+			if (opts.geoip) launchKwargs.geoip = true;
+			if (opts.os) launchKwargs.os = opts.os;
+			if (opts.locale) launchKwargs.locale = opts.locale;
 
-		if (savedRecording) {
-			rprint(
-				`Saved ${savedRecording.summary.total_steps} steps, ${savedRecording.summary.total_requests} requests (${savedRecording.summary.api_requests} API), ${savedRecording.summary.websocket_frames} WS frames -> ${path.resolve(opts.output ?? "recording.json")}`,
-				"green",
-			);
-			if (opts.bundleDir) {
-				rprint(`Saved bundle -> ${path.resolve(opts.bundleDir)}`, "green");
+			const handle = await Crimson(launchKwargs);
+			const ctx = handle as any;
+			const recorder = new CrimsonRecorder(ctx, {
+				output: opts.output ?? "recording.json",
+				bundleDir: opts.bundleDir ?? null,
+				redactPasswords: opts.redactPasswords !== false,
+				redactSecrets: opts.redactSecrets !== false,
+				maxBodyBytes,
+			});
+
+			let finalizePromise: Promise<void> | null = null;
+			let savedRecording: any = null;
+			const finalize = (): Promise<void> => {
+				if (finalizePromise) return finalizePromise;
+				finalizePromise = (async () => {
+					try {
+						savedRecording = await recorder.stop();
+					} finally {
+						try {
+							await handle.close();
+						} catch {
+							// Browser may already be closed.
+						}
+					}
+				})();
+				return finalizePromise;
+			};
+
+			const onSignal = () => {
+				void finalize();
+			};
+			process.once("SIGINT", onSignal);
+			process.once("SIGTERM", onSignal);
+
+			try {
+				const first = await recorder.startPage();
+				for (let i = 0; i < urls.length; i++) {
+					const p = i === 0 ? first : await ctx.newPage();
+					await p.goto(urls[i]);
+				}
+				rprint(
+					`Recording to ${path.resolve(opts.output ?? "recording.json")}. Close the browser or press Ctrl+C to save.`,
+					"cyan",
+				);
+				await waitUntilClosed(handle, { exitWhenNoPages: true });
+			} finally {
+				process.removeListener("SIGINT", onSignal);
+				process.removeListener("SIGTERM", onSignal);
+				await finalize();
 			}
+
+			if (savedRecording) {
+				rprint(
+					`Saved ${savedRecording.summary.total_steps} steps, ${savedRecording.summary.total_requests} requests (${savedRecording.summary.api_requests} API), ${savedRecording.summary.websocket_frames} WS frames -> ${path.resolve(opts.output ?? "recording.json")}`,
+					"green",
+				);
+				if (opts.bundleDir) {
+					rprint(`Saved bundle -> ${path.resolve(opts.bundleDir)}`, "green");
+				}
+			}
+		} finally {
+			if (tempProfileDir)
+				fs.rmSync(tempProfileDir, { recursive: true, force: true });
 		}
 	});
 
 program
+	.command("inspect")
+	.description(
+		"Check a recording or bundle offline and show counts without recorded content",
+	)
+	.argument("<recordingPath>", "JSON file or bundle directory")
+	.option("--json", "Print a machine-readable summary")
+	.action(async (recordingPath: string, opts: { json?: boolean }) => {
+		const { inspectRecording } = await import("./recorder.js");
+		const info = inspectRecording(recordingPath);
+		if (opts.json) {
+			echo(JSON.stringify(info, null, 2));
+			return;
+		}
+		const counted = (n: number, label: string) =>
+			`${n} ${label}${n === 1 ? "" : "s"}`;
+		const labels = [
+			counted(info.total_steps, "step"),
+			counted(info.total_requests, "request"),
+			counted(info.websocket_frames, "WebSocket frame"),
+			counted(info.redacted_steps, "redacted step"),
+		];
+		echo(`${info.format}  ${labels.join(", ")}`);
+		echo(
+			Object.entries(info.actions)
+				.map(([kind, count]) => `${kind} ${count}`)
+				.join(", ") ||
+				"No steps recorded. Record an interaction before replaying.",
+		);
+	});
+
+program
 	.command("replay")
-	.description("Replay a crimson.recording.v1 JSON recording")
-	.argument("<recordingPath>", "Path to recording.json")
+	.description("Replay a crimson.recording.v1 recording or bundle")
+	.argument("<recordingPath>", "JSON file or bundle directory")
 	.option("--executable-path <path>", "Path to the Crimson executable")
 	.option("--lease-file <path>", "Path to a Crimson license lease file")
 	.option("--proxy <url>", "Proxy URL (http/https/socks5/anytls/wg/awg)")
@@ -1564,15 +1591,28 @@ program
 	.option("--strict", "Abort on the first step failure")
 	.action(async (recordingPath: string, opts: Record<string, any>) => {
 		const os = await import("node:os");
-		const { loadRecording, replayRecording } = await import("./recorder.js");
+		const { inspectRecording, loadRecording, replayRecording } = await import(
+			"./recorder.js"
+		);
 		const { Crimson } = await import("./sync_api.js");
 
 		const recording = loadRecording(recordingPath);
+		inspectRecording(recording);
+		const timeoutMs = Number(opts.timeoutMs);
+		const stepDelayMs = Number(opts.stepDelayMs);
+		if (
+			!Number.isSafeInteger(timeoutMs) ||
+			timeoutMs < 0 ||
+			!Number.isSafeInteger(stepDelayMs) ||
+			stepDelayMs < 0
+		) {
+			fail("--timeout-ms and --step-delay-ms must be non-negative integers.");
+		}
 		const variables: Record<string, string> = {};
 		for (const raw of (opts.var ?? []) as string[]) {
 			const idx = raw.indexOf("=");
 			if (idx <= 0) {
-				fail(`Invalid --var entry '${raw}'. Expected KEY=VAL.`);
+				fail("Invalid --var entry. Expected KEY=VALUE.");
 			}
 			variables[raw.slice(0, idx)] = raw.slice(idx + 1);
 		}
@@ -1592,13 +1632,14 @@ program
 		if (opts.geoip) launchKwargs.geoip = true;
 		if (opts.os) launchKwargs.os = opts.os;
 
-		const handle = await Crimson(launchKwargs);
+		let handle;
 		try {
+			handle = await Crimson(launchKwargs);
 			const res = await replayRecording(handle as any, recording, {
 				humanize: opts.humanize !== false,
 				variables,
-				timeoutMs: Number.parseInt(String(opts.timeoutMs ?? "10000"), 10),
-				stepDelayMs: Number.parseInt(String(opts.stepDelayMs ?? "150"), 10),
+				timeoutMs,
+				stepDelayMs,
 				strict: Boolean(opts.strict),
 			});
 			echo(
@@ -1617,7 +1658,7 @@ program
 			if (!res.ok) process.exitCode = 1;
 		} finally {
 			try {
-				await handle.close();
+				await handle?.close();
 			} finally {
 				fs.rmSync(tempProfileDir, { recursive: true, force: true });
 			}
@@ -1629,7 +1670,7 @@ program
 	.description(
 		"Generate a standalone Python or TypeScript script from a crimson.recording.v1 JSON file",
 	)
-	.argument("<recordingPath>", "Path to recording.json")
+	.argument("<recordingPath>", "JSON file or bundle directory")
 	.addOption(
 		new Option("--lang <language>", "Target language")
 			.choices(["python", "typescript"])
@@ -1637,8 +1678,11 @@ program
 	)
 	.option("-o, --output <path>", "Write generated code to a file")
 	.action(async (recordingPath: string, opts: Record<string, any>) => {
-		const { generateCodeFromRecording } = await import("./recorder.js");
-		const code = generateCodeFromRecording(recordingPath, {
+		const { generateCodeFromRecording, inspectRecording, loadRecording } =
+			await import("./recorder.js");
+		const recording = loadRecording(recordingPath);
+		inspectRecording(recording);
+		const code = generateCodeFromRecording(recording, {
 			language: (opts.lang ?? "typescript") as "python" | "typescript",
 		});
 		if (opts.output) {

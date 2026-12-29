@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 import hashlib
@@ -33,7 +34,7 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
+from typing import IO, Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 import orjson
@@ -115,6 +116,41 @@ class LicenseError(RuntimeError):
 
 class SeatLimitError(LicenseError):
     """Raised when the license server rejects a lease due to max concurrent seats."""
+
+
+# A temporary limit is not a reason to terminate an existing lease refresher.
+_LEASE_REJECTIONS = TERMINAL_LEASE_ERROR_CODES | {
+    'seat_limit_reached', 'seat_churn_limit_reached', 'rate_limited',
+    'account_inactive', 'account_suspended', 'account_terminated',
+    'subscription_unavailable', 'subscription_expired', 'subscription_canceled_ended',
+    'subscription_ended', 'past_due_grace_exceeded', 'trial_expired',
+    'license_unavailable', 'license_service_unavailable', 'maintenance_mode',
+    'device_id_required', 'missing_license_key', 'missing_session_id', 'session_not_found', 'invalid_json',
+}
+
+
+def _lease_rejection(status: int, data: Dict[str, Any], key_length: int) -> LicenseError:
+    code = data.get('error')
+    if not isinstance(code, str) or code not in _LEASE_REJECTIONS:
+        code = 'rate_limited' if status == 429 else f'http_{status}'
+    details: Dict[str, Any] = {'error': code}
+    # Responses may include a customer identifier, free-form text or a provider error page.
+    for field in ('retry_after_sec', 'active_seats', 'max_seats', 'device_count', 'max_devices'):
+        value = data.get(field)
+        if type(value) is int and 0 <= value <= 2**31 - 1:
+            details[field] = value
+    message = {
+        'seat_limit_reached': 'All browser slots are in use. Close an unused browser.',
+        'seat_churn_limit_reached': 'New session limit reached. Wait for the start window to reset.',
+        'rate_limited': 'License requests are temporarily rate limited.',
+        'device_limit_reached': 'Device activation limit reached. Release an unused device in the dashboard.',
+    }.get(code, f'License server rejected the request ({code}, HTTP {status}).')
+    if 'retry_after_sec' in details:
+        message += f" Retry after {details['retry_after_sec']} seconds."
+    if status == 401:
+        message += f' (sent key length: {key_length} chars)'
+    error = SeatLimitError if code == 'seat_limit_reached' else LicenseError
+    return error(message, code=code, status_code=status, details=details)
 
 
 @dataclass(frozen=True)
@@ -935,33 +971,17 @@ class LicenseClient:
                 timeout=self.timeout,
             )
         except Exception as exc:
-            raise LicenseError(f'License server request to {url} failed: {exc}', code='network_error') from exc
+            raise LicenseError('License server request failed.', code='network_error') from exc
 
         status = int(getattr(resp, 'status_code', 0))
         try:
             data = resp.json()
         except Exception:
-            data = {'message': getattr(resp, 'text', '')}
+            data = {}
         if not isinstance(data, dict):
-            data = {'message': str(data)}
-
-        if status == 429 or data.get('error') == 'seat_limit_reached':
-            raise SeatLimitError(
-                data.get('message') or f'Seat limit reached (HTTP {status})',
-                code='seat_limit_reached',
-                status_code=status,
-                details=data,
-            )
-        if not 200 <= status < 300:
-            msg = data.get('message') or f'License server rejected request (HTTP {status})'
-            if status == 401 and 'key length' not in msg.lower():
-                msg = f'{msg} (sent key length: {len(self.license_key)} chars)'
-            raise LicenseError(
-                msg,
-                code=str(data.get('error') or f'http_{status}'),
-                status_code=status,
-                details=data,
-            )
+            data = {}
+        if not 200 <= status < 300 or data.get('error') == 'seat_limit_reached':
+            raise _lease_rejection(status, data, len(self.license_key))
         return data
 
     def _build_result(self, data: Dict[str, Any], fallback_session_id: str) -> LeaseResult:
@@ -1422,7 +1442,8 @@ def format_duration_countdown(seconds: float) -> str:
     return f'{secs}s'
 
 
-def _write_private_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
+@contextmanager
+def _private_atomic_output(path: Path, *, binary: bool = False) -> Iterator[IO[Any]]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=str(path.parent))
     try:
@@ -1431,9 +1452,9 @@ def _write_private_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
                 os.fchmod(fd, 0o600)
             except OSError:
                 pass
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as fh:
-            json.dump(dict(payload), fh, indent=2, sort_keys=True)
-            fh.write('\n')
+        with os.fdopen(fd, 'wb' if binary else 'w', encoding=None if binary else 'utf-8',
+                       newline=None if binary else '\n') as fh:
+            yield fh
             fh.flush()
             os.fsync(fh.fileno())
         for attempt in range(8):
@@ -1450,6 +1471,12 @@ def _write_private_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
         except OSError:
             pass
         raise
+
+
+def _write_private_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
+    with _private_atomic_output(path) as fh:
+        json.dump(dict(payload), fh, indent=2, sort_keys=True)
+        fh.write('\n')
     return path
 
 
@@ -1504,11 +1531,14 @@ def terminal_login(*, first_launch: bool = False) -> None:
     key = _terminal_input('Paste a Crimson key (hidden), or press Enter for a free trial: ', secret=True)
     if not key:
         plans = _trial_api('/v1/plans')
-        trial = plans.get('trial') or {}
-        revision = trial.get('policy_version')
-        if not trial.get('enabled'):
+        trial = plans.get('trial') if isinstance(plans, dict) else None
+        if not isinstance(trial, dict) or trial.get('enabled') is not True:
             raise LicenseError('Trial signup is currently closed.')
-        if plans.get('novelcaptcha_enabled') is not False or not revision:
+        revision = trial.get('policy_version')
+        # Only older catalogs omit the generic flag. Null or malformed flags require the browser.
+        required = plans.get('browser_verification_required', plans.get('novelcaptcha_enabled'))
+        if (required is not False or plans.get('browser_verification_provider') is not None
+                or not isinstance(revision, str) or not revision.strip()):
             print('Sign up and verify your email at https://www.crimsonbrowser.com/?trial=1', file=sys.stderr)
         else:
             email = _terminal_input('Trial email: ')

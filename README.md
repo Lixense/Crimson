@@ -11,7 +11,23 @@
   &nbsp; · &nbsp; <a href="https://www.crimsonbrowser.com/status">Service status</a>
 </p>
 
-**Crimson Browser** runs local browser sessions for testing and authorized automation. Use Playwright in Python, Node.js or .NET. Save a profile to reuse its browsing data across launches, or create fresh contexts to keep tests separate.
+**Mastering the ordinary.** Crimson is a stealth Chromium browser for automation. It runs your existing Playwright, Puppeteer and Selenium scripts in a patched Chromium 159 browser that behaves like an ordinary one. This repository contains the Python, Node.js and .NET SDKs; the browser is downloaded separately.
+
+## Detection and challenge scorecard
+
+All listed suites passed on our Windows baseline with coherent profiles and humanized input. Challenge results also depend on proxy IP reputation and session history.
+
+| Test / Platform | Status | Observed result |
+| --- | --- | --- |
+| bot.sannysoft.com | PASS | 31 passed, 0 failed, 0 warned |
+| CreepJS | PASS | 0% headless, 0% stealth, 0 lies |
+| pixelscan.net | PASS | Consistent identity, no masking detected |
+| bot.incolumitas.com | PASS | 9/9 New, 6/6 Intoli, 20/21 fpscanner |
+| browserleaks.com | PASS | WebGL, Canvas, 212 fonts, WebRTC no leak |
+| tls.peet.ws & amiunique.org | PASS | Authentic BoringSSL TLS 1.3 and stock HTTP/2 |
+| Cloudflare challenges | PASS | Interactive and non-interactive challenges passed in testing |
+| reCAPTCHA v3 | PASS | 0.9 / 1.0 observed in testing |
+| deviceandbrowserinfo / fingerprint.com | PASS | Earlier test by Crimson's owner |
 
 ## Choose how to start
 
@@ -24,7 +40,7 @@
 
 ## Install an SDK
 
-These published previews target **Chromium 159 · Alpha 5**. The browser downloads separately and requires an active [trial or subscription](https://www.crimsonbrowser.com/). You can use the pinned packages below even when the source branch is ahead of the registries.
+The source tree targets **Chromium 159 · Alpha 6**. Published previews may lag the source target and are pinned below; the browser downloads separately and requires an active [trial or subscription](https://www.crimsonbrowser.com/).
 
 | Runtime | Published package | Browser integration |
 | --- | --- | --- |

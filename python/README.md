@@ -2,19 +2,20 @@
 
 # CrimsonBrowser (`crimsonbrowser` / `crimson`) — Python & TypeScript SDK Reference
 
-#### Launcher, persistent profile manager, and concurrent session multiplexer for the Crimson anti-detect Chromium browser.
+#### Mastering the ordinary. Launch and control Crimson, a stealth Chromium browser for automation.
 
 </div>
 
 The Python package (`crimsonbrowser` on PyPI, PEP 561 typed via `py.typed`) ships both **`crimsonbrowser`** (`from crimsonbrowser import Crimson, AsyncCrimson, NewContext, ContextPool, AsyncContextPool, ProfileManager, CrimsonProfile, SessionManager, CrimsonChrome`) and **`crimson`** (`from crimson import ...`) as identical, first-class namespaces. The TypeScript package (`crimsonbrowser` on npm) mirrors the same API in camelCase.
 
-On every launch it draws a coherent Chrome device identity from [fpgen](https://github.com/scrapfly/fingerprint-generator), validates cross-surface coherence, and passes the identity to the C++ browser engine via `CRIMSON_CONFIG_n` environment variables (zero injected JavaScript).
+Crimson runs your existing Playwright, Puppeteer or Selenium workflow in a stealth Chromium browser that behaves like an ordinary one. On every launch the SDK draws a coherent Chrome device identity, validates cross-surface coherence, and passes the identity privately to the browser engine (zero injected JavaScript).
 
 ## Install
 
-These preview versions target Chromium `159.0.8154.112-alpha.5`. Use Python
-3.11 or newer in a dedicated virtual environment, or Node.js 22.15 or newer.
-Keep Playwright below 1.63.
+This source tree targets Chromium `159.0.8154.112-alpha.6`; the published
+preview packages listed below may lag the source target. Use Python 3.11 or
+newer in a dedicated virtual environment, or Node.js 22.15 or newer. Keep
+Playwright below 1.63.
 
 ### Python
 
@@ -34,7 +35,7 @@ downloaded fonts outside signed applications.
 ### TypeScript / Node.js
 
 Install the explicit preview version below. The default npm tag is a placeholder.
-This preview includes the public key for the official release catalog. The SDK
+This preview includes the public verification key for the official release catalog. The SDK
 verifies the signed manifest and checks the downloaded files before installation.
 
 ```bash
@@ -60,7 +61,7 @@ Custom issuers can continue using `crimson license activate`.
 ### Local downloads
 
 The SDK and browser ship separately. The Python SDK verifies the official licensed
-release feed with its packaged Ed25519 trust root before downloading. A private
+release feed with its packaged release verification key before downloading. A private
 release mirror needs an explicitly provisioned `CRIMSON_MANIFEST_PUBKEY`.
 Keep license keys out of command arguments. `crimson install` is an alias for
 `crimson download`.
@@ -104,20 +105,20 @@ Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
 `crimson fetch` leaves unrelated files and existing profiles in place. The
 official `license.crimsonbrowser.com` catalog uses the release public key
 packaged with the Python SDK. For a private release mirror, set
-`CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
+`CRIMSON_MANIFEST_PUBKEY` to its trusted public verification key in hex and point
 `CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
 manifest and verify the browser and font pack against its SHA-256 digests.
-Keep the lease verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
+Keep the session verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
 release key.
 
-## Ed25519 Network Licensing & Automatic Heartbeats
+## Network Licensing & Automatic Session Renewal
 
 Each online browser acquires its own session. Saving a key with the activation
 command verifies the account when a service URL is supplied, then returns that seat.
 Keep the saved configuration private. If you provide a lease file directly, dedicate
 it to one browser. Close browsers and pools when work ends.
 
-Point launches and `crimson fetch` at a commercial CDN or Ed25519 license worker with environment variables (or per-launch kwargs):
+Point launches and `crimson fetch` at a commercial license service with environment variables (or per-launch kwargs):
 
 ```bash
 export CRIMSON_LICENSE_KEY="crm_live_..."
@@ -125,10 +126,10 @@ export CRIMSON_LICENSE_URL="https://license.example.com"
 export CRIMSON_DOWNLOAD_URL="https://cdn.example.com/crimson/releases/latest"
 ```
 
-- **Dynamic leases & automatic heartbeats (`auto_heartbeat=True` / `autoHeartbeat: true` by default):** When `license_key` + `license_url` (or `CRIMSON_LICENSE_KEY` + `CRIMSON_LICENSE_URL`) are active without a static `lease` / `CRIMSON_LEASE`, every launcher (`Crimson`, `AsyncCrimson`, `NewBrowser`, `AsyncNewBrowser`, `CrimsonChrome`, `launchPuppeteer`, `launch_server` / `launchServer`) acquires a signed Ed25519 lease from `POST /v1/lease`, creates a private temporary `CRIMSON_LEASE_FILE` (`0o600` on POSIX) if no `lease_file` was given, starts a background `LeaseRefresher` calling `POST /v1/heartbeat` at `refresh_after_sec` to atomically rotate the file, and stops the refresher + deletes the temporary file on `close()` / `quit()` / disconnect (caller-supplied `lease_file` paths are never deleted).
-- **AES-256-GCM sealed config (`seal_config=True`):** Active leases automatically encrypt `CRIMSON_CONFIG_*` chunks into `CRIMSON_CONFIG_SEALED_1..N` bound to the lease's `sealed_key` and `nonce`.
-- **Manual lease management:** Pass `auto_heartbeat=False` / `autoHeartbeat: false` if you manage your own `LeaseRefresher`, or pass a pre-signed static `lease` / `CRIMSON_LEASE`.
-- **Commercial CDN downloads:** `CRIMSON_DOWNLOAD_URL` overrides the base release API or direct `.zip` archive URL. `CRIMSON_LICENSE_KEY` sends `Authorization: Bearer <key>` to your origin and automatically strips `Authorization` on cross-host redirects (S3, R2, GCS, Azure Blob). Archives are verified against `.sha256` sidecars when published and installed atomically.
+- **Automatic sessions (`auto_heartbeat=True` / `autoHeartbeat: true` by default):** When `license_key` + `license_url` (or `CRIMSON_LICENSE_KEY` + `CRIMSON_LICENSE_URL`) are active without a static `lease` / `CRIMSON_LEASE`, every launcher (`Crimson`, `AsyncCrimson`, `NewBrowser`, `AsyncNewBrowser`, `CrimsonChrome`, `launchPuppeteer`, `launch_server` / `launchServer`) acquires a signed session, keeps it refreshed in the background while the browser runs, and releases it on close. A private temporary lease file is created when no `lease_file` is given and removed on shutdown; caller-supplied `lease_file` paths are never deleted.
+- **Protected session configuration (`seal_config=True`):** Active sessions automatically protect the configuration sent to the browser for that session.
+- **Manual session management:** Pass `auto_heartbeat=False` / `autoHeartbeat: false` if you manage your own session refresher, or pass a pre-signed static `lease` / `CRIMSON_LEASE`.
+- **Commercial CDN downloads:** `CRIMSON_DOWNLOAD_URL` overrides the base release API or direct `.zip` archive URL. Credentials stay on the configured origin and are automatically stripped on cross-host redirects. Archives are verified against `.sha256` sidecars when published and installed atomically.
 
 ## Quickstart (`crimsonbrowser` / `crimson`)
 
@@ -142,15 +143,15 @@ with Crimson(
     headless="virtual",
     proxy="socks5://user:pass@proxy.example:1080",
     geoip=True,
-    humanize=True,  # Neuromotor v3 (mouse + keyboard + scroll) by default
+    humanize=True,  # Humanized mouse, keyboard and scroll input by default
 ) as browser:
     page = browser.new_page()
     page.goto("https://example.com")
-    # Per-call human_config override (or human_config=False for raw Playwright dispatch):
-    page.click("button[type=submit]", human_config={"overshoot_prob": 0.15, "duration_scale": 0.9})
+    # Per-call override (or human_config=False for raw Playwright dispatch):
+    page.click("button[type=submit]")
 ```
 
-`AsyncCrimson` (`from crimsonbrowser import AsyncCrimson`) is the async counterpart with `async with`. `NewBrowser(playwright, ...)` / `AsyncNewBrowser` launch on a Playwright instance you own, `humanize_browser(browser)` attaches Neuromotor v3 humanized input to an existing Playwright browser, and `launch_options(...)` builds pure Playwright launch options (without starting background heartbeat threads). Both `from crimson import ...` and `from crimson.sync_api import Crimson` remain 100% supported.
+`AsyncCrimson` (`from crimsonbrowser import AsyncCrimson`) is the async counterpart with `async with`. `NewBrowser(playwright, ...)` / `AsyncNewBrowser` launch on a Playwright instance you own, `humanize_browser(browser)` attaches humanized input to an existing Playwright browser, and `launch_options(...)` builds pure Playwright launch options (without starting background session renewal threads). `humanize=True` is the high-level entry point; advanced callers can use the exported `neuromotor_all()` descriptor to configure per-channel preferences while the browser performs the humanized input. Both `from crimson import ...` and `from crimson.sync_api import Crimson` remain 100% supported.
 
 ### Interactive Sessions (`crimson open` & `wait_until_closed`)
 
@@ -237,11 +238,11 @@ const browser = await Crimson({
   headless: "virtual",
   proxy: "socks5://user:pass@proxy.example:1080",
   geoip: true,
-  humanize: true, // Neuromotor v3 (mouse + keyboard + scroll) by default
+  humanize: true, // Humanized mouse, keyboard and scroll input by default
 });
 const page = await browser.newPage();
 await page.goto("https://example.com");
-await page.click("button[type=submit]", { humanConfig: { settleMs: 65 } } as any);
+await page.click("button[type=submit]");
 await browser.close();
 ```
 
@@ -258,16 +259,16 @@ await browser.close();
 | `fingerprint` | An fpgen Chrome fingerprint to use instead of drawing one. |
 | `webgl_config` | A `(vendor, renderer)` pair fpgen has recorded from Chrome on `os`; the identity is drawn from a machine with that GPU. |
 | `fingerprint_preset` | A device recorded from real Chrome, in Camoufox's preset format (user agent, cores, touch points, screen, GPU, timezone); the rest is drawn from a machine fpgen recorded with that GPU. |
-| `cpu` | `{"arch": "x86" \| "arm", "manufacturer": "intel" \| "amd" \| "apple" \| "qualcomm"}`, either key optional. Narrows the drawn machine: the GPU it comes with, the OS, and `userAgentData`'s architecture; a CPU no machine has with the GPU raises `ValueError`. The drawn CPU also sets `cpu:identity`, so Skia and Opus compute as that CPU does (0048); an x86 identity on an ARM host can only be the host's arithmetic and warns. |
+| `cpu` | `{"arch": "x86" \| "arm", "manufacturer": "intel" \| "amd" \| "apple" \| "qualcomm"}`, either key optional. Narrows the drawn machine: the GPU it comes with, the OS, and `userAgentData`'s architecture; a CPU no machine has with the GPU raises `ValueError`. The drawn CPU also keeps arithmetic results consistent with that CPU; an x86 identity on an ARM host can only use the host's arithmetic and warns. |
 | `config` | Config keys set directly; they win over drawn values. An unknown key raises `UnknownProperty`. |
 | `locale` | The UI and `Intl` locale (`--lang`), `navigator.languages`, and the `Accept-Language` header. One locale claims Chrome's default list for it (`de-DE` is `de-DE, de, en-US, en`); a non-persistent context serves that default for the first of a longer list, as Chrome does off the record. The identity is drawn from a machine set up in that language where fpgen records one, so its voices and fonts follow it; with `geoip`, the place's language does the same. |
-| `geoip`, `proxy`, `webrtc_ip` | `proxy` accepts Playwright proxy dicts or inline URLs (`"socks5://user:pass@host:1080"`, `"http://user:pass@host:8080"`). SOCKS5 credentials go inside `CRIMSON_CONFIG_n` (`proxy:socks5Credentials`, RFC 1929), never on the command line. `geoip=True` resolves the exit IP once and sets timezone, locale, geolocation, WebRTC exit IP (`webrtc:ipv4` / `webrtc:ipv6`), and desktop-coherent `navigator.connection` (`4g`) with zero extra network calls; `webrtc_ip="auto"` does the same when `geoip` is omitted. `grade_proxy_stealth(proxy, target_os="windows")` (or `preflight_proxy(proxy, probe_stealth=True)`) grades Layer 4 `JA4T` TCP OS match, `TLS/TCP` split-relay RTT ratio, and `socks5://` + `UDP ASSOCIATE` readiness (`upgrade_proxy_scheme(proxy, "socks5")`). |
+| `geoip`, `proxy`, `webrtc_ip` | `proxy` accepts Playwright proxy dicts or inline URLs (`"socks5://user:pass@host:1080"`, `"http://user:pass@host:8080"`). Proxy credentials are passed privately in the browser configuration, never on the command line. `geoip=True` resolves the exit IP once and sets timezone, locale, geolocation, WebRTC exit address, and a desktop-coherent `navigator.connection` profile with zero extra network calls; `webrtc_ip="auto"` does the same when `geoip` is omitted. `grade_proxy_stealth(proxy, target_os="windows")` (or `preflight_proxy(proxy, probe_stealth=True)`) grades Layer 4 `JA4T` TCP OS match, `TLS/TCP` split-relay RTT ratio, and `socks5://` + `UDP ASSOCIATE` readiness (`upgrade_proxy_scheme(proxy, "socks5")`). |
 | `headless` | `True` (Chromium headless), `False`, `"virtual"` (headed on Xvfb), `"virtual-gpu"` (headed on a headless Xorg bound to `gpu`; `require_gpu`). |
-| `humanize` | `True` runs calibrated Neuromotor v3 (`neuromotor_all()`: multi-submovement Sigma-Lognormal + Fitts's Law + VSync/HID compositor clock + geometry-scaled 2D Gaussian landing + 10-finger rollover typing + OS-notched momentum wheel ticks) on every channel by default. Pass a per-channel dict (`{"mouse": myuri(), "keyboard": neuromotor_keyboard(wpm=70), "scroll": raw(), "seed": 42}`) to mix engines or select `myuri()` / `raw()` explicitly. Covers `click`, `dblclick`, `fill`, `clear`, `set_checked`, `drag_to`, `drag_and_drop`, cross-origin iframe auto-scrolling, and per-call `human_config={...}` (or `human_config=False`). |
+| `humanize` | `True` enables humanized mouse, keyboard and scroll input on every channel by default. Pass a per-channel dict if you want to mix engines or select `raw()` explicitly. Covers `click`, `dblclick`, `fill`, `clear`, `set_checked`, `drag_to`, `drag_and_drop`, cross-origin iframe auto-scrolling, and per-call `human_config={...}` (or `human_config=False`). |
 | `fonts`, `custom_fonts_only` | Extra font families to report installed; or only those. |
 | `extension_paths`, `addons`, `exclude_addons` | Load unpacked Chrome extension directories (`extension_paths=["/path/to/ext"]` or a single path string) alongside `addons`; `DefaultAddons.UBO` is uBlock Origin Lite. Extensions run with `persistent_context=True`. |
 | `native_gpu` | On Windows hosts (`os="windows"`), `native_gpu=True` omits `webGl:*` / `webGpu:*` spoofing keys so native hardware values pass through directly. |
-| `license_key`, `license_url`, `lease`, `lease_file`, `seal_config`, `auto_heartbeat` | Ed25519 network licensing and AES-256-GCM config sealing. When `license_key` + `license_url` are set without a static `lease`, `auto_heartbeat=True` (default) writes a private `CRIMSON_LEASE_FILE` and runs a background `LeaseRefresher` until browser close. |
+| `license_key`, `license_url`, `lease`, `lease_file`, `seal_config`, `auto_heartbeat` | Signed network licensing and per-session configuration protection. When `license_key` + `license_url` are set without a static `lease`, `auto_heartbeat=True` (default) keeps a private renewal file refreshed until browser close. |
 | `auto_download` | Automatically fetch and install the Crimson binary on first launch if absent (default `True` when `executable_path` is omitted). |
 | `block_images`, `block_webrtc`, `block_webgl`, `enable_cache` | As named. `enable_cache` is on by default; `False` leaves the browser with no usable HTTP cache, which a page can see. `block_webrtc` keeps WebRTC to TCP through the proxy. Without it, a proxied launch's WebRTC looks like a machine's at the proxy's exit: UDP goes through a SOCKS5 proxy's relay and through no other proxy, and with `geoip` its address is the exit's. |
 | `instant_animations`, `show_cursor` | Finish every finite animation at once (a page reads the zero duration back, so it warns); show a ripple where automation clicks, in the overlay a page cannot read. |
@@ -275,7 +276,7 @@ await browser.close();
 | `config={"certificates": [...]}`, `config={"certificatePaths": [...]}` | CA certificates (base64 DER, or PEM or DER files) trusted for this launch, for a proxy that terminates TLS. |
 | `chromium_prefs` | Merged into the profile's `Preferences`; needs `persistent_context=True` and `user_data_dir`. |
 | `chrome_version` | Claim another Chromium milestone than the browser's (warns). |
-| `canvas_noise` | Brave's canvas farbling. Unset, it is on (with a warning) only when the identity is on another OS than this host (or when `rotate_identity=True` without `native_gpu=True`). On the host's OS the launcher claims the host's GPU where fpgen recorded it and leaves the canvas alone. `True` or `False` forces it (`canvas_noise=False` also suppresses rotated WebGL/TextMetrics readback perturbation). |
+| `canvas_noise` | Optional canvas readback variation. Unset, it is enabled (with a warning) only when the identity is on another OS than this host. On the host's OS the launcher keeps the canvas unchanged unless forced. `True` or `False` forces it. |
 | `pin_cpu_cores` | Pin the browser to as many cores as the identity reports. |
 | `args`, `env` | Extra switches and environment. |
 | `executable_path` | A specific build; `CRIMSON_EXECUTABLE_PATH` does the same. |
@@ -283,7 +284,7 @@ await browser.close();
 
 ### How the identity reaches the browser
 
-The identity is JSON in the environment variables `CRIMSON_CONFIG_1..N`, never on the command line: argv is readable in `/proc/<pid>/cmdline` and Chromium copies much of it to its renderers. The keys and their types are in [`src/crimson/data/properties.json`](src/crimson/data/properties.json). Keys marked `"carriedBy": "launcher"` are not read by the browser: the launcher turns them into `--window-size` / `--window-position` and the context's geolocation.
+The launcher passes the identity to the browser privately through the environment rather than on the command line: argv is readable in `/proc/<pid>/cmdline`, and Chromium copies much of it to its renderers. Window size, window position and context geolocation are applied by the launcher itself. The available settings and their types are documented in [`src/crimson/data/properties.json`](src/crimson/data/properties.json).
 
 `crimson.switches` audits the command line: automation markers (`--enable-automation`) and switches a page can measure (`--disable-web-security`) are dropped, and a switch that would contradict the identity (`--user-agent`, `--lang`, `--window-size`, ...) raises, naming the option to use instead. `crimson.clienthints` derives the user agent and every `Sec-CH-UA-*` value from one identity and refuses a launch where they disagree.
 
@@ -374,7 +375,7 @@ not share cookies or local storage.
 
 `new_context()` and `new_page()` keep the launch's identity, and default to `no_viewport=True` and to the host's own media features.
 
-`NewContext(browser, ...)` makes a context that is another machine: its pages, workers, request headers, client hints, WebRTC addresses, GPU and fonts answer with an identity drawn for it (`Target.setBrowserContextIdentity`, patch `0034`). A context with its own `proxy` is placed where that proxy exits (timezone, locale, position, and WebRTC address via `geoip`).
+`NewContext(browser, ...)` makes a context that is another machine: its pages, workers, request headers, client hints, WebRTC addresses, GPU and fonts answer with an identity drawn for it through the browser's native per-context identity support. A context with its own `proxy` is placed where that proxy exits (timezone, locale, position, and WebRTC address via `geoip`).
 
 `ContextPool` and `AsyncContextPool` wrap `NewContext()` with bounded concurrency (`max_concurrent` / `max_size` with acquire `timeout`), per-lease `proxy` override and `proxies=[...]` rotation, automatic recycling (`max_leases_per_context` / `max_uses`, `max_age_seconds`), automatic unhealthy-context replacement, and live `.stats()`:
 
@@ -420,9 +421,9 @@ with CrimsonChrome(
     driver.get("https://example.com")
 ```
 
-> **Note:** Input humanization runs in the Playwright driver layer. Passing truthy `humanize` to `CrimsonChrome` (Selenium) or `launchPuppeteer` raises a clear error rather than silently running unhumanized input.
+> **Note:** Input humanization is available through the Playwright integration. Passing truthy `humanize` to `CrimsonChrome` (Selenium) or `launchPuppeteer` raises a clear error rather than silently running unhumanized input.
 
-TypeScript Playwright, `ProfileManager`, `ContextPool`, `humanize: true` (Neuromotor v3), composable helpers (`buildLaunchOptions`, `humanizeBrowser`), and Puppeteer (`launchPuppeteer`):
+TypeScript Playwright, `ProfileManager`, `ContextPool`, `humanize: true`, composable helpers (`buildLaunchOptions`, `humanizeBrowser`), and Puppeteer (`launchPuppeteer`):
 
 ```ts
 import {
@@ -450,7 +451,7 @@ const pool = new ContextPool(browser, {
 await pool.use(async (context) => {
   const page = await context.newPage();
   await page.goto("https://example.com");
-  await page.click("#submit", { humanConfig: { settleMs: 65 } } as any);
+  await page.click("#submit");
 });
 console.log(pool.stats());
 await pool.close();
@@ -460,7 +461,7 @@ await browser.close();
 const profiles = new ProfileManager("/data/profiles");
 await profiles.getOrCreate("acct-01", { os: "windows" });
 
-// Or launch via Puppeteer with full CRIMSON_CONFIG_n stealth + proxy auth:
+// Or launch via Puppeteer with full identity and proxy auth:
 const pptrBrowser = await launchPuppeteer({
   os: "windows",
   proxy: "http://user:pass@proxy.example:8080",
@@ -505,7 +506,7 @@ crimson test [url]          open a browser with the Playwright inspector
 crimson open [url]         open an interactive session with event pumping (or --standalone)
 crimson record [url]       record Step A to Step B into crimson.recording.v1 JSON or --bundle-dir
 crimson inspect <flow>     check a file or bundle offline and print counts (source version)
-crimson replay <flow.json> replay a recorded workflow with Neuromotor v3 input and fallbacks
+crimson replay <flow.json> replay a recorded workflow with humanized input and fallbacks
 crimson codegen <flow>     generate a standalone Python or TypeScript crimsonbrowser script
 crimson server              launch a Playwright server and print its endpoint
 crimson gpu-setup | gpu-xorg-config [gpu]

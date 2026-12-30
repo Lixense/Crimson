@@ -1,9 +1,10 @@
 # Crimson Browser for Node.js
 
-Use Node.js 22.15 or newer with Playwright below 1.63. The browser is downloaded separately.
-The preview below targets Chromium `159.0.8154.112-alpha.5`. The default npm
-`latest` tag points to a placeholder. Install the version below to get the SDK
-and its built-in public key for verifying official downloads.
+**Mastering the ordinary.** Crimson is a stealth Chromium browser for automation. Use it from Node.js with Playwright below 1.63; the browser is downloaded separately.
+This source tree targets Chromium `159.0.8154.112-alpha.6`; the published
+preview package below may lag the source target. The default npm `latest` tag
+points to a placeholder. Install the version below to get the SDK and its
+built-in public key for verifying official downloads.
 
 ```sh
 npm install crimsonbrowser@0.2.0-dev.4 playwright-core@1.62.0
@@ -15,7 +16,7 @@ npx crimsonbrowser doctor
 An interactive first launch without credentials also offers login. Press Enter
 to request a trial, confirm the policies and verify your email. Use the hosted
 link when human verification is required. Paste your key at the hidden prompt.
-Crimson verifies it, releases the test slot and saves the key in the local cache.
+Crimson verifies it, releases the verification seat and saves the key in the local cache.
 Protect that folder. For automation, set `CRIMSON_LICENSE_KEY` in a secret manager.
 CI and redirected input never prompt. Use `CRIMSON_NONINTERACTIVE=1` to opt out.
 
@@ -44,10 +45,10 @@ Set `CRIMSON_CACHE_ROOT` before starting the process to install browsers under
 `<root>/crimson`. Use a private directory for each independent install.
 `npx crimsonbrowser fetch` leaves unrelated files and existing profiles in place.
 For a private release mirror, set
-`CRIMSON_MANIFEST_PUBKEY` to its trusted Ed25519 public key in hex and point
+`CRIMSON_MANIFEST_PUBKEY` to its trusted public verification key in hex and point
 `CRIMSON_DOWNLOAD_URL` at the release feed. Catalog installs require a signed
 manifest and verify the browser and font pack against its SHA-256 digests.
-Keep the lease verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
+Keep the session verification key in `CRIMSON_LICENSE_PUBKEY` separate from the
 release key.
 
 ## Open a page
@@ -175,4 +176,5 @@ for (const firstVisit of [true, false]) {
 
 See the [SDK guide](https://www.crimsonbrowser.com/docs) for licensing, error
 codes, recording and replay. Native exit 77 means the browser could not accept
-the lease. A standard lease may last up to 24 hours including grace.
+the authorization. A standard session authorization may last up to 24 hours
+without renewal.
